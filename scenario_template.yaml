@@ -13,6 +13,13 @@ heuristic_restarts: 100
 heuristic_lookahead_sec: 3600
 heuristic_seed: 1405
 
+# Large-instance post-optimization. Every candidate move is reconstructed and
+# revalidated against precedence, aging, setup, downtime, release times and frozen jobs.
+local_search_enabled: true
+local_search_radius: 10
+local_search_passes: 12
+local_search_cross_machine: true
+
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
