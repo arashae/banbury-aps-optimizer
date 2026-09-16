@@ -22,4 +22,7 @@ Run the current solver against it with:
 python scripts/run_synthetic_backtest.py --suite synthetic/generated --out synthetic/results --replan-every 7
 ```
 
-Full methodology: [`../docs/SYNTHETIC_BACKTESTING.md`](../docs/SYNTHETIC_BACKTESTING.md).
+Documentation:
+
+- English methodology: [`../docs/SYNTHETIC_BACKTESTING.md`](../docs/SYNTHETIC_BACKTESTING.md)
+- مستند کامل فارسی: [`../docs/SYNTHETIC_BACKTESTING_FA.md`](../docs/SYNTHETIC_BACKTESTING_FA.md)
