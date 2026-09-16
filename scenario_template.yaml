@@ -28,6 +28,13 @@ shifts:
     - {start_sec: 28800, end_sec: 54000}
     - {start_sec: 57600, end_sec: 82800}
 
+# Planned maintenance/breakdown windows are SUBTRACTED from shifts before solving.
+machine_downtime:
+  A: []
+  B: []
+  C: []
+# Example: A: [{start_sec: 10000, end_sec: 11800}]
+
 demand_by_product:
   HRU: 0
   HRV: 0
@@ -59,4 +66,18 @@ direct_requirements: {}
 direct_due_sec: 86400
 line_rework_requested: {}
 main_compound_planned_batches: {}
+
+# Hard anchors. In heuristic mode provide BOTH machine and start_sec.
 fixed_jobs: {}
+# Example:
+# fixed_jobs:
+#   JKU__S1__CJKUX__L1: {machine: A, start_sec: 3600}
+
+# Replanning support. Use a previous schedule export (mapping or list of rows).
+# Jobs with baseline start < freeze_until_sec are converted to fixed jobs automatically.
+freeze_until_sec: null
+baseline_schedule: {}
+# Example:
+# freeze_until_sec: 7200
+# baseline_schedule:
+#   JKU__S1__CJKUX__L1: {machine: A, start_sec: 3600}
