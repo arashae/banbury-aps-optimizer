@@ -87,12 +87,80 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return fixed
 
 
+def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
+    """Return route demand in the order used to consume shared usable inventory.
+
+    Some intermediate compounds are shared across several final-product routes.  The
+    core lot generator consumes ``usable_inventory`` sequentially while it walks the
+    product routes.  Relying on the YAML/dict insertion order therefore makes scarce
+    shared inventory allocation arbitrary.
+
+    v2 makes the policy explicit:
+
+    1. larger ``product_priority`` value wins;
+    2. ties are broken by earlier product due time;
+    3. remaining ties preserve the user's original demand order.
+
+    With no ``product_priority`` and equal due dates, behavior is therefore fully
+    backward compatible with the previous scenario order.
+    """
+    raw = scenario.get("demand_by_product", {})
+    if not isinstance(raw, dict) or len(raw) <= 1:
+        return dict(raw) if isinstance(raw, dict) else raw
+
+    priorities = scenario.get("product_priority", {}) or {}
+    if not isinstance(priorities, dict):
+        raise ValueError("product_priority must be a mapping product -> numeric priority")
+
+    due_by_product = scenario.get("due_by_product_sec", {}) or {}
+    default_due = int(scenario.get("default_due_sec", scenario.get("horizon_sec", 10**12)))
+    original_index = {product: idx for idx, product in enumerate(raw)}
+
+    def _priority(product: str) -> float:
+        value = priorities.get(product, 0)
+        try:
+            return float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"product_priority[{product!r}] must be numeric, got {value!r}"
+            ) from exc
+
+    def _due(product: str) -> int:
+        value = due_by_product.get(product, default_due)
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"due_by_product_sec[{product!r}] must be an integer-like value, got {value!r}"
+            ) from exc
+
+    ordered_products = sorted(
+        raw,
+        key=lambda product: (
+            -_priority(product),
+            _due(product),
+            original_index[product],
+        ),
+    )
+    return {product: raw[product] for product in ordered_products}
+
+
 def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
-    """Return a solver-ready copy with downtime removed and freeze jobs materialized."""
+    """Return one solver-ready copy with shared operational semantics.
+
+    Normalization currently:
+    - subtracts downtime from nominal machine calendars;
+    - materializes baseline jobs inside the freeze window as fixed jobs;
+    - orders route demand for deterministic priority/due-aware allocation of shared
+      usable intermediate inventory.
+    """
     out = deepcopy(scenario)
     machines = set(out.get("shifts", {})) | set(out.get("machine_downtime", {}))
-    out["shifts"] = {machine: effective_shifts(scenario, machine) for machine in machines}
+    out["shifts"] = {
+        machine: effective_shifts(scenario, machine) for machine in machines
+    }
     out["fixed_jobs"] = frozen_job_specs(scenario)
+    out["demand_by_product"] = ordered_product_demand(out)
     return out
 
 
