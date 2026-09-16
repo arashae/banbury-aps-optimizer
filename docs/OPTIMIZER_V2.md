@@ -52,7 +52,6 @@ demand_by_product:
 
 usable_inventory:
   BHLVX: 5
-
 due_by_product_sec:
   HTU: 20000
   ILU: 10000
@@ -78,15 +77,34 @@ The exact wrapper now uses `milp_v4` while preserving the public KPI label `high
 v4 keeps the structural pruning introduced in v3 and additionally propagates safe earliest/latest start windows through the full technology-precedence DAG **before** shift-choice and sequence-arc construction:
 
 - forward earliest-start bounds include minimum feasible upstream processing plus aging/special-spacing lag;
-- backward latest-start bounds are propagated only through jobs guaranteed to be present (mandatory/fixed jobs and their required predecessors), so optional downstream work cannot incorrectly cut a feasible upstream schedule;
+- backward latest-start bounds are propagated only through jobs guaranteed to be present, so optional downstream work cannot incorrectly cut a feasible upstream schedule;
 - each machine/shift option is clipped against the propagated window and removed when the intersection is empty;
 - machine alternatives with no remaining shift are removed;
 - sequence-arc time-window pruning then uses the tighter machine-specific windows;
 - fixed start times participate directly in forward/backward propagation.
 
-Normal due dates remain **soft** because tardiness is a modeled penalty; v4 does not silently convert them into hard deadlines. This is important for preserving model equivalence under overload.
+Normal due dates remain **soft** because tardiness is a modeled penalty; v4 does not silently convert them into hard deadlines. The repository includes direct regression tests for mandatory-chain propagation and optional-downstream safety.
 
-The repository includes direct regression tests for both the mandatory-chain backward/forward propagation and the optional-downstream safety case. The previous v3 small-case benchmark was **OPTIMAL** with objective **108,603**, MIP gap **0.0**, about **369 variables / 235 binary variables / 777 constraints**. The exact v4 benchmark numbers should be treated as pending until a normal trusted full CI/development run is available; the new pruning is designed to preserve the same feasible set while reducing impossible windows/arcs.
+The previous v3 small-case benchmark was `OPTIMAL` with objective **108,603**, MIP gap **0.0**, about **369 variables / 235 binary variables / 777 constraints**. Exact-v4 model-size/runtime figures remain pending until a normal trusted full runner is available; the v4 pruning is intended to preserve the feasible set while eliminating impossible windows/arcs.
+
+### 10. Deterministic synthetic backtesting
+
+v2 now includes a reproducible synthetic-data and stress-testing layer:
+
+- seed-controlled generator (`seed=1405` for the frozen reference suite);
+- 42 generated planning days;
+- six regimes: normal, peak, downtime, tight due, shared inventory and material delay;
+- 72-hour rolling horizon per synthetic day;
+- scenario fields for demand, due times, product priority, usable inventory, material release and downtime;
+- daily baseline-vs-deeper-search comparison;
+- every-seventh-day disruption/replanning replay;
+- committed manifest, representative scenarios, daily reference results, replan results and aggregate summary.
+
+The archived-v1 compatibility reference returned valid schedules for 42/42 baseline and 42/42 deeper-search runs, with the deeper search producing a lower composite score on 41/42 days and about **30.5% mean composite-score improvement**. Mean tardiness changed from about **148,557 s/day to 95,807 s/day**, and total unscheduled batches across the suite changed from **32 to 2**.
+
+These figures are deliberately labeled `legacy_compat`: they are reproducible development evidence from the archived runner, **not current-v2 benchmark certification and not evidence of factory savings**. The archived replan test also exposed the old freeze defect: only 1/6 disruption cases preserved every frozen job. Current v2 acceptance requires exact frozen-job preservation, which is why this negative result is kept in the repository.
+
+Full methodology, commands, regime definitions, limitations and production acceptance gates are in [`SYNTHETIC_BACKTESTING.md`](SYNTHETIC_BACKTESTING.md).
 
 ## Default dispatch policy
 
@@ -119,7 +137,17 @@ These are operational tuning parameters, not scientific constants. They must be 
 
 ## Regression gate
 
-The branch currently contains **17 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, preflight rejection of invalid master/scenario data, due-aware allocation of shared intermediate inventory, explicit product-priority override of that allocation, mandatory-chain precedence-bound propagation, and optional-downstream bound safety.
+The branch currently contains **22 regression tests** across five test modules:
+
+- 12 optimizer/replanning/preflight tests;
+- 2 shared-inventory allocation tests;
+- 1 pair-swap quality test;
+- 2 propagated-time-bound tests;
+- 5 deterministic synthetic-generation/solve tests.
+
+The synthetic tests cover deterministic generation, six-regime coverage, field/time-range sanity, activation of shared BHLVX competition, and solve+validator smoke tests on generated scenarios.
+
+Because the private-repository GitHub runner has intermittently failed before allocating workflow steps, **22 tests present is not the same claim as 22/22 current-v2 CI passed**. The archived local snapshot passed its own 9/9 suite after the synthetic test module was added; a normal trusted current-v2 run remains a merge gate.
 
 ## Benchmark observed during development
 
@@ -130,22 +158,39 @@ The branch currently contains **17 regression tests** covering small exact optim
 | stress after insertion search | gap insertion + insertion/relocation search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~4.2–4.5 s |
 | stress final | + pair-swap search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~5.2 s total |
 
-`*` Development-environment measurement only; not a production SLA. Exact v4 numbers are intentionally not substituted for v3 until a trusted full run executes.
+`*` Development-environment measurement only; not a production SLA. Exact-v4 numbers are intentionally not substituted for v3 until a trusted full run executes.
 
-On the stress case, the operational objective improved from **316,486 to 215,981** (about **31.76%**). Heavy A-machine adjacencies dropped from **2 to 0**, sequence setup from **6,420 s to 6,240 s**, and makespan from **216,165 s to 215,669 s**, while preserving zero unscheduled batches, zero tardiness and independent validation with zero errors. The pair-swap stage alone improved the already insertion-optimal solution from **216,142 to 215,981**.
+On the stress case, the operational objective improved from **316,486 to 215,981** (about **31.76%**). Heavy A-machine adjacencies dropped from **2 to 0**, sequence setup from **6,420 s to 6,240 s**, and makespan from **216,165 s to 215,669 s**, while preserving zero unscheduled batches, zero tardiness and independent validation with zero errors.
+
+## Synthetic reference files
+
+The committed synthetic assets are intentionally auditable:
+
+- `synthetic/reference_manifest_42d.json`
+- `synthetic/reference_scenarios/*.yaml`
+- `synthetic/reference_results_legacy_compat.json`
+- `synthetic/reference_daily_results_legacy_compat.csv`
+- `synthetic/reference_replan_results_legacy_compat.csv`
+
+The complete 42-day scenario set can be regenerated rather than storing dozens of generated YAML files:
+
+```bash
+python scripts/generate_synthetic_suite.py --out synthetic/generated --days 42 --seed 1405
+python scripts/run_synthetic_backtest.py --suite synthetic/generated --out synthetic/results --replan-every 7
+```
 
 ## CI note
 
-At the time of this development pass, GitHub Actions on the private repository has intermittently failed before workflow steps are allocated (`steps=[]`). This is tracked separately and is not evidence that the Python regression suite itself failed. Merge should still wait for a normal hosted run or an equivalent trusted CI execution.
+At the time of this development pass, GitHub Actions on the private repository has intermittently failed before workflow steps are allocated (`steps=[]`). This is tracked separately and is not evidence that the Python regression suite itself failed. Merge should still wait for a normal hosted run or an equivalent trusted current-v2 execution.
 
 ## Next optimization work
 
-1. run the frozen v3/v4 exact benchmark suite on a trusted runner and quantify window/arc/model-size reduction;
-2. benchmark direct `highspy` MIP starts when deployment can install it;
-3. add critical-path / bottleneck block neighborhoods only if they beat the current pair-swap cost-benefit;
+1. run the frozen current-v2 regression + exact-v4 benchmark suite on a trusted runner;
+2. replay the synthetic 42-day suite directly on current v2 and freeze a second result set distinct from `legacy_compat`;
+3. benchmark direct `highspy` MIP starts when deployment can install it;
 4. calibrate rescheduling penalties and shared-inventory priority policy from planner feedback;
-5. run 4–8 weeks of historical rolling-horizon backtests with real WIP/downtime/planner overrides;
-6. benchmark the frozen suite against CP-SAT and, if available, a commercial scheduling solver.
+5. replace synthetic distributions with 4–8 weeks of real demand/WIP/downtime/inventory/planner history;
+6. compare against CP-SAT and, if available, a commercial scheduling solver.
 
 ## Production-readiness gate
 
