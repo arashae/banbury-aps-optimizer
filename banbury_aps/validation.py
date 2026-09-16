@@ -11,10 +11,15 @@ from .core import (
     lot_limit,
 )
 from .heuristic import _edge_lag_sec
-from .preprocess import effective_shifts, frozen_job_specs
+from .preprocess import effective_shifts, frozen_job_specs, normalized_scenario
 
 
 def validate_result(result: SolveResult, plant: Dict[str, Any], scenario: Dict[str, Any]) -> Dict[str, Any]:
+    # Use exactly the same calendar/freeze normalization as the solver.  This is
+    # important because downtime can change lot_limit() and therefore generated
+    # job IDs/quantities; validating against the raw nominal calendar could
+    # otherwise report false coverage errors.
+    scenario = normalized_scenario(scenario)
     jobs, precedence, _, gen_warnings = generate_jobs(plant, scenario)
     jm = {j.id: j for j in jobs}
     rows = {r["job_id"]: r for r in result.schedule}
@@ -63,6 +68,8 @@ def validate_result(result: SolveResult, plant: Dict[str, Any], scenario: Dict[s
     for m in plant["machines"]:
         rr = sorted([r for r in result.schedule if r["machine"] == m], key=lambda q: float(q["start_sec"]))
         for a, b in zip(rr, rr[1:]):
+            if a["job_id"] not in jm or b["job_id"] not in jm:
+                continue
             ja, jb = jm[a["job_id"]], jm[b["job_id"]]
             need = float(a["end_sec"]) + transition_setup(ja, jb, m, plant)
             if float(b["start_sec"]) + 1e-6 < need:
