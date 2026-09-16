@@ -20,12 +20,14 @@ def load_case(name: str):
 def test_small_exact_case_is_optimal():
     result, _ = load_case("scenario_small.yaml")
     assert result.status == "OPTIMAL"
+    assert result.kpis["engine"] == "highs_milp_v2"
     assert result.kpis["unscheduled_batches"] == 0
 
 
 def test_stress_case_is_feasible_and_on_time():
     result, _ = load_case("scenario_stress.yaml")
     assert result.success
+    assert result.kpis["engine"] == "hybrid_gap_insertion_v2"
     assert result.kpis["unscheduled_batches"] == 0
     assert result.kpis["total_tardiness_sec"] == 0
 
@@ -131,6 +133,61 @@ def test_freeze_window_preserves_baseline_jobs_exactly():
 
     result = o.heuristic_solve(plant, replanning)
     validation = o.validate_result(result, plant, replanning)
+    assert validation["valid"], validation["errors"]
+
+    frozen = {
+        job_id: spec
+        for job_id, spec in baseline.items()
+        if spec["start_sec"] < replanning["freeze_until_sec"]
+    }
+    assert frozen
+    by_id = {row["job_id"]: row for row in result.schedule}
+    for job_id, spec in frozen.items():
+        assert by_id[job_id]["machine"] == spec["machine"]
+        assert by_id[job_id]["start_sec"] == spec["start_sec"]
+
+
+def test_exact_engine_respects_machine_downtime():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = o.load_yaml(ROOT / "examples" / "scenario_small.yaml")
+    scenario["machine_downtime"] = {
+        "A": [{"start_sec": 0, "end_sec": 3000}]
+    }
+    scenario["solver_time_limit_sec"] = 30
+
+    result = o.solve(plant, scenario)
+    validation = o.validate_result(result, plant, scenario)
+    assert result.status == "OPTIMAL"
+    assert result.kpis["engine"] == "highs_milp_v2"
+    assert validation["valid"], validation["errors"]
+
+    for row in result.schedule:
+        if row["machine"] == "A":
+            assert not (row["start_sec"] < 3000 and row["end_sec"] > 0)
+
+
+def test_exact_engine_preserves_valid_freeze_window():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = o.load_yaml(ROOT / "examples" / "scenario_small.yaml")
+    heuristic_scenario = deepcopy(scenario)
+    heuristic_scenario["heuristic_restarts"] = 10
+
+    baseline_result = o.heuristic_solve(plant, heuristic_scenario)
+    baseline = {
+        row["job_id"]: {
+            "machine": row["machine"],
+            "start_sec": row["start_sec"],
+        }
+        for row in baseline_result.schedule
+    }
+    replanning = deepcopy(scenario)
+    replanning["baseline_schedule"] = baseline
+    replanning["freeze_until_sec"] = 1000
+    replanning["solver_time_limit_sec"] = 30
+
+    result = o.solve(plant, replanning)
+    validation = o.validate_result(result, plant, replanning)
+    assert result.status == "OPTIMAL"
     assert validation["valid"], validation["errors"]
 
     frozen = {
