@@ -8,22 +8,31 @@ from pathlib import Path
 from typing import Any, Dict
 
 from banbury_aps import (
-    Job, SolveResult, load_yaml, generate_jobs, eligible_machines, lot_limit,
-    solve, heuristic_solve, validate_result,
+    Job,
+    SolveResult,
+    load_yaml,
+    generate_jobs,
+    eligible_machines,
+    lot_limit,
+    solve,
+    heuristic_solve,
+    validate_result,
 )
+from banbury_aps.preprocess import normalized_scenario
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    jobs, _, _, _ = generate_jobs(plant, scenario)
-    engine = str(scenario.get("engine", "auto")).lower()
-    threshold = int(scenario.get("exact_job_threshold", 28))
+    engine_scenario = normalized_scenario(scenario)
+    jobs, _, _, _ = generate_jobs(plant, engine_scenario)
+    engine = str(engine_scenario.get("engine", "auto")).lower()
+    threshold = int(engine_scenario.get("exact_job_threshold", 28))
     if engine == "heuristic":
-        return heuristic_solve(plant, scenario)
+        return heuristic_solve(plant, engine_scenario)
     if engine == "milp":
-        return solve(plant, scenario)
+        return solve(plant, engine_scenario)
     if len(jobs) <= threshold:
-        return solve(plant, scenario)
-    return heuristic_solve(plant, scenario)
+        return solve(plant, engine_scenario)
+    return heuristic_solve(plant, engine_scenario)
 
 
 def write_outputs(result: SolveResult, out_dir: str | Path):
@@ -31,8 +40,22 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
     out.mkdir(parents=True, exist_ok=True)
 
     sched_cols = [
-        "machine", "shift_index", "start_sec", "end_sec", "duration_sec", "ready_after_age_sec",
-        "job_id", "product", "stage", "compound", "type", "qty_batches", "due_sec", "tardiness_sec", "source"
+        "machine",
+        "shift_index",
+        "start_sec",
+        "end_sec",
+        "duration_sec",
+        "ready_after_age_sec",
+        "job_id",
+        "product",
+        "stage",
+        "compound",
+        "type",
+        "qty_batches",
+        "due_sec",
+        "tardiness_sec",
+        "source",
+        "fixed",
     ]
     with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=sched_cols)
@@ -55,7 +78,7 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Banbury APS optimizer (SciPy/HiGHS MILP + hybrid scheduler)")
+    ap = argparse.ArgumentParser(description="Banbury APS optimizer (HiGHS MILP + v2 gap-insertion scheduler)")
     ap.add_argument("--plant", default="plant.yaml")
     ap.add_argument("--scenario", default="scenario_template.yaml")
     ap.add_argument("--out", default="outputs")
