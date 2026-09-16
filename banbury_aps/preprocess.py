@@ -87,8 +87,7 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             continue
         if float(spec["start_sec"]) < freeze_until:
             target = fixed.setdefault(job_id, {})
-            if "start_sec" in spec:
-                target.setdefault("start_sec", float(spec["start_sec"]))
+            target.setdefault("start_sec", float(spec["start_sec"]))
             if "machine" in spec:
                 target.setdefault("machine", spec["machine"])
     return fixed
@@ -100,8 +99,8 @@ def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
     - planned downtime is converted to effective shift windows;
     - baseline jobs inside ``freeze_until_sec`` become ordinary ``fixed_jobs``.
 
-    This lets the existing exact MILP honor maintenance and a replanning freeze
-    without duplicating those constraints inside the MILP formulation.
+    This operation is intentionally idempotent: normalizing an already
+    normalized scenario does not reintroduce capacity or move fixed jobs.
     """
     out = deepcopy(scenario)
     machines = set(out.get("shifts", {})) | set(out.get("machine_downtime", {}))
@@ -110,12 +109,39 @@ def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def exact_model_scenario(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize an exact-MILP scenario and make its time bounds aging-safe.
+
+    The v1 MILP used ``horizon_sec`` as both the production-time bound and the
+    tardiness-variable upper bound.  A job produced inside the real horizon can
+    nevertheless be ready *after* the horizon because of an 8-hour aging lag;
+    if its due date is early, tardiness may therefore exceed the production
+    horizon.  That made an otherwise feasible schedule artificially infeasible.
+
+    We preserve the real planning horizon/due defaults and enlarge only the
+    internal mathematical time bound by the largest configured aging lag.  The
+    actual machine shifts are not extended, so production still cannot occur
+    outside the real calendar.
+    """
+    out = normalized_scenario(scenario)
+    real_horizon = int(out["horizon_sec"])
+    out.setdefault("default_due_sec", real_horizon)
+    out.setdefault("direct_due_sec", int(out["default_due_sec"]))
+    max_age = max(
+        (int(c.get("age_after_sec", 0)) for c in plant.get("compounds", {}).values()),
+        default=0,
+    )
+    out["planning_horizon_sec"] = real_horizon
+    out["horizon_sec"] = real_horizon + max_age
+    return out
+
+
 def feasible_machines(job: Job, plant: Dict[str, Any], scenario: Dict[str, Any]) -> List[str]:
     """Eligibility plus a cheap calendar-fit screen.
 
     A machine is removed when the job cannot fit in any effective working
-    window even at its release time.  This is safe preprocessing and is useful
-    to both constructive heuristics and future MILP arc sparsification.
+    window even at its release time. This is safe preprocessing and useful to
+    both constructive heuristics and the exact-MILP sparsification layer.
     """
     out: List[str] = []
     for machine in eligible_machines(job.compound, plant, scenario):
