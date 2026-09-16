@@ -68,6 +68,13 @@ demand_by_product:
   JKU: 0
   JKV: 0
 
+# Optional dispatch/business priority used when multiple product routes compete for
+# the same usable intermediate inventory (for example BHLVX shared by HTU/ILU/IRU).
+# Larger number = higher priority. Ties use the earlier due date, then the original
+# demand_by_product order. If omitted, due date is the only reordering signal.
+product_priority: {}
+# Example: {HTU: 100, ILU: 50, IRU: 10}
+
 # Only aged/usable inventory, not isolated, unapproved or expired stock.
 usable_inventory: {}
 # Example: {GJKUW: 20, DJKUW: 30, CJKUX: 40}
