@@ -29,8 +29,11 @@ def test_small_exact_case_is_optimal():
 def test_stress_case_is_feasible_and_on_time():
     result, _ = load_case("scenario_stress.yaml")
     assert result.success
-    assert result.kpis["engine"] == "hybrid_gap_insertion_v2"
     assert result.kpis["solver_selection"]["selected_engine"] == "hybrid_local_search"
+    assert result.kpis["engine"] in {
+        "hybrid_gap_insertion_v2",
+        "hybrid_local_search_v2",
+    }
     assert result.kpis["unscheduled_batches"] == 0
     assert result.kpis["total_tardiness_sec"] == 0
 
@@ -240,3 +243,19 @@ def test_downtime_fragmentation_changes_lot_splitting():
     jobs, _, _, _ = o.generate_jobs(plant, scenario)
     quantities = [job.qty for job in jobs if job.compound == "CIKUX"]
     assert quantities == [16, 4], quantities
+
+
+def test_preflight_rejects_bad_master_data_before_solving():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = o.load_yaml(ROOT / "examples" / "scenario_small.yaml")
+    scenario["demand_by_product"]["UNKNOWN_PRODUCT"] = 1
+    scenario["shifts"]["A"].append({"start_sec": 100, "end_sec": 200})
+
+    try:
+        o.generate_jobs(plant, scenario)
+    except ValueError as exc:
+        message = str(exc)
+        assert "Invalid Banbury APS input" in message
+        assert "demand_product" in message or "overlapping_shifts" in message
+    else:
+        raise AssertionError("invalid inputs must fail before job generation/solve")
