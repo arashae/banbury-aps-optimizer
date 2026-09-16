@@ -24,12 +24,39 @@ def heuristic_solve(
     return _heuristic_solve(plant, normalized_scenario(scenario), restarts=restarts)
 
 
+def _refresh_machine_kpis(
+    result: SolveResult, plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> None:
+    working = normalized_scenario(scenario)
+    by_machine: Dict[str, Dict[str, float]] = {}
+    for machine in plant["machines"]:
+        rows = [row for row in result.schedule if row.get("machine") == machine]
+        processing = sum(float(row.get("duration_sec", 0) or 0) for row in rows)
+        available = sum(
+            max(0, int(shift["end_sec"]) - int(shift["start_sec"]))
+            for shift in working.get("shifts", {}).get(machine, [])
+        )
+        by_machine[machine] = {
+            "jobs": len(rows),
+            "processing_sec": round(processing, 3),
+            "available_sec": available,
+            "processing_utilization": round(processing / available, 4)
+            if available
+            else 0,
+        }
+    result.kpis["by_machine"] = by_machine
+
+
 def improve_schedule(
     plant: Dict[str, Any], scenario: Dict[str, Any], base: SolveResult
 ) -> SolveResult:
-    """Public local-search entry point with the same fail-fast input contract."""
+    """Public local-search entry point with fail-fast checks and refreshed KPIs."""
     assert_valid_inputs(plant, scenario)
-    return _improve_schedule(plant, scenario, base)
+    result = _improve_schedule(plant, scenario, base)
+    _refresh_machine_kpis(result, plant, scenario)
+    if result.status == "HEURISTIC_LOCAL_IMPROVED":
+        result.kpis["engine"] = "hybrid_local_search_v2"
+    return result
 
 
 def validate_result(
