@@ -8,22 +8,80 @@ from pathlib import Path
 from typing import Any, Dict
 
 from banbury_aps import (
-    Job, SolveResult, load_yaml, generate_jobs, eligible_machines, lot_limit,
-    solve, heuristic_solve, validate_result,
+    Job,
+    SolveResult,
+    eligible_machines,
+    generate_jobs,
+    heuristic_solve,
+    load_yaml,
+    lot_limit,
+    solve,
+    validate_result,
 )
+from banbury_aps.preprocess import feasible_machines
+
+
+def estimate_exact_complexity(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Estimate exact-MILP sequencing size before building the full model.
+
+    The dominant v1 growth term is the directed sequencing-arc set.  Counting only
+    machines that can actually fit each lot gives a more useful dispatch rule than
+    a job-count threshold alone.
+    """
+    jobs, _, _, _ = generate_jobs(plant, scenario)
+    machine_candidates = {machine: 0 for machine in plant["machines"]}
+    assignments = 0
+    impossible_jobs = 0
+
+    for job in jobs:
+        machines = feasible_machines(job, plant, scenario)
+        if not machines:
+            impossible_jobs += 1
+        assignments += len(machines)
+        for machine in machines:
+            machine_candidates[machine] += 1
+
+    directed_arcs = sum(
+        count * (count - 1) for count in machine_candidates.values()
+    )
+    return {
+        "jobs": len(jobs),
+        "feasible_assignments": assignments,
+        "estimated_directed_arcs": directed_arcs,
+        "candidate_jobs_by_machine": machine_candidates,
+        "jobs_without_feasible_machine": impossible_jobs,
+    }
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    jobs, _, _, _ = generate_jobs(plant, scenario)
     engine = str(scenario.get("engine", "auto")).lower()
-    threshold = int(scenario.get("exact_job_threshold", 28))
+    complexity = estimate_exact_complexity(plant, scenario)
+
     if engine == "heuristic":
-        return heuristic_solve(plant, scenario)
-    if engine == "milp":
-        return solve(plant, scenario)
-    if len(jobs) <= threshold:
-        return solve(plant, scenario)
-    return heuristic_solve(plant, scenario)
+        result = heuristic_solve(plant, scenario)
+    elif engine == "milp":
+        result = solve(plant, scenario)
+    else:
+        job_limit = int(scenario.get("exact_job_threshold", 40))
+        arc_limit = int(scenario.get("exact_arc_threshold", 1800))
+        use_exact = (
+            complexity["jobs"] <= job_limit
+            and complexity["estimated_directed_arcs"] <= arc_limit
+        )
+        result = solve(plant, scenario) if use_exact else heuristic_solve(plant, scenario)
+
+    result.kpis.setdefault("solver_selection", {})
+    result.kpis["solver_selection"].update(
+        {
+            "requested_engine": engine,
+            "exact_job_threshold": int(scenario.get("exact_job_threshold", 40)),
+            "exact_arc_threshold": int(scenario.get("exact_arc_threshold", 1800)),
+            **complexity,
+        }
+    )
+    return result
 
 
 def write_outputs(result: SolveResult, out_dir: str | Path):
@@ -31,38 +89,54 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
     out.mkdir(parents=True, exist_ok=True)
 
     sched_cols = [
-        "machine", "shift_index", "start_sec", "end_sec", "duration_sec", "ready_after_age_sec",
-        "job_id", "product", "stage", "compound", "type", "qty_batches", "due_sec", "tardiness_sec", "source"
+        "machine",
+        "shift_index",
+        "start_sec",
+        "end_sec",
+        "duration_sec",
+        "ready_after_age_sec",
+        "job_id",
+        "product",
+        "stage",
+        "compound",
+        "type",
+        "qty_batches",
+        "due_sec",
+        "tardiness_sec",
+        "source",
+        "fixed",
     ]
-    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=sched_cols)
-        w.writeheader()
-        for r in result.schedule:
-            w.writerow({k: r.get(k) for k in sched_cols})
+    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(file, fieldnames=sched_cols)
+        writer.writeheader()
+        for row in result.schedule:
+            writer.writerow({key: row.get(key) for key in sched_cols})
 
-    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as f:
+    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as file:
         cols = ["job_id", "product", "compound", "qty", "reason"]
-        w = csv.DictWriter(f, fieldnames=cols)
-        w.writeheader()
-        for r in result.unscheduled:
-            w.writerow({k: r.get(k) for k in cols})
+        writer = csv.DictWriter(file, fieldnames=cols)
+        writer.writeheader()
+        for row in result.unscheduled:
+            writer.writerow({key: row.get(key) for key in cols})
 
     payload = asdict(result)
     payload["schedule"] = []
     payload["unscheduled"] = result.unscheduled
-    with open(out / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    with open(out / "summary.json", "w", encoding="utf-8") as file:
+        json.dump(payload, file, ensure_ascii=False, indent=2)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Banbury APS optimizer (SciPy/HiGHS MILP + hybrid scheduler)")
-    ap.add_argument("--plant", default="plant.yaml")
-    ap.add_argument("--scenario", default="scenario_template.yaml")
-    ap.add_argument("--out", default="outputs")
-    ap.add_argument("--time-limit", type=float, default=None)
-    ap.add_argument("--mip-gap", type=float, default=None)
-    ap.add_argument("--log", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(
+        description="Banbury APS optimizer (HiGHS MILP + hybrid gap-insertion scheduler)"
+    )
+    parser.add_argument("--plant", default="plant.yaml")
+    parser.add_argument("--scenario", default="scenario_template.yaml")
+    parser.add_argument("--out", default="outputs")
+    parser.add_argument("--time-limit", type=float, default=None)
+    parser.add_argument("--mip-gap", type=float, default=None)
+    parser.add_argument("--log", action="store_true")
+    args = parser.parse_args()
 
     plant = load_yaml(args.plant)
     scenario = load_yaml(args.scenario)
@@ -78,19 +152,29 @@ def main():
     result.kpis["validation"] = validation
     if not validation["valid"]:
         result.success = False
-        result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        result.message += (
+            f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        )
+
     write_outputs(result, args.out)
-    with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as f:
-        json.dump(validation, f, ensure_ascii=False, indent=2)
-    print(json.dumps({
-        "status": result.status,
-        "success": result.success,
-        "objective": result.objective,
-        "mip_gap": result.mip_gap,
-        "solve_seconds": round(result.solve_seconds, 3),
-        "message": result.message,
-        "kpis": result.kpis,
-    }, ensure_ascii=False, indent=2))
+    with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as file:
+        json.dump(validation, file, ensure_ascii=False, indent=2)
+
+    print(
+        json.dumps(
+            {
+                "status": result.status,
+                "success": result.success,
+                "objective": result.objective,
+                "mip_gap": result.mip_gap,
+                "solve_seconds": round(result.solve_seconds, 3),
+                "message": result.message,
+                "kpis": result.kpis,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":
