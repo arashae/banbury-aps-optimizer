@@ -3,6 +3,7 @@
 from .core import Job, SolveResult, load_yaml, eligible_machines, lot_limit
 from .exact import solve
 from .api import generate_jobs, heuristic_solve, validate_result
+from .local_search import improve_schedule
 from .preprocess import effective_shifts, frozen_job_specs, normalized_scenario
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "lot_limit",
     "solve",
     "heuristic_solve",
+    "improve_schedule",
     "validate_result",
     "effective_shifts",
     "frozen_job_specs",
