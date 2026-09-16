@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict
@@ -17,22 +18,41 @@ from banbury_aps import (
     solve,
     heuristic_solve,
     validate_result,
+    preflight_diagnostics,
 )
 from banbury_aps.preprocess import normalized_scenario
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
+    t0 = time.time()
+    preflight = preflight_diagnostics(plant, scenario)
+    if not preflight["valid_input"]:
+        return SolveResult(
+            status="INPUT_INVALID",
+            success=False,
+            objective=None,
+            mip_gap=None,
+            solve_seconds=time.time() - t0,
+            message="Preflight found input errors or an individually impossible mandatory job",
+            schedule=[],
+            unscheduled=[],
+            kpis={"preflight": preflight},
+        )
+
     engine_scenario = normalized_scenario(scenario)
     jobs, _, _, _ = generate_jobs(plant, engine_scenario)
     engine = str(engine_scenario.get("engine", "auto")).lower()
     threshold = int(engine_scenario.get("exact_job_threshold", 28))
     if engine == "heuristic":
-        return heuristic_solve(plant, engine_scenario)
-    if engine == "milp":
-        return solve(plant, engine_scenario)
-    if len(jobs) <= threshold:
-        return solve(plant, engine_scenario)
-    return heuristic_solve(plant, engine_scenario)
+        result = heuristic_solve(plant, engine_scenario)
+    elif engine == "milp":
+        result = solve(plant, engine_scenario)
+    elif len(jobs) <= threshold:
+        result = solve(plant, engine_scenario)
+    else:
+        result = heuristic_solve(plant, engine_scenario)
+    result.kpis["preflight"] = preflight
+    return result
 
 
 def write_outputs(result: SolveResult, out_dir: str | Path):
@@ -97,11 +117,21 @@ def main():
         scenario["solver_log"] = True
 
     result = solve_auto(plant, scenario)
-    validation = validate_result(result, plant, scenario)
+    if result.status == "INPUT_INVALID":
+        validation = {
+            "valid": False,
+            "error_count": len(result.kpis.get("preflight", {}).get("errors", [])),
+            "errors": result.kpis.get("preflight", {}).get("errors", []),
+            "warnings": result.kpis.get("preflight", {}).get("warnings", []),
+            "checked_jobs": 0,
+        }
+    else:
+        validation = validate_result(result, plant, scenario)
+        if not validation["valid"]:
+            result.success = False
+            result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
     result.kpis["validation"] = validation
-    if not validation["valid"]:
-        result.success = False
-        result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+
     write_outputs(result, args.out)
     with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as f:
         json.dump(validation, f, ensure_ascii=False, indent=2)
