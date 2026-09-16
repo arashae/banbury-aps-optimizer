@@ -49,6 +49,7 @@ def subtract_intervals(
 
 
 def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, int]]:
+    """Return real scheduling capacity: nominal shifts minus downtime."""
     shifts = scenario.get("shifts", {}).get(machine, [])
     downtime = scenario.get("machine_downtime", {}).get(machine, [])
     return subtract_intervals(shifts, downtime)
@@ -94,17 +95,17 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
-    """Create the engine-facing scenario.
+    """Create the engine-facing scenario while preserving nominal lot identity.
 
-    - planned downtime is converted to effective shift windows;
-    - baseline jobs inside ``freeze_until_sec`` become ordinary ``fixed_jobs``.
+    The nominal ``shifts`` are deliberately left unchanged. Lot generation uses
+    those nominal windows, so a maintenance event/breakdown does not silently
+    resize priorities and change generated job IDs between replans. Engines and
+    validators obtain actual capacity exclusively through ``effective_shifts``.
 
-    This operation is intentionally idempotent: normalizing an already
-    normalized scenario does not reintroduce capacity or move fixed jobs.
+    Baseline jobs inside ``freeze_until_sec`` are converted to ordinary
+    ``fixed_jobs``. This operation is idempotent.
     """
     out = deepcopy(scenario)
-    machines = set(out.get("shifts", {})) | set(out.get("machine_downtime", {}))
-    out["shifts"] = {m: effective_shifts(scenario, m) for m in machines}
     out["fixed_jobs"] = frozen_job_specs(scenario)
     return out
 
@@ -113,15 +114,10 @@ def exact_model_scenario(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Dic
     """Normalize an exact-MILP scenario and make its time bounds aging-safe.
 
     The v1 MILP used ``horizon_sec`` as both the production-time bound and the
-    tardiness-variable upper bound.  A job produced inside the real horizon can
-    nevertheless be ready *after* the horizon because of an 8-hour aging lag;
-    if its due date is early, tardiness may therefore exceed the production
-    horizon.  That made an otherwise feasible schedule artificially infeasible.
-
-    We preserve the real planning horizon/due defaults and enlarge only the
-    internal mathematical time bound by the largest configured aging lag.  The
-    actual machine shifts are not extended, so production still cannot occur
-    outside the real calendar.
+    tardiness-variable upper bound. A job produced inside the real horizon can
+    nevertheless be ready after it because of an aging lag. We preserve the
+    real calendar/due defaults and enlarge only the internal mathematical time
+    bound. Machine shifts themselves are never extended.
     """
     out = normalized_scenario(scenario)
     real_horizon = int(out["horizon_sec"])
@@ -137,12 +133,7 @@ def exact_model_scenario(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Dic
 
 
 def feasible_machines(job: Job, plant: Dict[str, Any], scenario: Dict[str, Any]) -> List[str]:
-    """Eligibility plus a cheap calendar-fit screen.
-
-    A machine is removed when the job cannot fit in any effective working
-    window even at its release time. This is safe preprocessing and useful to
-    both constructive heuristics and the exact-MILP sparsification layer.
-    """
+    """Eligibility plus a cheap effective-calendar fit screen."""
     out: List[str] = []
     for machine in eligible_machines(job.compound, plant, scenario):
         duration = machine_duration(job, machine, plant)
