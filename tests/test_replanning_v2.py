@@ -80,7 +80,8 @@ def test_exact_engine_also_honors_downtime_after_normalization():
     s = base_scenario(engine="milp", horizon=8000)
     s["solver_time_limit_sec"] = 10
     s["mip_rel_gap"] = 0.01
-    s["direct_requirements"] = {"BHLVX": 1}
+    # ZHRVW has no aging lag, so this test isolates calendar normalization.
+    s["direct_requirements"] = {"ZHRVW": 1}
     s["machine_downtime"] = {"A": [{"start_sec": 0, "end_sec": 2500}]}
     result = o.solve_auto(p, s)
     validation = o.validate_result(result, p, s)
