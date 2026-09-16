@@ -1,4 +1,5 @@
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 import sys
 
@@ -8,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 import optimizer as o
 
 
+@lru_cache(maxsize=None)
 def load_case(name: str):
     plant = o.load_yaml(ROOT / "plant.yaml")
     scenario = o.load_yaml(ROOT / "examples" / name)
@@ -28,8 +30,18 @@ def test_stress_case_is_feasible_and_on_time():
     result, _ = load_case("scenario_stress.yaml")
     assert result.success
     assert result.kpis["engine"] == "hybrid_gap_insertion_v2"
+    assert result.kpis["solver_selection"]["selected_engine"] == "hybrid_local_search"
     assert result.kpis["unscheduled_batches"] == 0
     assert result.kpis["total_tardiness_sec"] == 0
+
+
+def test_local_search_improves_stress_incumbent():
+    result, _ = load_case("scenario_stress.yaml")
+    local = result.kpis.get("local_search")
+    assert local and local["attempted"]
+    assert local["final_score"] <= local["initial_score"] + 1e-6
+    assert local.get("improvement", 0) > 0
+    assert result.kpis["heavy_adjacencies"] == 0
 
 
 def test_special_final_priority_limits_and_spacing():
