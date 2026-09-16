@@ -4,6 +4,7 @@ from .core import Job, SolveResult, load_yaml, generate_jobs, eligible_machines,
 from .milp import solve as _milp_solve
 from .heuristic import heuristic_solve
 from .validation import validate_result
+from .diagnostics import preflight_diagnostics
 from .preprocess import (
     effective_shifts,
     baseline_job_map,
@@ -29,6 +30,7 @@ __all__ = [
     "solve",
     "heuristic_solve",
     "validate_result",
+    "preflight_diagnostics",
     "effective_shifts",
     "baseline_job_map",
     "frozen_job_specs",
