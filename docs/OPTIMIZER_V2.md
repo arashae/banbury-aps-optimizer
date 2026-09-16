@@ -71,21 +71,22 @@ The public solve/job-generation paths perform preflight checks before optimizati
 
 Before building the full exact model, v2 estimates generated jobs, feasible machine assignments, candidate jobs per machine, directed sequencing arcs and jobs without feasible machines. `engine: auto` runs exact only below both the job and arc thresholds; otherwise it uses gap insertion plus post-optimization.
 
-### 9. Exact MILP v3
+### 9. Exact MILP v4 — precedence-propagated time windows
 
-The exact wrapper now uses `milp_v3` while preserving the public KPI label `highs_milp_v2` for compatibility and exposing `engine_revision: v3` separately.
+The exact wrapper now uses `milp_v4` while preserving the public KPI label `highs_milp_v2` for compatibility and exposing `engine_revision: v4` separately.
 
-Compared with the earlier formulation, v3:
+v4 keeps the structural pruning introduced in v3 and additionally propagates safe earliest/latest start windows through the full technology-precedence DAG **before** shift-choice and sequence-arc construction:
 
-- creates machine/shift alternatives only when a job can physically fit;
-- uses job-specific start/end upper bounds from feasible windows;
-- keeps only shift-choice and sequencing decisions binary when integrality is implied elsewhere;
-- prunes sequence arcs that contradict technology precedence;
-- prunes fixed-order contradictions;
-- prunes arcs that cannot fit even between the earliest predecessor completion and latest successor start;
-- uses smaller safe Big-M values based on job-specific bounds.
+- forward earliest-start bounds include minimum feasible upstream processing plus aging/special-spacing lag;
+- backward latest-start bounds are propagated only through jobs guaranteed to be present (mandatory/fixed jobs and their required predecessors), so optional downstream work cannot incorrectly cut a feasible upstream schedule;
+- each machine/shift option is clipped against the propagated window and removed when the intersection is empty;
+- machine alternatives with no remaining shift are removed;
+- sequence-arc time-window pruning then uses the tighter machine-specific windows;
+- fixed start times participate directly in forward/backward propagation.
 
-On the small frozen benchmark, v3 produced an `OPTIMAL` validated schedule with objective **108,603**, MIP gap **0.0**, about **369 variables / 235 binary variables / 777 constraints**, and zero validation errors. A full exact solve of the stress construction is still not operationally attractive; a 10-second test can expire without an incumbent, so large cases remain routed to the hybrid/local-search path.
+Normal due dates remain **soft** because tardiness is a modeled penalty; v4 does not silently convert them into hard deadlines. This is important for preserving model equivalence under overload.
+
+The repository includes direct regression tests for both the mandatory-chain backward/forward propagation and the optional-downstream safety case. The previous v3 small-case benchmark was **OPTIMAL** with objective **108,603**, MIP gap **0.0**, about **369 variables / 235 binary variables / 777 constraints**. The exact v4 benchmark numbers should be treated as pending until a normal trusted full CI/development run is available; the new pruning is designed to preserve the same feasible set while reducing impossible windows/arcs.
 
 ## Default dispatch policy
 
@@ -118,18 +119,18 @@ These are operational tuning parameters, not scientific constants. They must be 
 
 ## Regression gate
 
-The branch currently contains **15 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, preflight rejection of invalid master/scenario data, due-aware allocation of shared intermediate inventory, and explicit product-priority override of that allocation.
+The branch currently contains **17 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, preflight rejection of invalid master/scenario data, due-aware allocation of shared intermediate inventory, explicit product-priority override of that allocation, mandatory-chain precedence-bound propagation, and optional-downstream bound safety.
 
 ## Benchmark observed during development
 
 | Case | Engine | Jobs | Batches | Result | Unscheduled | Tardiness | Approx. wall time* |
 |---|---|---:|---:|---|---:|---:|---:|
-| small | HiGHS MILP v3 | 14 | 238 | OPTIMAL | 0 | 0 | ~0.2–0.3 s |
+| small | HiGHS MILP v3 baseline | 14 | 238 | OPTIMAL | 0 | 0 | ~0.2–0.3 s |
 | stress incumbent | gap-insertion v2 | 52 | 1,739 | HEURISTIC_FEASIBLE | 0 | 0 | ~1.2 s |
 | stress after insertion search | gap insertion + insertion/relocation search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~4.2–4.5 s |
 | stress final | + pair-swap search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~5.2 s total |
 
-`*` Development-environment measurement only; not a production SLA.
+`*` Development-environment measurement only; not a production SLA. Exact v4 numbers are intentionally not substituted for v3 until a trusted full run executes.
 
 On the stress case, the operational objective improved from **316,486 to 215,981** (about **31.76%**). Heavy A-machine adjacencies dropped from **2 to 0**, sequence setup from **6,420 s to 6,240 s**, and makespan from **216,165 s to 215,669 s**, while preserving zero unscheduled batches, zero tardiness and independent validation with zero errors. The pair-swap stage alone improved the already insertion-optimal solution from **216,142 to 215,981**.
 
@@ -139,13 +140,12 @@ At the time of this development pass, GitHub Actions on the private repository h
 
 ## Next optimization work
 
-1. derive tighter precedence/due-date earliest/latest bounds across the whole DAG;
-2. extend safe time-window arc pruning with those propagated bounds;
-3. benchmark direct `highspy` MIP starts when deployment can install it;
-4. add critical-path / bottleneck block neighborhoods only if they beat the current pair-swap cost-benefit;
-5. calibrate rescheduling penalties and shared-inventory priority policy from planner feedback;
-6. run 4–8 weeks of historical rolling-horizon backtests with real WIP/downtime/planner overrides;
-7. benchmark the frozen suite against CP-SAT and, if available, a commercial scheduling solver.
+1. run the frozen v3/v4 exact benchmark suite on a trusted runner and quantify window/arc/model-size reduction;
+2. benchmark direct `highspy` MIP starts when deployment can install it;
+3. add critical-path / bottleneck block neighborhoods only if they beat the current pair-swap cost-benefit;
+4. calibrate rescheduling penalties and shared-inventory priority policy from planner feedback;
+5. run 4–8 weeks of historical rolling-horizon backtests with real WIP/downtime/planner overrides;
+6. benchmark the frozen suite against CP-SAT and, if available, a commercial scheduling solver.
 
 ## Production-readiness gate
 
