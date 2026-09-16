@@ -1,7 +1,24 @@
 # Changelog
 
+## 2.0.0-dev — Optimizer v2
 
-## 1.0.1 - Documentation hardening
+- Added downtime-aware effective machine calendars before lot generation and scheduling.
+- Added rolling-horizon replanning with baseline schedules, freeze windows and hard fixed-job preservation.
+- Replaced append-only large-instance placement with gap insertion.
+- Added constraint-guided insertion/relocation local search and pair-swap post-optimization.
+- Added complexity-aware `auto` routing between exact HiGHS and the large-instance hybrid path.
+- Added fail-fast preflight validation for plant/scenario master data.
+- Added priority/due-aware allocation for shared usable intermediate inventory such as BHLVX.
+- Added exact MILP v4 with safe precedence-propagated time windows and tighter sequence-arc pruning.
+- Added deterministic synthetic-data generation with seed-controlled 42-day reference suite.
+- Added six synthetic stress regimes: normal, peak, downtime, tight due dates, shared inventory and material delay.
+- Added synthetic daily backtesting and rolling-horizon disruption/replan replay tooling.
+- Added frozen manifest, representative scenario fixtures, daily results, replan results and aggregate benchmark summary.
+- Added `docs/SYNTHETIC_BACKTESTING.md` documenting generation assumptions, comparison policy, reference results, limitations and real-data acceptance gates.
+- Added five synthetic regression tests; the branch now contains 22 regression tests across optimizer, inventory, time-bound, pair-swap and synthetic modules.
+- Preserved a clearly labeled archived-v1 `legacy_compat` 42-day reference run; these figures are regression evidence only and are not current-v2 or factory-performance claims.
+
+## 1.0.1 — Documentation hardening
 
 - Expanded the mathematical model into an auditable exact-MILP specification.
 - Documented hybrid-solver semantics and feasibility vs optimality status.
