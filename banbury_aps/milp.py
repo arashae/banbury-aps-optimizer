@@ -8,7 +8,7 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
 from .core import Job, SolveResult, generate_jobs, machine_duration, transition_setup
-from .preprocess import feasible_machines, normalized_scenario
+from .preprocess import effective_shifts, feasible_machines, normalized_scenario
 
 
 class MILPBuilder:
@@ -99,7 +99,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
 
     jid = {j.id: k for k, j in enumerate(jobs)}
     machines = list(plant["machines"].keys())
-    shifts = scenario["shifts"]
+    # Lot sizing above intentionally sees nominal shifts. The optimization
+    # capacity below uses downtime-subtracted windows, preserving job IDs across
+    # replans while still respecting maintenance/breakdowns.
+    shifts = {m: effective_shifts(scenario, m) for m in machines}
 
     p: Dict[int, int] = {}
     s: Dict[int, int] = {}
