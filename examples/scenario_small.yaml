@@ -1,0 +1,41 @@
+horizon_sec: 172800
+default_due_sec: 172800
+allow_unmet: false
+solver_time_limit_sec: 60
+mip_rel_gap: 0.01
+solver_log: false
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+demand_by_product:
+  HSU: 20
+  IKU: 16
+  JKU: 30
+  IQU: 10
+usable_inventory: {}
+due_by_product_sec: {}
+direct_requirements: {}
+line_rework_requested: {}
+main_compound_planned_batches: {}
+fixed_jobs: {}

@@ -1,0 +1,163 @@
+machines:
+  A: {label: "Banbury A"}
+  B: {label: "Banbury B"}
+  C: {label: "Banbury C"}
+
+rules:
+  # General gap between two priorities (seconds)
+  between_priority_sec: {A: 120, B: 120, C: 300}
+  default_inter_batch_gap_sec: 0
+
+  # Lot-size / priority limits
+  default_max_batches_per_priority: 999999
+  final_default_max_batches_per_priority: 60
+  line_rework_max_batches_per_priority: 30
+  max_batches_per_priority:
+    BHLVX: 11
+    CIKUX: 20   # latest constraints PDF says 20; source workbook had a 30-batch note
+    DIKUX: 20
+    GIKUW: 8
+    GILUW: 8
+    GJKVW: 8
+  special_final_120min_compounds: [GIKUW, GILUW, GJKVW]
+  special_final_min_separation_sec: 7200
+
+  # Eligibility policy: strict interpretation of the latest constraints document.
+  # Set true if the factory confirms that B can routinely make all Masters.
+  b_permissive_master_mode: false
+  b_extra_masters: [DJKUW, DHSUW]
+  c_normal_compounds: [CHSUX, CJKUX, DHSUW, DJKUW]
+  c_line_rework_compounds: [AHSUW, AHTUW, ZJKUW, ZJKVW]
+  eligibility_overrides: {}
+
+  # Missing C times for line rework were not present in the supplied timing table.
+  # This fallback is explicit and easy to replace once C-specific times are confirmed.
+  duration_fallback_sec:
+    AHSUW: {C: 180}
+    AHTUW: {C: 180}
+    ZJKUW: {C: 180}
+    ZJKVW: {C: 180}
+
+  # Soft sequencing rule on A: avoid putting these material-heavy recipes consecutively.
+  avoid_consecutive_on_A: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX, BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
+
+  # C cleanup after AHSUW/AHTUW. No C-specific ZFLAP time was supplied; 180s is explicit fallback.
+  c_zflap_clean_sec: 180
+
+  # Returned-line rework cap
+  line_rework_daily_fraction: 0.30
+
+objective_weights:
+  # Lexicographic-like weighted objective: serve demand first, then lateness, then compact/clean schedule.
+  unmet_batch: 10000000
+  tardiness_sec: 20
+  makespan_sec: 1
+  setup_sec: 0.05
+  heavy_adjacency: 50000
+  emergency_assignment: 200000
+
+# Compound processing data. mix_sec=null means not normally timed/eligible on that machine.
+# Age=28800s for routine Master/Final stages according to the supplied process document.
+compounds:
+  GHRUW: {type: Final, mix_sec: {A: 188, B: 188, C: null}, age_after_sec: 28800}
+  GHRVW: {type: Final, mix_sec: {A: 208, B: 208, C: null}, age_after_sec: 28800}
+  GHSUW: {type: Final, mix_sec: {A: 132, B: 132, C: null}, age_after_sec: 28800}
+  GHTUW: {type: Final, mix_sec: {A: 158, B: 158, C: null}, age_after_sec: 28800}
+  GIKUW: {type: Final, mix_sec: {A: 168, B: 168, C: null}, age_after_sec: 28800}
+  GILUW: {type: Final, mix_sec: {A: 138, B: 138, C: null}, age_after_sec: 28800}
+  GINVW: {type: Final, mix_sec: {A: 123, B: 123, C: null}, age_after_sec: 28800}
+  GIOVW: {type: Final, mix_sec: {A: 143, B: 143, C: null}, age_after_sec: 28800}
+  GIQUW: {type: Final, mix_sec: {A: 145, B: 145, C: null}, age_after_sec: 28800}
+  GIQVX: {type: Final, mix_sec: {A: 145, B: 145, C: null}, age_after_sec: 28800}
+  GIRUW: {type: Final, mix_sec: {A: 158, B: 158, C: null}, age_after_sec: 28800}
+  GJKUW: {type: Final, mix_sec: {A: 128, B: 128, C: null}, age_after_sec: 28800}
+  GJKVW: {type: Final, mix_sec: {A: 188, B: 188, C: null}, age_after_sec: 28800}
+
+  BHLVX: {type: "Master Single", mix_sec: {A: 185, B: 185, C: null}, age_after_sec: 28800}
+  BHRUX: {type: "Master Single", mix_sec: {A: 245, B: 245, C: null}, age_after_sec: 28800}
+  BHRVX: {type: "Master Single", mix_sec: {A: 245, B: 245, C: null}, age_after_sec: 28800}
+  BHTUX: {type: "Master Single", mix_sec: {A: 250, B: 250, C: 265}, age_after_sec: 28800}
+  BILUX: {type: "Master Single", mix_sec: {A: 182, B: 182, C: null}, age_after_sec: 28800}
+  BINVX: {type: "Master Single", mix_sec: {A: 225, B: 225, C: 245}, age_after_sec: 28800}
+  BIRUX: {type: "Master Single", mix_sec: {A: 205, B: 205, C: 230}, age_after_sec: 28800}
+
+  EJKVX: {type: "Process Rework", mix_sec: {A: 225, B: 225, C: null}, age_after_sec: 28800}
+  EIQUX: {type: "Process Rework", mix_sec: {A: 100, B: 100, C: null}, age_after_sec: 28800}
+
+  ZHRVW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  AHSUW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  AHTUW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  ZITVW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  ZJKUW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  ZJKVW: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+
+  DHRUX: {type: "Master 2", mix_sec: {A: 165, B: 165, C: null}, age_after_sec: 28800}
+  DHRVX: {type: "Master 2", mix_sec: {A: 165, B: 165, C: null}, age_after_sec: 28800}
+  DHSUW: {type: "Master 2", mix_sec: {A: 113, B: 113, C: 125}, age_after_sec: 28800}
+  DIKUX: {type: "Master 2", mix_sec: {A: 150, B: 150, C: null}, age_after_sec: 28800}
+  DIOVX: {type: "Master 2", mix_sec: {A: 165, B: 165, C: null}, age_after_sec: 28800}
+  DIQUX: {type: "Master 2", mix_sec: {A: 168, B: 168, C: null}, age_after_sec: 28800}
+  DIQVX: {type: "Master 2", mix_sec: {A: 178, B: 178, C: null}, age_after_sec: 28800}
+  DJKUW: {type: "Master 2", mix_sec: {A: 128, B: 128, C: 130}, age_after_sec: 28800}
+  DJKVX: {type: "Master 2", mix_sec: {A: 205, B: 205, C: null}, age_after_sec: 28800}
+
+  CHRUX: {type: "Master 1", mix_sec: {A: 235, B: 235, C: null}, age_after_sec: 28800}
+  CHRVX: {type: "Master 1", mix_sec: {A: 235, B: 235, C: null}, age_after_sec: 28800}
+  CHSUX: {type: "Master 1", mix_sec: {A: 185, B: 185, C: 205}, age_after_sec: 28800}
+  CIKUX: {type: "Master 1", mix_sec: {A: 210, B: 210, C: null}, age_after_sec: 28800}
+  CIOVX: {type: "Master 1", mix_sec: {A: 216, B: 216, C: null}, age_after_sec: 28800}
+  CIQUX: {type: "Master 1", mix_sec: {A: 170, B: 170, C: null}, age_after_sec: 28800}
+  CIQVX: {type: "Master 1", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 28800}
+  CJKUX: {type: "Master 1", mix_sec: {A: 305, B: 305, C: 238}, age_after_sec: 28800}
+  CJKVX: {type: "Master 1", mix_sec: {A: 345, B: 345, C: null}, age_after_sec: 28800}
+
+  ZFLAP: {type: Cleaner, mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  GMSLW: {type: MSL, mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  BMSLX: {type: MSL, mix_sec: {A: 200, B: 200, C: null}, age_after_sec: 28800}
+
+  FCQRW: {type: CQR, mix_sec: {A: 240, B: 240, C: null}, age_after_sec: 0}
+  CCQRW: {type: CQR, mix_sec: {A: 360, B: 360, C: null}, age_after_sec: 0}
+  DCQRW: {type: CQR, mix_sec: {A: 390, B: 390, C: null}, age_after_sec: 0}
+  GCQRW: {type: CQR, mix_sec: {A: 252, B: 252, C: null}, age_after_sec: 0}
+  GPCQRW: {type: CQR, mix_sec: {A: 120, B: 120, C: null}, age_after_sec: 0}
+
+  CKUW: {type: 900, mix_sec: {A: 360, B: 360, C: null}, age_after_sec: 0}
+  DKUW: {type: 900, mix_sec: {A: 385, B: 385, C: null}, age_after_sec: 0}
+  EKUW: {type: 900, mix_sec: {A: 190, B: 190, C: null}, age_after_sec: 0}
+  GKUW: {type: 900, mix_sec: {A: 252, B: 252, C: null}, age_after_sec: 0}
+  GPKUW: {type: 900, mix_sec: {A: 120, B: 120, C: null}, age_after_sec: 0}
+
+  BWHITE: {type: White, mix_sec: {A: 308, B: 308, C: null}, age_after_sec: 0}
+
+# Main process routes from the supplied latest-spec process document.
+routes:
+  HRU: [CHRUX, DHRUX, GHRUW]
+  HRV: [CHRVX, DHRVX, GHRVW]
+  HSU: [CHSUX, DHSUW, GHSUW]
+  HTU: [BHLVX, BHTUX, GHTUW]
+  IKU: [CIKUX, DIKUX, GIKUW]
+  ILU: [BHLVX, BILUX, GILUW]
+  INV: [BINVX, GINVW]
+  IOV: [CIOVX, DIOVX, GIOVW]
+  IQU: [CIQUX, DIQUX, EIQUX, GIQUW]
+  IQV: [CIQVX, DIQVX, GIQVX]
+  IRU: [BHLVX, BIRUX, GIRUW]
+  JKU: [CJKUX, DJKUW, GJKUW]
+  JKV: [CJKVX, DJKVX, EJKVX, GJKVW]
+  MSL: [BMSLX, GMSLW]
+  WHITE: [BWHITE]
+
+# The BHLVX consumption ratios were supplied as special rules.
+# Coefficients are batches of this stage per one final-equivalent batch.
+route_stage_coefficients:
+  HTU: {BHLVX: 0.3333333333}
+  IRU: {BHLVX: 0.6666666667}
+  ILU: {BHLVX: 0.5}
+
+line_rework_to_main:
+  ZHRVW: GHRVW
+  AHSUW: GHSUW
+  AHTUW: GHTUW
+  ZJKUW: GJKUW
+  ZJKVW: GJKVW
+  # ZITVW intentionally unmapped: the supplied documents do not identify its parent final compound.

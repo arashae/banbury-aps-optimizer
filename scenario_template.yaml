@@ -1,0 +1,62 @@
+# Copy this file and edit only scenario values.
+horizon_sec: 86400
+default_due_sec: 86400
+allow_unmet: true
+engine: auto
+exact_job_threshold: 28
+solver_time_limit_sec: 120
+mip_rel_gap: 0.02
+heuristic_restarts: 100
+heuristic_lookahead_sec: 3600
+heuristic_seed: 1405
+
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+
+# Example for one day = three 8h clock shifts, 420min effective normal production in each shift.
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+
+demand_by_product:
+  HRU: 0
+  HRV: 0
+  HSU: 0
+  HTU: 0
+  IKU: 0
+  ILU: 0
+  INV: 0
+  IOV: 0
+  IQU: 0
+  IQV: 0
+  IRU: 0
+  JKU: 0
+  JKV: 0
+
+# Only aged/usable inventory, not isolated or expired stock.
+usable_inventory: {}
+# Example: {GJKUW: 20, DJKUW: 30, CJKUX: 40}
+
+due_by_product_sec: {}
+# Example: {JKU: 50000}
+
+# Material/weighing readiness abstraction.
+release_by_compound_sec: {}
+# Example: {CJKUX: 7200}
+blocked_compounds: []
+
+direct_requirements: {}
+direct_due_sec: 86400
+line_rework_requested: {}
+main_compound_planned_batches: {}
+fixed_jobs: {}

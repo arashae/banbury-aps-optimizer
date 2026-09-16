@@ -1,0 +1,82 @@
+# Demonstration/benchmark scenario. Times are seconds from horizon start.
+# 72h is used so the supplied 8h aging constraints can be exercised without inventing initial inventory.
+horizon_sec: 259200
+default_due_sec: 259200
+allow_unmet: true
+solver_time_limit_sec: 120
+mip_rel_gap: 0.02
+solver_log: false
+
+# Emergency switches (off by default)
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+
+# Three 8h clock shifts/day, but only 7h normal production availability per shift (420 min),
+# matching the supplied "normal production" capacity. Repeat for 3 days.
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+    - {start_sec: 172800, end_sec: 198000}
+    - {start_sec: 201600, end_sec: 226800}
+    - {start_sec: 230400, end_sec: 255600}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+    - {start_sec: 172800, end_sec: 198000}
+    - {start_sec: 201600, end_sec: 226800}
+    - {start_sec: 230400, end_sec: 255600}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+    - {start_sec: 115200, end_sec: 140400}
+    - {start_sec: 144000, end_sec: 169200}
+    - {start_sec: 172800, end_sec: 198000}
+    - {start_sec: 201600, end_sec: 226800}
+    - {start_sec: 230400, end_sec: 255600}
+
+# Daily-consumption figures supplied in the project data are used here as a stress-test demand vector.
+# GJKVW had no daily-consumption value in the table; JKV=14 is a transparent test assumption based on its Master-2 row.
+demand_by_product:
+  HRU: 24
+  HRV: 43
+  HSU: 91
+  HTU: 59
+  IKU: 26
+  ILU: 2
+  INV: 52
+  IOV: 22
+  IQU: 16
+  IQV: 43
+  IRU: 16
+  JKU: 194
+  JKV: 14
+
+# Put only already-aged/usable stock here. It reduces the production requirement stage by stage.
+usable_inventory: {}
+
+# Per-product final ready-time can override default_due_sec.
+due_by_product_sec: {}
+
+# Special/manual compounds can bypass route generation.
+direct_requirements: {}
+direct_due_sec: 259200
+
+# Returned-line rework can be requested separately; 30% cap is enforced when parent mapping exists.
+line_rework_requested: {}
+main_compound_planned_batches: {}
+
+# Replanning hook: generated job IDs can be frozen to a machine/start.
+# fixed_jobs:
+#   "JKU__S1__CJKUX__L1": {machine: C, start_sec: 0}
+fixed_jobs: {}
