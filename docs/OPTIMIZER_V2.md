@@ -18,9 +18,14 @@ A previous schedule can be passed as `baseline_schedule`. When `freeze_until_sec
 
 The large-instance heuristic can place work before, between and after existing/frozen jobs across every effective shift on every feasible machine. Setup before the inserted job and setup required after it are both checked.
 
-### 4. Constraint-guided local search
+### 4. Constraint-guided insertion + pair-swap search
 
-Large auto cases receive a second optimization phase after the multi-start incumbent is built. The local search explores same-machine insertion moves and optional cross-machine relocations. Every candidate is reconstructed and checked against technology precedence, aging/special spacing, release times, shift/downtime calendars, sequence-dependent setup, eligibility and frozen jobs.
+Large auto cases receive two post-optimization neighborhoods after the multi-start incumbent is built:
+
+1. insertion / relocation moves within a configurable radius, with optional cross-machine relocation;
+2. pair-swap moves that exchange two non-frozen priorities on the same machine and can escape a one-insertion local optimum.
+
+Every candidate is reconstructed and checked against technology precedence, aging/special spacing, release times, shift/downtime calendars, sequence-dependent setup, eligibility and frozen jobs.
 
 `HEURISTIC_LOCAL_IMPROVED` means a validated incumbent was improved. It does **not** mean global optimality was proved.
 
@@ -34,7 +39,7 @@ The public solve/job-generation paths perform preflight checks before optimizati
 
 ### 7. Complexity-aware auto solver selection
 
-Before building the full exact model, v2 estimates generated jobs, feasible machine assignments, candidate jobs per machine, directed sequencing arcs and jobs without feasible machines. `engine: auto` runs exact only below both the job and arc thresholds; otherwise it uses gap insertion plus local search.
+Before building the full exact model, v2 estimates generated jobs, feasible machine assignments, candidate jobs per machine, directed sequencing arcs and jobs without feasible machines. `engine: auto` runs exact only below both the job and arc thresholds; otherwise it uses gap insertion plus post-optimization.
 
 ### 8. Exact MILP v3
 
@@ -65,6 +70,9 @@ local_search_enabled: true
 local_search_radius: 10
 local_search_passes: 12
 local_search_cross_machine: true
+pair_swap_enabled: true
+pair_swap_passes: 3
+pair_swap_max_distance: 0
 ```
 
 These are operational tuning parameters, not scientific constants. They must be calibrated on the target planning PC using historical daily scenarios.
@@ -79,7 +87,7 @@ These are operational tuning parameters, not scientific constants. They must be 
 
 ## Regression gate
 
-The branch currently contains **12 regression tests** covering small exact optimality, stress feasibility/on-time service, local-search quality improvement, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, and preflight rejection of invalid master/scenario data.
+The branch currently contains **13 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, and preflight rejection of invalid master/scenario data.
 
 ## Benchmark observed during development
 
@@ -87,11 +95,12 @@ The branch currently contains **12 regression tests** covering small exact optim
 |---|---|---:|---:|---|---:|---:|---:|
 | small | HiGHS MILP v3 | 14 | 238 | OPTIMAL | 0 | 0 | ~0.2–0.3 s |
 | stress incumbent | gap-insertion v2 | 52 | 1,739 | HEURISTIC_FEASIBLE | 0 | 0 | ~1.2 s |
-| stress post-optimized | gap insertion + local search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~4.5 s total |
+| stress after insertion search | gap insertion + insertion/relocation search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~4.2–4.5 s |
+| stress final | + pair-swap search | 52 | 1,739 | HEURISTIC_LOCAL_IMPROVED | 0 | 0 | ~5.2 s total |
 
 `*` Development-environment measurement only; not a production SLA.
 
-On the stress case, the operational objective improved from **316,486 to 216,142** (about **31.7%**). Heavy A-machine adjacencies dropped from **2 to 0**, sequence setup from **6,420 s to 6,240 s**, and makespan from **216,165 s to 215,830 s**, while preserving zero unscheduled batches, zero tardiness and independent validation with zero errors.
+On the stress case, the operational objective improved from **316,486 to 215,981** (about **31.76%**). Heavy A-machine adjacencies dropped from **2 to 0**, sequence setup from **6,420 s to 6,240 s**, and makespan from **216,165 s to 215,669 s**, while preserving zero unscheduled batches, zero tardiness and independent validation with zero errors. The pair-swap stage alone improved the already insertion-optimal solution from **216,142 to 215,981**.
 
 ## CI note
 
@@ -102,7 +111,7 @@ At the time of this development pass, GitHub Actions on the private repository h
 1. derive tighter precedence/due-date earliest/latest bounds across the whole DAG;
 2. extend safe time-window arc pruning with those propagated bounds;
 3. benchmark direct `highspy` MIP starts when deployment can install it;
-4. add larger-neighborhood/block optimization around bottleneck sequences;
+4. add critical-path / bottleneck block neighborhoods only if they beat the current pair-swap cost-benefit;
 5. calibrate rescheduling penalties from planner feedback;
 6. run 4–8 weeks of historical rolling-horizon backtests with real WIP/downtime/planner overrides;
 7. benchmark the frozen suite against CP-SAT and, if available, a commercial scheduling solver.
