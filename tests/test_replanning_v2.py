@@ -5,6 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import optimizer as o
+from banbury_aps.preprocess import normalized_scenario
 
 
 def base_scenario(engine="heuristic", horizon=10000):
@@ -59,6 +60,16 @@ def test_planned_downtime_is_removed_from_calendar_in_heuristic():
     assert min(r["start_sec"] for r in result.schedule) >= 3000
 
 
+def test_downtime_does_not_resize_or_rename_generated_priorities():
+    p = plant()
+    s = base_scenario(horizon=10000)
+    s["direct_requirements"] = {"CIQUX": 100}
+    raw_jobs, _, _, _ = o.generate_jobs(p, s)
+    s["machine_downtime"] = {"A": [{"start_sec": 4000, "end_sec": 9000}]}
+    normalized_jobs, _, _, _ = o.generate_jobs(p, normalized_scenario(s))
+    assert [(j.id, j.qty) for j in normalized_jobs] == [(j.id, j.qty) for j in raw_jobs]
+
+
 def test_baseline_freeze_becomes_hard_fixed_job():
     p = plant()
     s = base_scenario()
@@ -104,6 +115,27 @@ def test_exact_aging_can_create_tardiness_beyond_production_horizon():
     assert result.success
     assert validation["valid"], validation["errors"]
     assert result.schedule[0]["tardiness_sec"] > 8000
+
+
+def test_preflight_is_attached_to_successful_result():
+    p = plant()
+    s = base_scenario()
+    s["direct_requirements"] = {"BHLVX": 1}
+    result = o.solve_auto(p, s)
+    preflight = result.kpis["preflight"]
+    assert preflight["valid_input"]
+    assert preflight["n_jobs"] == 1
+    assert "A" in preflight["compulsory_utilization"]
+
+
+def test_preflight_rejects_unknown_product_before_solver():
+    p = plant()
+    s = base_scenario()
+    s["demand_by_product"] = {"DOES_NOT_EXIST": 5}
+    result = o.solve_auto(p, s)
+    assert not result.success
+    assert result.status == "INPUT_INVALID"
+    assert any(e["rule"] == "unknown_product" for e in result.kpis["preflight"]["errors"])
 
 
 def test_mandatory_capacity_shortage_is_not_reported_as_success():
