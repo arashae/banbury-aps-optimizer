@@ -13,7 +13,7 @@ heuristic_seed: 1405
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
-# Example for one day = three 8h clock shifts, 420min effective normal production in each shift.
+# Three shifts/day; intervals are seconds from horizon start.
 shifts:
   A:
     - {start_sec: 0, end_sec: 25200}
@@ -27,6 +27,16 @@ shifts:
     - {start_sec: 0, end_sec: 25200}
     - {start_sec: 28800, end_sec: 54000}
     - {start_sec: 57600, end_sec: 82800}
+
+# Optional downtime is subtracted from the shift calendar before solving.
+# Examples: maintenance, breakdown, QC hold, operator unavailability.
+machine_downtime:
+  A: []
+  B: []
+  C: []
+# Example:
+#   B:
+#     - {start_sec: 12000, end_sec: 15000}
 
 demand_by_product:
   HRU: 0
@@ -43,7 +53,7 @@ demand_by_product:
   JKU: 0
   JKV: 0
 
-# Only aged/usable inventory, not isolated or expired stock.
+# Only aged/usable inventory, not isolated, unapproved or expired stock.
 usable_inventory: {}
 # Example: {GJKUW: 20, DJKUW: 30, CJKUX: 40}
 
@@ -59,4 +69,22 @@ direct_requirements: {}
 direct_due_sec: 86400
 line_rework_requested: {}
 main_compound_planned_batches: {}
+
+# Explicit hard fixes. For heuristic replanning, provide both machine and start_sec.
 fixed_jobs: {}
+# Example:
+# fixed_jobs:
+#   "JKU__S1__CJKUX__L1": {machine: C, start_sec: 0}
+
+# Replanning / schedule stability -------------------------------------------------
+# baseline_schedule may be either:
+# 1) a mapping job_id -> {machine, start_sec}, or
+# 2) a list of schedule rows containing job_id/machine/start_sec.
+# Jobs whose baseline start is before freeze_until_sec are automatically frozen.
+baseline_schedule: {}
+freeze_until_sec: null
+# Example:
+# freeze_until_sec: 7200
+# baseline_schedule:
+#   "JKU__S1__CJKUX__L1": {machine: C, start_sec: 0}
+#   "HSU__S1__CHSUX__L1": {machine: C, start_sec: 7440}
