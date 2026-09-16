@@ -8,9 +8,9 @@ The v1 prototype proved that the plant rules can be represented and that both an
 
 ### 1. Effective machine calendar
 
-`machine_downtime` is subtracted from the nominal shift calendar before placement. Downtime can represent maintenance, breakdowns, QC holds, operator unavailability or any other hard machine block.
+`machine_downtime` is subtracted from the nominal shift calendar before job generation and placement. Downtime can represent maintenance, breakdowns, QC holds, operator unavailability or any other hard machine block.
 
-The independent validator checks the resulting effective calendar, not only the nominal shifts.
+This is intentionally applied before lot generation as well: downtime can split a nominal shift into smaller usable windows, changing the maximum priority size that can physically fit. The independent validator checks the same effective calendar.
 
 ### 2. Baseline schedule + freeze window
 
@@ -21,6 +21,8 @@ This gives rolling-horizon replanning semantics:
 - already-started / imminent work stays fixed;
 - later work can move;
 - precedence, aging, setup and machine eligibility are rechecked after the change.
+
+Both the exact and heuristic engines use the same public scenario-normalization layer.
 
 ### 3. Gap-insertion heuristic
 
@@ -43,11 +45,11 @@ When a baseline exists, v2 reports:
 - `baseline_machine_changes`;
 - number of `frozen_jobs`.
 
-These metrics allow a future calibrated objective to trade off theoretical efficiency against operational disruption.
+The metrics are reported now; non-zero stability weights should be calibrated with planners rather than guessed.
 
 ### 5. Stronger feasibility semantics
 
-A heuristic result is now marked unsuccessful when a mandatory lot is left unscheduled. The validator explicitly reports `mandatory_unscheduled` errors.
+A heuristic result is marked unsuccessful when a mandatory lot is left unscheduled. The validator explicitly reports `mandatory_unscheduled` errors.
 
 The validator also checks:
 
@@ -70,7 +72,20 @@ The dominant growth term in the current exact formulation is the sequencing arc 
 
 `engine: auto` runs the exact solver only when both `exact_job_threshold` and `exact_arc_threshold` are satisfied. Otherwise it goes directly to the fast gap-insertion engine.
 
-This avoids spending the time limit merely proving a difficult model while a high-quality feasible plan can be constructed in fractions of a second.
+This avoids spending the time limit merely proving a difficult model while a validated feasible plan can be constructed much faster.
+
+### 7. First exact-MILP pruning pass
+
+The v2 exact formulation performs structural pruning before calling HiGHS:
+
+- machine assignments that cannot fit an effective shift are removed;
+- shift-choice variables that cannot contain a lot are not created;
+- a fixed machine can remove all other assignment variables for that job;
+- sequencing arcs that contradict transitive technology precedence are removed;
+- contradictory arcs between two fully fixed jobs are removed;
+- Big-M values are reduced relative to the v1 formulation.
+
+On the included small benchmark, this reduced the model from approximately **380 variables / 810 constraints** in v1 to **369 variables / 777 constraints** in the first v2 pruning pass while retaining the same optimal validated schedule. On the stress construction the first pruning pass reduced the model from approximately **2,428 variables / 6,069 constraints** to **2,235 variables / 5,535 constraints**. The stress MILP is still intentionally routed to the hybrid engine because exact search can consume the time limit without finding an incumbent.
 
 ## Current default dispatch policy
 
@@ -85,39 +100,45 @@ heuristic_restarts: 100
 
 The thresholds are operational parameters, not scientific constants. They should be calibrated on the actual planning PC using historical daily scenarios.
 
-## Regression tests added in v2
+## Regression gate
 
-In addition to the original tests, v2 verifies:
+The current v2 development suite has **nine regression tests**. It covers:
 
-1. a job can be inserted before a later frozen job;
-2. no production overlaps a machine downtime block;
-3. freeze-window jobs keep exactly their baseline machine/start;
-4. the original small exact case remains optimal;
-5. the large stress case remains feasible, fully served and on time;
-6. special priority limits/spacing remain enforced;
-7. plant machine-eligibility rules remain enforced.
+1. the small auto case selects exact HiGHS and remains optimal;
+2. the stress auto case selects the hybrid engine and remains fully served/on-time;
+3. special final priority-size and 120-minute spacing rules;
+4. plant machine-eligibility rules;
+5. insertion into a gap before a later frozen job;
+6. downtime avoidance by the heuristic engine;
+7. exact preservation of baseline jobs inside the heuristic freeze window;
+8. downtime avoidance by the exact engine;
+9. exact preservation of a valid freeze window by the exact engine.
+
+A reconstructed branch-level test run on the development environment passed **9/9** tests.
 
 ## Benchmark observed during development
 
-On the included stress scenario (52 generated priorities / 1,739 batches), the v2 gap-insertion engine retained:
+With the current default restart count, a reconstructed v2 run produced:
 
-- 100% batch service;
-- zero tardiness;
-- independent validation with zero errors;
-- sub-second runtime on the development environment (roughly 0.25 s with 20 restarts).
+| Case | Engine | Jobs | Batches | Result | Unscheduled | Tardiness | Wall time* |
+|---|---|---:|---:|---|---:|---:|---:|
+| small | exact HiGHS v2 | 14 | 238 | OPTIMAL | 0 | 0 | ~0.30 s |
+| stress | gap-insertion v2 | 52 | 1,739 | HEURISTIC_FEASIBLE | 0 | 0 | ~1.06 s |
 
-Runtime depends on hardware, Python/SciPy versions and restart count. These figures are regression evidence, not a production SLA.
+`*` Development-environment measurement only; not a production SLA. Runtime depends on hardware, Python/SciPy versions and restart count.
+
+The stress case is a useful illustration of the dispatch policy: the hybrid engine provides a fully served validated schedule quickly, while a short exact run on the same construction may spend the entire limit without producing an incumbent.
 
 ## Next optimization work
 
-The next exact-solver iteration should reduce MILP size before model construction, not only rely on HiGHS presolve. Priorities:
+The highest-value next steps are:
 
-1. remove machine assignments that cannot fit any effective shift;
-2. avoid sequencing arcs for provably impossible predecessor/successor pairs;
-3. derive tighter job-specific time bounds from release, due date and precedence tails;
-4. use heuristic schedules as incumbent/warm-start information when supported by the chosen solver interface;
-5. add rolling-horizon stability penalties calibrated from planner feedback;
-6. benchmark HiGHS against a CP-SAT interval formulation and, if available, a commercial solver on the same frozen test suite.
+1. derive tighter job-specific earliest/latest bounds from the complete precedence graph and due dates;
+2. prune sequencing arcs using those time windows, not only technology/fixed-order logic;
+3. evaluate a direct `highspy` integration so the hybrid schedule can seed HiGHS as a MIP start; the SciPy `milp` wrapper does not currently expose that workflow;
+4. calibrate schedule-stability penalties from planner feedback instead of inventing weights;
+5. add historical rolling-horizon backtests with real WIP, downtime and planner overrides;
+6. benchmark the same frozen test suite against a CP-SAT interval formulation and, if available, a commercial solver.
 
 ## Production-readiness gate
 
