@@ -13,6 +13,7 @@ from banbury_aps import (
     eligible_machines,
     generate_jobs,
     heuristic_solve,
+    improve_schedule,
     load_yaml,
     lot_limit,
     solve,
@@ -26,7 +27,7 @@ def estimate_exact_complexity(
 ) -> Dict[str, Any]:
     """Estimate exact-MILP sequencing size before building the full model.
 
-    The dominant v1 growth term is the directed sequencing-arc set.  Counting only
+    The dominant growth term is the directed sequencing-arc set. Counting only
     machines that can actually fit each lot gives a more useful dispatch rule than
     a job-count threshold alone.
     """
@@ -55,14 +56,29 @@ def estimate_exact_complexity(
     }
 
 
+def _hybrid_with_local_search(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> SolveResult:
+    incumbent = heuristic_solve(plant, scenario)
+    if not bool(scenario.get("local_search_enabled", True)):
+        return incumbent
+    return improve_schedule(plant, scenario, incumbent)
+
+
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     engine = str(scenario.get("engine", "auto")).lower()
     complexity = estimate_exact_complexity(plant, scenario)
+    selected_engine = engine
 
     if engine == "heuristic":
         result = heuristic_solve(plant, scenario)
+        selected_engine = "heuristic"
+    elif engine in {"hybrid", "matheuristic", "local"}:
+        result = _hybrid_with_local_search(plant, scenario)
+        selected_engine = "hybrid_local_search"
     elif engine == "milp":
         result = solve(plant, scenario)
+        selected_engine = "highs_milp"
     else:
         job_limit = int(scenario.get("exact_job_threshold", 40))
         arc_limit = int(scenario.get("exact_arc_threshold", 1800))
@@ -70,14 +86,21 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
-        result = solve(plant, scenario) if use_exact else heuristic_solve(plant, scenario)
+        if use_exact:
+            result = solve(plant, scenario)
+            selected_engine = "highs_milp"
+        else:
+            result = _hybrid_with_local_search(plant, scenario)
+            selected_engine = "hybrid_local_search"
 
     result.kpis.setdefault("solver_selection", {})
     result.kpis["solver_selection"].update(
         {
             "requested_engine": engine,
+            "selected_engine": selected_engine,
             "exact_job_threshold": int(scenario.get("exact_job_threshold", 40)),
             "exact_arc_threshold": int(scenario.get("exact_arc_threshold", 1800)),
+            "local_search_enabled": bool(scenario.get("local_search_enabled", True)),
             **complexity,
         }
     )
@@ -128,7 +151,7 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Banbury APS optimizer (HiGHS MILP + hybrid gap-insertion scheduler)"
+        description="Banbury APS optimizer (HiGHS MILP + hybrid gap insertion + constraint-guided local search)"
     )
     parser.add_argument("--plant", default="plant.yaml")
     parser.add_argument("--scenario", default="scenario_template.yaml")
