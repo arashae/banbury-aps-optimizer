@@ -200,3 +200,31 @@ def test_exact_engine_preserves_valid_freeze_window():
     for job_id, spec in frozen.items():
         assert by_id[job_id]["machine"] == spec["machine"]
         assert by_id[job_id]["start_sec"] == spec["start_sec"]
+
+
+def test_downtime_fragmentation_changes_lot_splitting():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = {
+        "horizon_sec": 5000,
+        "default_due_sec": 5000,
+        "allow_unmet": False,
+        "shifts": {
+            "A": [{"start_sec": 0, "end_sec": 5000}],
+            "B": [{"start_sec": 0, "end_sec": 5000}],
+            "C": [{"start_sec": 0, "end_sec": 5000}],
+        },
+        "machine_downtime": {
+            "A": [{"start_sec": 3500, "end_sec": 5000}]
+        },
+        "demand_by_product": {},
+        "usable_inventory": {},
+        "due_by_product_sec": {},
+        "direct_requirements": {"CIKUX": 20},
+        "direct_due_sec": 5000,
+        "line_rework_requested": {},
+        "main_compound_planned_batches": {},
+        "fixed_jobs": {},
+    }
+    jobs, _, _, _ = o.generate_jobs(plant, scenario)
+    quantities = [job.qty for job in jobs if job.compound == "CIKUX"]
+    assert quantities == [16, 4], quantities
