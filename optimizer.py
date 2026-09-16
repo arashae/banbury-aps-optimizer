@@ -13,6 +13,7 @@ from banbury_aps import (
     eligible_machines,
     generate_jobs,
     heuristic_solve,
+    improve_pair_swaps,
     improve_schedule,
     load_yaml,
     lot_limit,
@@ -25,12 +26,7 @@ from banbury_aps.preprocess import feasible_machines
 def estimate_exact_complexity(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Estimate exact-MILP sequencing size before building the full model.
-
-    The dominant growth term is the directed sequencing-arc set. Counting only
-    machines that can actually fit each lot gives a more useful dispatch rule than
-    a job-count threshold alone.
-    """
+    """Estimate exact-MILP sequencing size before building the full model."""
     jobs, _, _, _ = generate_jobs(plant, scenario)
     machine_candidates = {machine: 0 for machine in plant["machines"]}
     assignments = 0
@@ -62,7 +58,10 @@ def _hybrid_with_local_search(
     incumbent = heuristic_solve(plant, scenario)
     if not bool(scenario.get("local_search_enabled", True)):
         return incumbent
-    return improve_schedule(plant, scenario, incumbent)
+    improved = improve_schedule(plant, scenario, incumbent)
+    if bool(scenario.get("pair_swap_enabled", True)):
+        improved = improve_pair_swaps(plant, scenario, improved)
+    return improved
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
@@ -101,6 +100,7 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "exact_job_threshold": int(scenario.get("exact_job_threshold", 40)),
             "exact_arc_threshold": int(scenario.get("exact_arc_threshold", 1800)),
             "local_search_enabled": bool(scenario.get("local_search_enabled", True)),
+            "pair_swap_enabled": bool(scenario.get("pair_swap_enabled", True)),
             **complexity,
         }
     )
@@ -151,7 +151,7 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Banbury APS optimizer (HiGHS MILP + hybrid gap insertion + constraint-guided local search)"
+        description="Banbury APS optimizer (HiGHS MILP + gap insertion + insertion/pair-swap local search)"
     )
     parser.add_argument("--plant", default="plant.yaml")
     parser.add_argument("--scenario", default="scenario_template.yaml")
