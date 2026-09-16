@@ -90,6 +90,22 @@ def test_exact_engine_also_honors_downtime_after_normalization():
     assert result.schedule[0]["start_sec"] >= 2500
 
 
+def test_exact_aging_can_create_tardiness_beyond_production_horizon():
+    p = plant()
+    s = base_scenario(engine="milp", horizon=8000)
+    s["solver_time_limit_sec"] = 10
+    s["mip_rel_gap"] = 0.01
+    # BHLVX ages for 8h. It is physically producible inside the 8000s shift,
+    # but its ready time is after the due horizon; this must be represented as
+    # tardiness rather than artificial MILP infeasibility.
+    s["direct_requirements"] = {"BHLVX": 1}
+    result = o.solve_auto(p, s)
+    validation = o.validate_result(result, p, s)
+    assert result.success
+    assert validation["valid"], validation["errors"]
+    assert result.schedule[0]["tardiness_sec"] > 8000
+
+
 def test_mandatory_capacity_shortage_is_not_reported_as_success():
     p = plant()
     s = base_scenario(horizon=500)
