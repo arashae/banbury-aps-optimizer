@@ -19,6 +19,11 @@ local_search_enabled: true
 local_search_radius: 10
 local_search_passes: 12
 local_search_cross_machine: true
+# A second deterministic neighborhood swaps two non-frozen priorities at once.
+pair_swap_enabled: true
+pair_swap_passes: 3
+# 0 = consider all distances on the same machine; positive value limits distance.
+pair_swap_max_distance: 0
 
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
