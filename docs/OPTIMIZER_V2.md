@@ -33,15 +33,45 @@ Every candidate is reconstructed and checked against technology precedence, agin
 
 When a baseline exists, v2 reports `baseline_start_deviation_sec`, `baseline_machine_changes` and the number of frozen jobs. Non-zero stability weights should be calibrated with planners rather than guessed.
 
-### 6. Fail-fast input validation
+### 6. Priority-aware allocation of shared usable inventory
+
+Several routes can compete for the same intermediate stock. The clearest current example is `BHLVX`, which is shared by HTU, ILU and IRU. In v1 the lot generator consumed `usable_inventory` while iterating the Python/YAML product order, so scarce shared stock could be assigned to whichever product happened to appear first in the file.
+
+v2 makes that allocation policy deterministic and operationally meaningful **before lot generation**:
+
+1. larger `product_priority` value is allocated first;
+2. equal priorities are ordered by earlier `due_by_product_sec`;
+3. remaining ties preserve the original `demand_by_product` order.
+
+Example:
+
+```yaml
+demand_by_product:
+  HTU: 12
+  ILU: 10
+
+usable_inventory:
+  BHLVX: 5
+
+due_by_product_sec:
+  HTU: 20000
+  ILU: 10000
+product_priority: {}
+```
+
+ILU receives the five usable BHLVX batches first because it is due earlier, even though HTU appears first in YAML. If `product_priority: {HTU: 100, ILU: 0}` is added, HTU receives inventory first because explicit business priority overrides the due-date tie-break policy.
+
+This is an **inventory-allocation policy**, not an optimal inventory-allocation proof. Historical backtesting should determine whether business priority, due date, downstream shortage cost or another rule should drive this layer in production.
+
+### 7. Fail-fast input validation
 
 The public solve/job-generation paths perform preflight checks before optimization. Invalid products, malformed or overlapping calendars and other master-data inconsistencies fail before the solver is allowed to produce a misleading schedule.
 
-### 7. Complexity-aware auto solver selection
+### 8. Complexity-aware auto solver selection
 
 Before building the full exact model, v2 estimates generated jobs, feasible machine assignments, candidate jobs per machine, directed sequencing arcs and jobs without feasible machines. `engine: auto` runs exact only below both the job and arc thresholds; otherwise it uses gap insertion plus post-optimization.
 
-### 8. Exact MILP v3
+### 9. Exact MILP v3
 
 The exact wrapper now uses `milp_v3` while preserving the public KPI label `highs_milp_v2` for compatibility and exposing `engine_revision: v3` separately.
 
@@ -73,6 +103,7 @@ local_search_cross_machine: true
 pair_swap_enabled: true
 pair_swap_passes: 3
 pair_swap_max_distance: 0
+product_priority: {}
 ```
 
 These are operational tuning parameters, not scientific constants. They must be calibrated on the target planning PC using historical daily scenarios.
@@ -87,7 +118,7 @@ These are operational tuning parameters, not scientific constants. They must be 
 
 ## Regression gate
 
-The branch currently contains **13 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, and preflight rejection of invalid master/scenario data.
+The branch currently contains **15 regression tests** covering small exact optimality, stress feasibility/on-time service, insertion local-search quality, pair-swap post-optimization, special lot/spacing rules, machine eligibility, gap insertion, heuristic downtime handling, heuristic freeze preservation, exact downtime handling, exact freeze preservation, downtime-aware lot splitting, preflight rejection of invalid master/scenario data, due-aware allocation of shared intermediate inventory, and explicit product-priority override of that allocation.
 
 ## Benchmark observed during development
 
@@ -112,7 +143,7 @@ At the time of this development pass, GitHub Actions on the private repository h
 2. extend safe time-window arc pruning with those propagated bounds;
 3. benchmark direct `highspy` MIP starts when deployment can install it;
 4. add critical-path / bottleneck block neighborhoods only if they beat the current pair-swap cost-benefit;
-5. calibrate rescheduling penalties from planner feedback;
+5. calibrate rescheduling penalties and shared-inventory priority policy from planner feedback;
 6. run 4–8 weeks of historical rolling-horizon backtests with real WIP/downtime/planner overrides;
 7. benchmark the frozen suite against CP-SAT and, if available, a commercial scheduling solver.
 
