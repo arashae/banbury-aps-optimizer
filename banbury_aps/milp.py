@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
-from .core import (
-    Job, SolveResult, generate_jobs, eligible_machines, machine_duration,
-    transition_setup,
-)
+from .core import Job, SolveResult, generate_jobs, machine_duration, transition_setup
+from .preprocess import feasible_machines, normalized_scenario
 
-# -----------------------------
-# Sparse MILP builder
-# -----------------------------
+
 class MILPBuilder:
     def __init__(self):
         self.names: List[str] = []
@@ -66,12 +62,33 @@ class MILPBuilder:
         )
 
 
-# -----------------------------
-# Model and solve
-# -----------------------------
+def _precedence_reachability(
+    jobs: List[Job], precedence: List[Tuple[str, str]]
+) -> Set[Tuple[int, int]]:
+    """Transitive precedence closure used only to remove impossible sequence arcs."""
+    jid = {j.id: i for i, j in enumerate(jobs)}
+    succ: Dict[int, List[int]] = {i: [] for i in range(len(jobs))}
+    for a, b in precedence:
+        if a in jid and b in jid:
+            succ[jid[a]].append(jid[b])
+    reach: Set[Tuple[int, int]] = set()
+    for src in range(len(jobs)):
+        stack = list(succ[src])
+        seen = set()
+        while stack:
+            v = stack.pop()
+            if v in seen:
+                continue
+            seen.add(v)
+            reach.add((src, v))
+            stack.extend(succ[v])
+    return reach
+
+
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     t0 = time.time()
-    jobs, precedence, lot_order, gen_warnings = generate_jobs(plant, scenario)
+    scenario = normalized_scenario(scenario)
+    jobs, precedence, _, gen_warnings = generate_jobs(plant, scenario)
     if not jobs:
         return SolveResult("NO_JOBS", True, 0.0, 0.0, 0.0, "No production jobs requested", [], [], {"warnings": gen_warnings})
 
@@ -92,20 +109,39 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     z: Dict[Tuple[int, str, int], int] = {}
     elig: Dict[int, List[str]] = {}
     duration: Dict[Tuple[int, str], int] = {}
+    assignment_options_before = 0
+    assignment_options_after = 0
+    shift_options_pruned = 0
 
-    # Presence/start/end variables.
     for jidx, j in enumerate(jobs):
         unmet_pen = float(objw.get("unmet_batch", 10_000_000)) * j.qty
         p[jidx] = b.var(f"present[{j.id}]", 1 if j.mandatory else 0, 1, integer=True)
         miss = b.var(f"miss[{j.id}]", 0, 0 if j.mandatory else 1, integer=True, obj=unmet_pen)
         b.eq({p[jidx]: 1, miss: 1}, 1)
-        s[jidx] = b.var(f"start[{j.id}]", 0, H, integer=False)
-        e[jidx] = b.var(f"end[{j.id}]", 0, H, integer=False)
-        tard[jidx] = b.var(f"tard[{j.id}]", 0, H, integer=False, obj=float(objw.get("tardiness_sec", 20.0)))
-        elig[jidx] = eligible_machines(j.compound, plant, scenario)
+        s[jidx] = b.var(f"start[{j.id}]", 0, H)
+        e[jidx] = b.var(f"end[{j.id}]", 0, H)
+        tard[jidx] = b.var(f"tard[{j.id}]", 0, H, obj=float(objw.get("tardiness_sec", 20.0)))
+
+        raw_machines = feasible_machines(j, plant, scenario)
+        assignment_options_before += len(raw_machines)
+        machine_options: List[Tuple[str, int, List[Tuple[int, Dict[str, int]]]]] = []
+        for m in raw_machines:
+            dur = machine_duration(j, m, plant)
+            fit_shifts: List[Tuple[int, Dict[str, int]]] = []
+            for si, sh in enumerate(shifts.get(m, [])):
+                st, en = int(sh["start_sec"]), int(sh["end_sec"])
+                if max(st, int(j.release_sec)) + dur <= en:
+                    fit_shifts.append((si, sh))
+                else:
+                    shift_options_pruned += 1
+            if fit_shifts:
+                machine_options.append((m, dur, fit_shifts))
+
+        elig[jidx] = [m for m, _, _ in machine_options]
+        assignment_options_after += len(elig[jidx])
         if not elig[jidx]:
             if j.mandatory:
-                raise ValueError(f"Mandatory job {j.id}/{j.compound} has no eligible machine under current rules")
+                raise ValueError(f"Mandatory job {j.id}/{j.compound} has no calendar-feasible machine")
             b.eq({p[jidx]: 1}, 0)
             continue
 
@@ -115,7 +151,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             b.ge({s[jidx]: 1, p[jidx]: -j.release_sec}, 0)
 
         assign_sum: Dict[int, float] = {p[jidx]: -1}
-        for m in elig[jidx]:
+        for m, dur, fit_shifts in machine_options:
             pref_pen = 0.0
             if j.compound == "BINVX" and m == "C":
                 pref_pen += float(objw.get("emergency_assignment", 200_000)) * j.qty
@@ -123,16 +159,16 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 pref_pen += float(objw.get("emergency_assignment", 200_000)) * j.qty
             x[(jidx, m)] = b.var(f"assign[{j.id},{m}]", 0, 1, integer=True, obj=pref_pen)
             assign_sum[x[(jidx, m)]] = 1
-            duration[(jidx, m)] = machine_duration(j, m, plant)
+            duration[(jidx, m)] = dur
 
             shift_sum = {x[(jidx, m)]: -1}
-            for si, sh in enumerate(shifts.get(m, [])):
+            for si, sh in fit_shifts:
                 zz = b.var(f"shift[{j.id},{m},{si}]", 0, 1, integer=True)
                 z[(jidx, m, si)] = zz
                 shift_sum[zz] = 1
                 st = int(sh["start_sec"])
                 en = int(sh["end_sec"])
-                M = H + max(duration[(jidx, m)], 1)
+                M = H + max(dur, 1)
                 b.ge({s[jidx]: 1, zz: -M}, st - M)
                 b.le({e[jidx]: 1, zz: M}, en + M)
             b.eq(shift_sum, 0)
@@ -151,16 +187,18 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         else:
             b.eq({tard[jidx]: 1}, 0)
 
-    cmax = b.var("makespan", 0, H, integer=False, obj=float(objw.get("makespan_sec", 1.0)))
-    for jidx, j in enumerate(jobs):
+    cmax = b.var("makespan", 0, H, obj=float(objw.get("makespan_sec", 1.0)))
+    for jidx in range(len(jobs)):
         b.ge({cmax: 1, e[jidx]: -1}, 0)
 
+    reach = _precedence_reachability(jobs, precedence)
     arc: Dict[Tuple[str, int, int], int] = {}
     src: Dict[Tuple[str, int], int] = {}
     snk: Dict[Tuple[str, int], int] = {}
     use: Dict[str, int] = {}
-
+    arc_pruned_by_precedence = 0
     avoid = set(rules.get("avoid_consecutive_on_A", []))
+
     for m in machines:
         candidates = [jidx for jidx in range(len(jobs)) if (jidx, m) in x]
         if not candidates:
@@ -175,27 +213,34 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             snk_sum[snk[(m, jidx)]] = 1
         b.eq(src_sum, 0)
         b.eq(snk_sum, 0)
-        b.le({use[m]: 1, **{x[(jidx,m)]: -1 for jidx in candidates}}, 0)
-        b.le({x[(jidx,m)]: 1 for jidx in candidates} | {use[m]: -len(candidates)}, 0)
+        b.le({use[m]: 1, **{x[(jidx, m)]: -1 for jidx in candidates}}, 0)
+        b.le({x[(jidx, m)]: 1 for jidx in candidates} | {use[m]: -len(candidates)}, 0)
 
-        incoming: Dict[int, Dict[int, float]] = {jidx: {src[(m,jidx)]: 1, x[(jidx,m)]: -1} for jidx in candidates}
-        outgoing: Dict[int, Dict[int, float]] = {jidx: {snk[(m,jidx)]: 1, x[(jidx,m)]: -1} for jidx in candidates}
+        incoming: Dict[int, Dict[int, float]] = {
+            jidx: {src[(m, jidx)]: 1, x[(jidx, m)]: -1} for jidx in candidates
+        }
+        outgoing: Dict[int, Dict[int, float]] = {
+            jidx: {snk[(m, jidx)]: 1, x[(jidx, m)]: -1} for jidx in candidates
+        }
 
         for i in candidates:
             for j in candidates:
                 if i == j:
+                    continue
+                if (j, i) in reach:
+                    arc_pruned_by_precedence += 1
                     continue
                 setup = transition_setup(jobs[i], jobs[j], m, plant)
                 arc_obj = float(objw.get("setup_sec", 0.05)) * setup
                 if m == "A" and jobs[i].compound in avoid and jobs[j].compound in avoid:
                     arc_obj += float(objw.get("heavy_adjacency", 50_000))
                 a = b.var(f"arc[{m},{jobs[i].id}->{jobs[j].id}]", 0, 1, integer=True, obj=arc_obj)
-                arc[(m,i,j)] = a
+                arc[(m, i, j)] = a
                 incoming[j][a] = 1
                 outgoing[i][a] = 1
-                b.le({a: 1, x[(i,m)]: -1}, 0)
-                b.le({a: 1, x[(j,m)]: -1}, 0)
-                M = H + setup + max(duration[(i,m)], 1)
+                b.le({a: 1, x[(i, m)]: -1}, 0)
+                b.le({a: 1, x[(j, m)]: -1}, 0)
+                M = H + setup + max(duration[(i, m)], 1)
                 b.ge({s[j]: 1, e[i]: -1, a: -M}, setup - M)
 
         for jidx in candidates:
@@ -209,18 +254,17 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         if up_id not in jid or dn_id not in jid:
             continue
         u, d = jid[up_id], jid[dn_id]
-        key = (u,d)
-        if key in prec_seen:
+        if (u, d) in prec_seen:
             continue
-        prec_seen.add(key)
+        prec_seen.add((u, d))
         upj, dnj = jobs[u], jobs[d]
         b.le({p[d]: 1, p[u]: -1}, 0)
-        extra = 0
         if upj.compound == dnj.compound and upj.compound in sep_special:
-            extra = sep_sec
             age = 0
+            extra = sep_sec
         else:
             age = int(upj.age_after_sec)
+            extra = 0
         M = H + age + extra + 1
         b.ge({s[d]: 1, e[u]: -1, p[d]: -M}, age + extra - M)
 
@@ -235,12 +279,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             b.eq({s[jj]: 1}, int(spec["start_sec"]))
         if "machine" in spec:
             mm = spec["machine"]
-            if (jj,mm) not in x:
-                raise ValueError(f"Fixed job {job_id} requests ineligible machine {mm}")
-            b.eq({x[(jj,mm)]: 1}, 1)
+            if (jj, mm) not in x:
+                raise ValueError(f"Fixed job {job_id} requests ineligible/calendar-infeasible machine {mm}")
+            b.eq({x[(jj, mm)]: 1}, 1)
 
     c, integrality, bounds, constraints = b.matrices()
-
     options = {
         "time_limit": float(scenario.get("solver_time_limit_sec", 120)),
         "mip_rel_gap": float(scenario.get("mip_rel_gap", 0.02)),
@@ -251,10 +294,27 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     elapsed = time.time() - t0
 
     if res.x is None:
+        status_map = {0: "OPTIMAL", 1: "LIMIT_REACHED", 2: "INFEASIBLE", 3: "UNBOUNDED", 4: "ERROR"}
         return SolveResult(
-            status=f"STATUS_{res.status}", success=False, objective=None, mip_gap=None,
-            solve_seconds=elapsed, message=str(res.message), schedule=[], unscheduled=[],
-            kpis={"warnings": gen_warnings, "n_jobs": len(jobs), "n_vars": len(b.names), "n_constraints": len(b.clb)}
+            status=status_map.get(int(res.status), f"STATUS_{res.status}"),
+            success=False,
+            objective=None,
+            mip_gap=None,
+            solve_seconds=elapsed,
+            message=str(res.message),
+            schedule=[],
+            unscheduled=[],
+            kpis={
+                "warnings": gen_warnings,
+                "n_jobs": len(jobs),
+                "model_size": {"variables": len(b.names), "constraints": len(b.clb), "nonzeros": len(b.vals)},
+                "preprocessing": {
+                    "assignment_options_before": assignment_options_before,
+                    "assignment_options_after": assignment_options_after,
+                    "shift_options_pruned": shift_options_pruned,
+                    "sequence_arcs_pruned_by_precedence": arc_pruned_by_precedence,
+                },
+            },
         )
 
     sol = res.x
@@ -265,19 +325,15 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         if not present:
             unscheduled.append({"job_id": j.id, "compound": j.compound, "qty": j.qty, "product": j.product, "reason": "capacity/objective"})
             continue
-        mm = None
-        for m in elig[jidx]:
-            if sol[x[(jidx,m)]] > 0.5:
-                mm = m
-                break
+        mm = next((m for m in elig[jidx] if sol[x[(jidx, m)]] > 0.5), None)
         st = float(sol[s[jidx]])
         en = float(sol[e[jidx]])
         shift_idx = None
         if mm is not None:
-            for si,_ in enumerate(shifts.get(mm, [])):
-                if (jidx,mm,si) in z and sol[z[(jidx,mm,si)]] > 0.5:
-                    shift_idx = si
-                    break
+            shift_idx = next(
+                (si for si, _ in enumerate(shifts.get(mm, [])) if (jidx, mm, si) in z and sol[z[(jidx, mm, si)]] > 0.5),
+                None,
+            )
         schedule.append({
             "job_id": j.id,
             "product": j.product,
@@ -289,11 +345,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "shift_index": shift_idx,
             "start_sec": round(st, 3),
             "end_sec": round(en, 3),
-            "duration_sec": round(en-st, 3),
+            "duration_sec": round(en - st, 3),
             "ready_after_age_sec": round(en + j.age_after_sec, 3),
             "due_sec": j.due_sec,
             "tardiness_sec": round(float(sol[tard[jidx]]), 3),
             "source": j.source,
+            "fixed": j.id in fixed,
         })
     schedule.sort(key=lambda r: (r["machine"] or "Z", r["start_sec"], r["compound"]))
 
@@ -301,12 +358,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     for m in machines:
         rows = [r for r in schedule if r["machine"] == m]
         proc = sum(r["duration_sec"] for r in rows)
-        available = sum(max(0, int(sh["end_sec"])-int(sh["start_sec"])) for sh in shifts.get(m, []))
+        available = sum(max(0, int(sh["end_sec"]) - int(sh["start_sec"])) for sh in shifts.get(m, []))
         by_machine[m] = {
             "jobs": len(rows),
             "processing_sec": round(proc, 3),
             "available_sec": available,
-            "processing_utilization": round(proc/available, 4) if available else 0,
+            "processing_utilization": round(proc / available, 4) if available else 0,
         }
 
     total_requested = sum(j.qty for j in jobs)
@@ -314,31 +371,32 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     total_tard = sum(r["tardiness_sec"] for r in schedule)
     max_end = max((r["end_sec"] for r in schedule), default=0)
     mip_gap = getattr(res, "mip_gap", None)
-    if mip_gap is not None and np.isfinite(mip_gap):
-        mip_gap = float(mip_gap)
-    else:
-        mip_gap = None
-
+    mip_gap = float(mip_gap) if mip_gap is not None and np.isfinite(mip_gap) else None
     status_map = {0: "OPTIMAL", 1: "LIMIT_REACHED", 2: "INFEASIBLE", 3: "UNBOUNDED", 4: "ERROR"}
     status = status_map.get(int(res.status), f"STATUS_{res.status}")
-    success = res.x is not None
+
     kpis = {
         "n_jobs": len(jobs),
         "scheduled_jobs": len(schedule),
         "unscheduled_jobs": len(unscheduled),
         "requested_batches": total_requested,
         "unscheduled_batches": total_unscheduled,
-        "service_level_batches": round((total_requested-total_unscheduled)/total_requested, 5) if total_requested else 1.0,
+        "service_level_batches": round((total_requested - total_unscheduled) / total_requested, 5) if total_requested else 1.0,
         "total_tardiness_sec": round(total_tard, 3),
         "makespan_sec": round(max_end, 3),
         "by_machine": by_machine,
         "warnings": gen_warnings,
-        "model_size": {"variables": len(b.names), "constraints": len(b.clb), "nonzeros": len(b.vals)},
+        "model_size": {"variables": len(b.names), "constraints": len(b.clb), "nonzeros": len(b.vals), "sequence_arcs": len(arc)},
+        "preprocessing": {
+            "assignment_options_before": assignment_options_before,
+            "assignment_options_after": assignment_options_after,
+            "shift_options_pruned": shift_options_pruned,
+            "sequence_arcs_pruned_by_precedence": arc_pruned_by_precedence,
+        },
     }
-
     return SolveResult(
         status=status,
-        success=success,
+        success=res.x is not None,
         objective=float(res.fun) if res.fun is not None else None,
         mip_gap=mip_gap,
         solve_seconds=elapsed,
