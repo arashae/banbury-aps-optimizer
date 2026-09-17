@@ -1,0 +1,116 @@
+# Documentation Map
+
+This file is the entry point for the repository documentation. It explains which document is authoritative for which question and gives recommended reading paths for different audiences.
+
+## Quick navigation
+
+| Question | Document |
+|---|---|
+| What problem does the model solve? | `MODEL.md`, `MODEL_FA.md` |
+| What is the operational objective and why? | `OBJECTIVE_POLICY_V22.md` |
+| How is the code structured? | `ARCHITECTURE.md` |
+| Which config field controls what? | `CONFIGURATION.md` |
+| Which data must be collected from the plant? | `DATA_REQUIREMENTS_FA.md` |
+| Which plant values are ambiguous/provisional? | `DATA_ISSUES.md` |
+| How do I run it day to day? | `OPERATIONS.md` |
+| How is correctness tested? | `VALIDATION.md` |
+| What must be true before production deployment? | `DEPLOYMENT_CHECKLIST.md` |
+| What benchmark numbers are reproducible? | `BENCHMARKS.md` |
+| How was the synthetic 42-day suite created? | `SYNTHETIC_BACKTESTING.md`, `SYNTHETIC_BACKTESTING_FA.md` |
+| What changed in optimizer v2/v2.2? | `OPTIMIZER_V2.md`, `CHANGELOG.md` |
+| What is the next simulator/agent/RL direction? | `SIMULATOR_AGENT_ROADMAP_FA.md` |
+| Which source/rule motivated an implementation? | `SOURCE_TRACEABILITY.md`, `LITERATURE.md` |
+
+---
+
+## Recommended reading order — technical reviewer
+
+1. `README.md`
+2. `MODEL.md`
+3. `OBJECTIVE_POLICY_V22.md`
+4. `ARCHITECTURE.md`
+5. `CONFIGURATION.md`
+6. `VALIDATION.md`
+7. `BENCHMARKS.md`
+8. `DATA_ISSUES.md`
+9. `DATA_REQUIREMENTS_FA.md`
+10. `DEPLOYMENT_CHECKLIST.md`
+
+---
+
+## Recommended reading order — Persian project/plant team
+
+1. `MODEL_FA.md`
+2. `OBJECTIVE_POLICY_V22.md`
+3. `DATA_REQUIREMENTS_FA.md`
+4. `DATA_ISSUES.md`
+5. `OPERATIONS.md`
+6. `VALIDATION.md`
+7. `DEPLOYMENT_CHECKLIST.md`
+8. `SYNTHETIC_BACKTESTING_FA.md`
+9. `SIMULATOR_AGENT_ROADMAP_FA.md`
+
+---
+
+## Authoritative semantics
+
+The following documents should be treated as authoritative when wording differs elsewhere:
+
+- model/constraint semantics: `MODEL.md`;
+- operational objective semantics: `OBJECTIVE_POLICY_V22.md`;
+- scenario/config semantics: `CONFIGURATION.md`;
+- unresolved facts: `DATA_ISSUES.md`;
+- plant data acquisition: `DATA_REQUIREMENTS_FA.md`;
+- release gate: `DEPLOYMENT_CHECKLIST.md`.
+
+Benchmark documents do not override model semantics. Historical benchmark results may intentionally retain older objective modes for reproducibility.
+
+---
+
+## Versioning rule
+
+When model semantics change, update together:
+
+- code;
+- `scenario_template.yaml`;
+- `MODEL.md` / `MODEL_FA.md`;
+- `CONFIGURATION.md`;
+- `VALIDATION.md` if the behavior requires a regression check;
+- `CHANGELOG.md`;
+- benchmark documentation if historical comparability changes.
+
+Do not silently change the meaning of an existing benchmark. Freeze old behavior explicitly with scenario configuration when reproducibility matters.
+
+---
+
+## Current major semantic split
+
+### Operational mode
+
+`objective_mode: hierarchical_v2`
+
+Strict service-first lexicographic policy used for planning/replanning.
+
+### Exact benchmark mode
+
+`objective_mode: legacy_weighted`
+
+MILP v4 weighted objective retained for exact/reproducible benchmark work.
+
+`OPTIMAL` currently applies only to this exact weighted formulation.
+
+---
+
+## Documentation quality rule
+
+Every future feature should document:
+
+1. business/plant meaning;
+2. source or rationale;
+3. configuration interface;
+4. mathematical/algorithmic behavior;
+5. validation/test coverage;
+6. known limitations;
+7. deployment/data requirements.
+
+This prevents the repository from becoming a collection of solver code whose operational meaning exists only in conversation history.
