@@ -54,7 +54,7 @@ This file is the entry point for the repository documentation. It explains which
 
 ## Authoritative semantics
 
-The following documents should be treated as authoritative when wording differs elsewhere:
+Treat these documents as authoritative when wording differs elsewhere:
 
 - model/constraint semantics: `MODEL.md`;
 - operational objective semantics: `OBJECTIVE_POLICY_V22.md`;
@@ -63,7 +63,33 @@ The following documents should be treated as authoritative when wording differs 
 - plant data acquisition: `DATA_REQUIREMENTS_FA.md`;
 - release gate: `DEPLOYMENT_CHECKLIST.md`.
 
-Benchmark documents do not override model semantics. Historical benchmark results may intentionally retain older objective modes for reproducibility.
+Historical benchmark documents do not override current model semantics. Benchmark scenarios may intentionally freeze older objective modes for reproducibility.
+
+---
+
+## Current major semantic split
+
+### Operational mode
+
+`objective_mode: hierarchical_v2`
+
+Strict service-first lexicographic policy used for planning/replanning. Every constructive restart is evaluated directly by this policy before final selection.
+
+### Exact benchmark mode
+
+`objective_mode: legacy_weighted`
+
+MILP v4 weighted objective retained for exact/reproducible benchmark work.
+
+`OPTIMAL` currently applies only to this exact weighted formulation.
+
+---
+
+## Current regression scope
+
+The v2.2 merge candidate contains **29 regression tests** covering core scheduling/replanning, shared inventory, exact time bounds, local/pair-swap search, synthetic generation, objective hierarchy, shift tiers including downtime splitting, coverage fail-fast behavior, and hierarchical candidate-selection semantics.
+
+Hosted GitHub Actions currently fails before allocating visible workflow steps (`steps=null`), so production release still requires a trusted full test execution.
 
 ---
 
@@ -83,24 +109,6 @@ Do not silently change the meaning of an existing benchmark. Freeze old behavior
 
 ---
 
-## Current major semantic split
-
-### Operational mode
-
-`objective_mode: hierarchical_v2`
-
-Strict service-first lexicographic policy used for planning/replanning.
-
-### Exact benchmark mode
-
-`objective_mode: legacy_weighted`
-
-MILP v4 weighted objective retained for exact/reproducible benchmark work.
-
-`OPTIMAL` currently applies only to this exact weighted formulation.
-
----
-
 ## Documentation quality rule
 
 Every future feature should document:
@@ -113,4 +121,4 @@ Every future feature should document:
 6. known limitations;
 7. deployment/data requirements.
 
-This prevents the repository from becoming a collection of solver code whose operational meaning exists only in conversation history.
+No operational rule should exist only in conversation history or an undocumented code path.
