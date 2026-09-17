@@ -13,6 +13,7 @@ from banbury_aps.objective_policy import (
     mark_service_jobs,
     service_shortage,
 )
+from banbury_aps.preprocess import normalized_scenario
 from banbury_aps.scenario_policy import (
     order_shared_inventory_consumers,
     prepare_operational_scenario,
@@ -78,8 +79,8 @@ def test_hierarchical_shortage_cannot_be_bought_off_by_lower_level_kpis():
     assert huge_lateness_but_no_shortage.key < one_batch_short.key
 
 
-def test_shift_extension_uses_smallest_420_440_460_480_tier():
-    scenario = {
+def _extension_scenario():
+    return {
         "horizon_sec": 57600,
         "shifts": {
             "A": [
@@ -87,6 +88,7 @@ def test_shift_extension_uses_smallest_420_440_460_480_tier():
                 {"start_sec": 28800, "end_sec": 54000},
             ]
         },
+        "machine_downtime": {"A": []},
         "shift_extension_policy": {
             "enabled": True,
             "tiers": [
@@ -97,13 +99,41 @@ def test_shift_extension_uses_smallest_420_440_460_480_tier():
             ],
         },
     }
+
+
+def test_shift_extension_uses_smallest_420_440_460_480_tier():
+    scenario = _extension_scenario()
     expanded = expand_shift_tiers(scenario)
     assert expanded["shifts"]["A"][0]["end_sec"] == 28800
 
-    schedule = [{"machine": "A", "shift_index": 0, "end_sec": 26100}]
+    schedule = [{"machine": "A", "shift_index": 0, "start_sec": 25000, "end_sec": 26100}]
     cost, detail = overtime_tier_usage(schedule, expanded)
     assert cost == 10
     assert detail["used_shifts"][0]["tier_label"] == "440"
+
+
+def test_shift_extension_maps_downtime_split_window_back_to_nominal_shift():
+    scenario = _extension_scenario()
+    scenario["machine_downtime"] = {"A": [{"start_sec": 10000, "end_sec": 12000}]}
+    prepared = expand_shift_tiers(scenario)
+    normalized = normalized_scenario(prepared)
+
+    # Downtime splits nominal shift 0 into effective indexes 0 and 1. A job in the
+    # post-downtime segment must still be charged against nominal shift 0.
+    assert len(normalized["shifts"]["A"]) >= 3
+    schedule = [
+        {
+            "job_id": "POST_DOWNTIME",
+            "machine": "A",
+            "shift_index": 1,
+            "start_sec": 25000,
+            "end_sec": 26100,
+        }
+    ]
+    cost, detail = overtime_tier_usage(schedule, prepared)
+    assert cost == 10
+    assert detail["used_shifts"][0]["nominal_shift_index"] == 0
+    assert detail["used_shifts"][0]["effective_shift_indices"] == [1]
 
 
 def test_shared_inventory_order_is_priority_then_due_then_original_order():
