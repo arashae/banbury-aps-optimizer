@@ -3,8 +3,20 @@ horizon_sec: 86400
 default_due_sec: 86400
 allow_unmet: true
 engine: auto
-# Auto mode uses both limits: exact MILP only when job count AND estimated
-# directed sequencing-arc count are below these thresholds.
+
+# Operational objective policy ---------------------------------------------------
+# hierarchical_v2 uses a strict lexicographic comparison:
+# 1) service shortage, 2) worst normalized shortage, 3) tardiness,
+# 4) shift-extension cost, 5) emergency/soft-policy use,
+# 6) sequence/stability terms. Later terms cannot compensate earlier ones.
+objective_mode: hierarchical_v2
+hierarchical_candidate_runs: 10
+hierarchical_restarts_per_candidate: 8
+# Exact MILP v4 still optimizes the legacy weighted scalar objective.
+# Keep false unless you explicitly accept that objective mismatch.
+allow_legacy_exact_for_hierarchical: false
+
+# Auto mode uses both limits only for the legacy/exact-compatible objective.
 exact_job_threshold: 40
 exact_arc_threshold: 1800
 solver_time_limit_sec: 120
@@ -19,7 +31,6 @@ local_search_enabled: true
 local_search_radius: 10
 local_search_passes: 12
 local_search_cross_machine: true
-# A second deterministic neighborhood swaps two non-frozen priorities at once.
 pair_swap_enabled: true
 pair_swap_passes: 3
 # 0 = consider all distances on the same machine; positive value limits distance.
@@ -28,7 +39,9 @@ pair_swap_max_distance: 0
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
-# Three shifts/day; intervals are seconds from horizon start.
+# Three regular 420-minute production windows/day; intervals are seconds from
+# horizon start. The one-hour gap to the next 8h shift is where the optional
+# 440/460/480-minute extension tiers can fit.
 shifts:
   A:
     - {start_sec: 0, end_sec: 25200}
@@ -43,7 +56,19 @@ shifts:
     - {start_sec: 28800, end_sec: 54000}
     - {start_sec: 57600, end_sec: 82800}
 
-# Optional downtime is subtracted from the shift calendar before solving.
+# Optional capacity-extension policy from the supplied plant note:
+# 420 regular / 440 overlap / 460 cooperation / 480 overlap+cooperation.
+# Costs below are RELATIVE PLACEHOLDERS only; keep disabled until operations
+# confirms the actual economic/operational trade-off between tiers.
+shift_extension_policy:
+  enabled: false
+  tiers:
+    - {extra_sec: 0,    cost: 0.0, label: regular_420}
+    - {extra_sec: 1200, cost: 1.0, label: overlap_440}
+    - {extra_sec: 2400, cost: 2.0, label: cooperation_460}
+    - {extra_sec: 3600, cost: 3.0, label: overlap_plus_cooperation_480}
+
+# Optional downtime is subtracted from the expanded/effective calendar before solving.
 # Examples: maintenance, breakdown, QC hold, operator unavailability.
 machine_downtime:
   A: []
@@ -53,6 +78,9 @@ machine_downtime:
 #   B:
 #     - {start_sec: 12000, end_sec: 15000}
 
+# Current scope is DAILY demand, not per-shift demand. A future shift-level demand
+# model can be represented by additional due/checkpoint events without changing the
+# route/aging structure.
 demand_by_product:
   HRU: 0
   HRV: 0
@@ -70,8 +98,7 @@ demand_by_product:
 
 # Optional dispatch/business priority used when multiple product routes compete for
 # the same usable intermediate inventory (for example BHLVX shared by HTU/ILU/IRU).
-# Larger number = higher priority. Ties use the earlier due date, then the original
-# demand_by_product order. If omitted, due date is the only reordering signal.
+# Larger number = higher priority. Ties use earlier due date, then original order.
 product_priority: {}
 # Example: {HTU: 100, ILU: 50, IRU: 10}
 
@@ -81,6 +108,14 @@ usable_inventory: {}
 
 due_by_product_sec: {}
 # Example: {JKU: 50000}
+
+# Coverage / surplus production --------------------------------------------------
+# Deliberately disabled in v2.2. Turning this on currently fails fast because a
+# route-safe surplus decision must create upstream Master stages + aging/inventory
+# consistently; simply producing extra Final batches would be physically wrong.
+coverage_policy:
+  enabled: false
+  target_days: 2.0
 
 # Material/weighing readiness abstraction.
 release_by_compound_sec: {}
