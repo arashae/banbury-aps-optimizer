@@ -23,8 +23,8 @@ from banbury_aps import (
 )
 from banbury_aps.capacity_policy import overtime_tier_usage
 from banbury_aps.objective_policy import hierarchical_objective
-from banbury_aps.preprocess import feasible_machines
 from banbury_aps.scenario_policy import prepare_operational_scenario
+from banbury_aps.preprocess import feasible_machines
 
 
 def estimate_exact_complexity(
@@ -100,11 +100,12 @@ def _legacy_hybrid_with_local_search(
 def _hierarchical_hybrid(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
-    """Generate diverse candidates and select them with strict objective tiers.
+    """Generate diverse feasible candidates, then select with strict objective tiers.
 
-    Later KPI terms cannot compensate a demand shortage or a worse shortage balance.
-    Local-search/pair-swap results are accepted only if the strict policy key does
-    not get worse.
+    The underlying constructive heuristic is reused, but candidate selection cannot
+    trade a demand shortage against tardiness, setup, overtime, or other lower-level
+    terms. Local-search moves are accepted only when they do not worsen the strict
+    hierarchical key.
     """
     base_seed = int(scenario.get("heuristic_seed", 1405))
     candidate_runs = max(1, int(scenario.get("hierarchical_candidate_runs", 12)))
@@ -179,12 +180,10 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     }
 
     if engine == "heuristic":
-        result = (
-            _hierarchical_hybrid(plant, working)
-            if hierarchical
-            else heuristic_solve(plant, working)
-        )
-        selected_engine = "hierarchical_hybrid" if hierarchical else "heuristic"
+        # Keep the low-level heuristic engine semantics predictable. The strict
+        # hierarchical multi-candidate policy is the hybrid/auto operational path.
+        result = heuristic_solve(plant, working)
+        selected_engine = "heuristic"
     elif engine in {"hybrid", "matheuristic", "local"}:
         result = (
             _hierarchical_hybrid(plant, working)
@@ -210,6 +209,7 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
+        # Do not silently claim exact optimality for a different objective.
         if hierarchical and not bool(
             working.get("allow_legacy_exact_for_hierarchical", False)
         ):
