@@ -39,12 +39,14 @@ A schedule is not production-ready merely because it is mathematically feasible.
 
 ## Gate C — software/regression quality
 
-- [ ] Full regression suite passes on a trusted runner.
+- [ ] Full regression suite (currently 29 tests) passes on a trusted runner.
 - [ ] CI failure is not an infrastructure-only unresolved state.
 - [ ] `pytest -q` output is archived for the release commit.
 - [ ] Input preflight tests pass.
 - [ ] Independent validator tests pass.
 - [ ] Objective-policy tests pass.
+- [ ] Downtime + shift-extension tier accounting test passes.
+- [ ] Hierarchical restart-selection test passes.
 - [ ] Synthetic generator remains deterministic at frozen seed.
 - [ ] Dependency versions are captured.
 - [ ] Release commit/tag is immutable and recorded.
