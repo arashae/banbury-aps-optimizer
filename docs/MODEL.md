@@ -1,346 +1,479 @@
-# Banbury APS Mathematical & Algorithmic Model
+# Banbury APS — Mathematical and Algorithmic Model Specification
 
-This document is the technical specification of the optimization model implemented in `banbury_aps/core.py`, `banbury_aps/milp.py`, `banbury_aps/heuristic.py`, and `banbury_aps/validation.py`, with `optimizer.py` as the CLI/facade. It is intended to be sufficiently precise for model review, validation, extension, and audit.
+This document is the authoritative technical specification of the Banbury APS model implemented in this repository. It describes **what is modeled, what is optimized, what is validated, and what is intentionally not yet modeled**.
 
-> **Implementation note.** Small instances are solved as a mixed-integer linear program (MILP) through `scipy.optimize.milp`, which uses HiGHS. Large instances can be routed to a separate multi-start constructive scheduler. A `HEURISTIC_FEASIBLE` solution is validated for the implemented constraints but is **not** a proof of global optimality.
+The implementation has two distinct optimization semantics and they must not be confused:
+
+1. **Operational policy (`objective_mode: hierarchical_v2`)** — strict lexicographic demand-service policy used by the operational hybrid/replanning path.
+2. **Exact legacy benchmark (`objective_mode: legacy_weighted`)** — weighted scalar MILP solved by HiGHS. `OPTIMAL` refers only to this exact formulation.
+
+The operational model is intentionally conservative: a mathematically attractive schedule is rejected if it violates the independently implemented validator.
+
+---
 
 ## 1. Planning problem
 
-The scheduler converts final-product demand and direct compound requirements into executable Banbury priorities on mixers A/B/C. It must jointly decide:
+The system converts product demand, current usable inventory and plant state into executable production priorities on Banbury mixers A/B/C.
 
-- which requested lots are produced inside the horizon when unmet demand is allowed;
-- which eligible mixer executes each priority;
-- which availability window/shift contains each priority;
-- the start/end time and machine sequence;
-- whether route-stage material is sufficiently aged before downstream use;
-- where setup/cleaning and special separation rules consume capacity;
-- how to minimize service loss and lateness while keeping the schedule compact and operationally preferable.
+The scheduler must determine:
 
-The model is **event-based** rather than minute-by-minute time indexed. This avoids creating one binary variable for every job-machine-time combination and is the main reason the exact formulation remains practical on small/medium cases.
+- which generated priorities are produced inside the horizon when unmet work is allowed;
+- which eligible mixer runs each priority;
+- which effective availability window contains the priority;
+- start/end time and machine sequence;
+- whether upstream material has completed required aging before downstream use;
+- setup/cleaning/separation capacity;
+- emergency-machine use and other soft operational preferences;
+- how a running schedule is replanned after downtime/material changes while preserving frozen work.
+
+A model job is an operational **priority/lot**, not necessarily a whole-day product requirement.
 
 ---
 
-## 2. Sets and indices
+## 2. Main sets
 
 | Symbol | Meaning |
 |---|---|
-| J | Generated production priorities/jobs |
-| M | Banbury mixers, currently {A,B,C} |
-| E_j subset M | Eligible machines for job j |
-| W_m | Availability windows for machine m |
-| P subset JxJ | Technology/lot precedence arcs |
-| J_m | Jobs that can be assigned to machine m |
+| `J` | generated production priorities/jobs |
+| `M` | mixers `{A,B,C}` |
+| `E_j` | eligible mixers for priority `j` |
+| `W_m` | effective availability windows for mixer `m` after downtime/policy preprocessing |
+| `P` | technology/lot precedence arcs |
+| `R` | product routes |
+| `F` | demand-facing final priorities |
 
-A job is generated after demand netting and lot splitting. Therefore a model job is an operational **priority**, not necessarily an entire daily requirement.
+The same job-generation and validator semantics are used by exact and heuristic paths.
 
 ---
 
-## 3. Main parameters
+## 3. Input layers
 
-For each job j:
+### 3.1 Plant master data (`plant.yaml`)
 
-- q_j: number of batches in the priority.
-- r_j: release time (seconds from planning origin).
-- d_j: due time when applicable.
-- a_j: aging time after job completion before its output is usable downstream.
-- P_jm: occupied processing duration on machine m, including embedded mandatory cleaning where applicable.
-- mandatory_j: whether the job must be scheduled.
+Slow-changing technical policy:
 
-For machine sequencing:
+- machines;
+- compound types;
+- per-machine batch processing time;
+- aging time;
+- routes and route-stage coefficients;
+- lot-size/priority limits;
+- machine eligibility;
+- cleaning/setup rules;
+- rework policy;
+- soft sequencing preferences;
+- objective/operational default weights.
 
-- delta_ijm: transition/setup duration when job i is immediately followed by job j on machine m.
-- [L_mw,U_mw]: start/end of machine availability window w.
+### 3.2 Scenario state
 
-For precedence arc (i,j) in P:
+Fast-changing planning state:
 
-- l_ij: required lag. Normally this is aging after i; for the special Final-priority rule it can be the configured 120-minute separation.
-
-### 3.1 Processing duration
-
-The implemented duration is
-
-`P_jm = q_j * t_cjm + (q_j - 1) * g_cj + e_jm`
-
-where:
-
-- t_cjm is per-batch mix time of compound c_j on machine m;
-- g_cj is inter-batch gap (currently zero unless configured);
-- e_jm is mandatory cleaning embedded into the occupied job duration.
-
-Examples of embedded cleaning in v1 include the configured B-line pre-clean for `CCQRW`/`CKUW` and the configured C-line cleanup attached to `AHSUW`/`AHTUW`.
-
-### 3.2 Transition setup
-
-The transition function contains a general between-priority gap plus sequence-dependent rules. In v1, a notable rule is B-line `Final/Rework -> Master`, which reserves two `ZFLAP` cleaning batches in addition to the general priority gap.
+- horizon and daily due times;
+- product demand;
+- usable/aged inventory;
+- product priority;
+- material/weighing release times;
+- blocked compounds;
+- nominal shifts and machine downtime;
+- baseline schedule/freeze window;
+- fixed jobs;
+- emergency-routing switches;
+- solver controls;
+- optional shift-extension policy.
 
 ---
 
 ## 4. Demand expansion and inventory netting
 
-For a product route c_1,...,c_K, gross final demand is propagated backward through route-stage coefficients. At each stage:
+For product `p` with route
 
-1. compute gross required batches;
-2. subtract **usable** inventory of that compound;
-3. propagate only the remaining requirement upstream;
-4. split the remaining quantity into priorities according to the applicable lot limit.
+`c_1 -> c_2 -> ... -> c_K`
 
-This is deliberately conservative: inventory is counted only when it is accepted, aged, released, and operationally usable. Quarantined/isolated/expired material should not be entered in `usable_inventory`.
+final demand is propagated backward through stage coefficients.
 
-Special route coefficients such as the current BHLVX ratios are represented by `route_stage_coefficients` and remain explicit configuration assumptions.
+At each stage:
 
----
+1. compute gross stage requirement;
+2. subtract only **usable** inventory;
+3. propagate the remaining requirement upstream;
+4. split the net requirement into executable priorities using the applicable lot limit.
 
-## 5. Exact MILP decision variables
+Inventory entered in `usable_inventory` must already be accepted/usable; isolated, rejected, unaged, reserved or expired inventory must not be counted as available supply.
 
-| Variable | Domain | Meaning |
-|---|---|---|
-| p_j | binary | 1 if job j is produced |
-| u_j | binary | 1 if job j is missed (when allowed) |
-| x_jm | binary | job j assigned to machine m |
-| z_jmw | binary | job j placed inside availability window w on m |
-| S_j | continuous | start time |
-| E_j | continuous | end time |
-| T_j | continuous | tardiness |
-| y_ijm | binary | i is immediate predecessor of j on m |
-| src_jm | binary | j is first scheduled job on m |
-| snk_jm | binary | j is last scheduled job on m |
-| v_m | binary | machine m is used |
-| C_max | continuous | schedule makespan |
+### 4.1 Shared intermediate inventory
 
-The implementation uses sparse matrices to keep the HiGHS model compact.
+When multiple products consume the same intermediate (notably BHLVX for HTU/ILU/IRU), inventory is allocated before lot generation by:
+
+1. larger `product_priority`;
+2. earlier product due time;
+3. original demand input order.
+
+This policy prevents accidental allocation by YAML/dictionary order. It is an operational policy, not a proof of globally optimal inventory allocation.
+
+### 4.2 Route-stage coefficients
+
+Non-1:1 consumption ratios are explicit configuration. Current BHLVX coefficients are provisional and remain subject to plant confirmation.
 
 ---
 
-## 6. Exact MILP constraints
+## 5. Priority generation
 
-### 6.1 Presence / unmet demand
+For compound `c`, the lot limit is the minimum of:
 
-For optional jobs:
+- configured technical priority-size limit;
+- a derived maximum quantity that can physically fit in at least one eligible effective shift window.
 
-`p_j + u_j = 1`
+Current examples include:
 
-For mandatory jobs, p_j=1 and missing is disabled.
+- default Final: 60 batches;
+- GIKUW/GILUW/GJKVW: 8;
+- BHLVX: 11;
+- CIKUX/DIKUX: provisional 20;
+- line rework: 30.
 
-### 6.2 Assignment
-
-`sum_{m in E_j} x_jm = p_j`
-
-No assignment variable is created for an ineligible machine.
-
-### 6.3 Availability-window selection
-
-For each eligible machine:
-
-`sum_{w in W_m} z_jmw = x_jm`
-
-If a window is selected, the complete priority must fit inside that window. A priority is never intentionally split across shifts in v1.
-
-### 6.4 Start/end identity
-
-`E_j = S_j + sum_{m in E_j} P_jm * x_jm`
-
-If the job is absent, start/end are forced to zero.
-
-### 6.5 Release time
-
-For a present job:
-
-`S_j >= r_j`
-
-`release_by_compound_sec` is the current operational abstraction for material/weighing readiness.
-
-### 6.6 Machine-path flow
-
-For each scheduled job on machine m, exactly one predecessor (or the source) and exactly one successor (or the sink) are selected:
-
-`src_jm + sum_{i != j} y_ijm = x_jm`
-
-`snk_jm + sum_{k != j} y_jkm = x_jm`
-
-and one source/one sink exists if the machine is used. Time precedence on every selected arc, together with positive processing/setup duration, eliminates cyclic machine sequences.
-
-### 6.7 Sequence-dependent setup
-
-For each candidate immediate-predecessor arc:
-
-`S_j >= E_i + delta_ijm - M(1-y_ijm)`
-
-This formulation captures setup without time indexing.
-
-### 6.8 Technology precedence and aging
-
-For every generated route arc (i,j) in P:
-
-`p_j <= p_i`
-
-`S_j >= E_i + l_ij - M(1-p_j)`
-
-For ordinary route stages, l_ij=a_i. Thus downstream production cannot consume an upstream lot before its aging period has elapsed.
-
-Adjacent lots across stages are linked using overlapping **final-equivalent quantity intervals**, not merely by lot number. This is important when stage coefficients differ from 1:1.
-
-### 6.9 Special Final separation
-
-For configured compounds (`GIKUW`, `GILUW`, `GJKVW` by default), successive generated priorities satisfy:
-
-`S_(j+1) >= E_j + 7200`
-
-The 7200-second value is configuration, not hard-coded policy.
-
-### 6.10 Lot-size limits
-
-Lot-size limits are enforced during job generation. Examples in the current configuration:
-
-- normal Final: max 60 batches;
-- `GIKUW/GILUW/GJKVW`: max 8;
-- `BHLVX`: max 11;
-- `CIKUX/DIKUX`: current provisional value 20;
-- line rework: max 30.
-
-A second cap is derived from the longest eligible availability window so a generated priority can physically fit in a shift.
-
-### 6.11 Tardiness
-
-For due-dated final-equivalent jobs:
-
-`T_j >= E_j + a_j - d_j - M(1-p_j), T_j >= 0`
-
-The due-date check therefore uses *ready-after-aging* time, not only mixer completion.
-
-### 6.12 Makespan
-
-`C_max >= E_j for all j`
-
-### 6.13 Fixed/frozen jobs
-
-A baseline priority can be fixed to presence, machine, and/or start time through `fixed_jobs`. This is the mechanism used for replanning/freeze-zone integration until a plant baseline feed is connected.
+Priorities are not intentionally split across availability windows.
 
 ---
 
-## 7. Objective function
+## 6. Processing and setup time
 
-The exact solver uses a weighted lexicographic-like objective:
+For job `j`, compound `c`, mixer `m`:
 
-`min W_u sum q_j u_j + W_t sum T_j + W_c C_max + W_s sum delta_ijm y_ijm + W_h H + W_e E`
+`P_jm = q_j * t_cm + (q_j - 1) * g_c + embedded_clean_jm`
 
 where:
 
-- unmet demand is intentionally dominant;
-- tardiness is second-order operational loss;
-- makespan encourages compact completion;
-- setup cost discourages avoidable cleaning/gaps;
-- H penalizes undesirable heavy-recipe adjacency on A;
-- E penalizes emergency machine assignments.
+- `q_j` = batches in the priority;
+- `t_cm` = per-batch mixing time;
+- `g_c` = optional within-priority inter-batch gap;
+- `embedded_clean_jm` = mandatory cleaning capacity modeled inside the priority where appropriate.
 
-The numerical weights in `plant.yaml` should be treated as **policy parameters** and calibrated with planners rather than interpreted as monetary costs unless the plant explicitly supplies cost conversions.
+Machine transitions also have sequence-dependent setup:
 
----
+`delta(i,j,m)`.
 
-## 8. Machine eligibility logic
-
-Eligibility is policy-driven and centralized in `eligible_machines(...)`. The current strict interpretation includes:
-
-- A: no Final; Process Rework A-only; `BHLVX` A-only.
-- B: Final/CQR/900/MSL/White plus specifically enabled Masters; optional permissive Master mode.
-- C: configured normal set plus configured line-rework set.
-- `BINVX -> C` only through emergency switch.
-- line rework -> B only through emergency switch.
-- explicit `eligibility_overrides` has highest priority.
-
-This separation is deliberate: plant policy can be corrected without rewriting the mathematical solver.
+The current transition function includes the general between-priority gap and documented special cleaning rules. A complete recipe-to-recipe setup matrix remains a plant-data requirement.
 
 ---
 
-## 9. Line rework
+## 7. Technology precedence and aging
 
-Requested line rework is generated as independent priorities. Where a parent/main compound mapping exists, v1 applies:
+If `i -> j` is a route precedence arc:
 
-`rework_qty <= floor(rho * (usable_main_inventory + planned_main_production))`
+`start_j >= end_i + lag_ij`.
 
-with default rho=0.30. This percentage is currently an unresolved plant-data item because one supplied numerical example conflicts with the written 30% rule.
+For ordinary stage transitions:
 
----
+`lag_ij = aging_after_i`.
 
-## 10. Hybrid large-instance scheduler
+For configured same-compound priority-spacing rules (for example GIKUW/GILUW/GJKVW), the lag is the configured special separation.
 
-The hybrid engine is a separate fast scheduling path, not an LP/MILP relaxation. Each restart:
-
-1. builds the precedence-ready set;
-2. scores urgency/criticality and route position;
-3. evaluates feasible append placements on eligible machines/windows;
-4. includes releases, aging, setup, emergency penalties, due dates, and look-ahead;
-5. commits a placement and updates readiness;
-6. uses controlled randomized tie-breaking to explore different sequences;
-7. retains the best candidate according to service/tardiness/makespan criteria.
-
-The returned schedule is then passed through the same independent validator used for exact results.
-
-### Solver-selection policy
-
-`engine: auto` uses `exact_job_threshold` to choose the path. This threshold is operational tuning, not a theoretical boundary. It should be benchmarked on the deployment server.
+When stage coefficients differ from 1:1, lots are connected using overlapping **final-equivalent quantity intervals**, rather than naively matching lot numbers.
 
 ---
 
-## 11. Independent validation
+## 8. Machine eligibility
 
-`validate_result(...)` is intentionally outside the solve construction. It checks, among other items:
+Eligibility is centralized as plant policy and is separate from the mathematical solver.
 
+Current strict interpretation includes:
+
+- A cannot make Final;
+- Process Rework is A-only;
+- BHLVX is A-only;
+- B handles Finals/CQR/900/MSL/White and explicitly enabled Masters;
+- C handles the configured normal and line-return-rework compounds;
+- emergency BINVX on C and emergency line rework on B require explicit switches;
+- `eligibility_overrides` can replace default policy.
+
+This separation is important because the source timing table and narrative restrictions are not perfectly identical.
+
+---
+
+## 9. Effective calendars and downtime
+
+Nominal shift windows are preprocessed before scheduling.
+
+`machine_downtime` is subtracted from the nominal calendar. This can split one nominal shift into multiple effective windows and can reduce the maximum feasible lot size.
+
+### 9.1 Optional shift-extension policy
+
+The supplied objective note describes four capacity tiers:
+
+- 420 min — regular production;
+- 440 min — overlap;
+- 460 min — cooperation;
+- 480 min — overlap + cooperation.
+
+The repository exposes this through `shift_extension_policy`. Extension is a **capacity decision**, not a per-shift-demand model. The operational KPI charges the smallest tier actually used. Numerical tier costs are configurable and currently provisional unless plant-calibrated values are supplied.
+
+---
+
+## 10. Replanning and frozen work
+
+The model supports:
+
+- `baseline_schedule`;
+- `freeze_until_sec`;
+- explicit `fixed_jobs`;
+- machine downtime updates;
+- material release changes.
+
+Baseline jobs whose start is before the freeze threshold become hard frozen jobs. Frozen work must preserve its machine and start time. The validator independently verifies those commitments.
+
+This is the current bridge toward a future event-driven simulator/agent architecture: replanning is represented as a new state with committed work fixed and remaining decisions reopened.
+
+---
+
+# Part A — Operational objective (`hierarchical_v2`)
+
+## 11. Why weighted sums were not sufficient
+
+A single weighted score creates two risks:
+
+1. one product shortage can theoretically be compensated by improvement in a lower-level KPI;
+2. counting every missing upstream route stage can count the same downstream service failure multiple times.
+
+The operational policy therefore compares candidate schedules **lexicographically** rather than relying on fragile weight magnitudes.
+
+## 12. Demand-facing shortage
+
+For routed products, service shortage is counted at the **Final stage only**. Missing Master1/Master2 priorities are not separately counted as additional customer/demand shortage for the same final demand.
+
+Direct requirements and independent rework requirements are counted directly.
+
+This produces a demand-facing shortage measure rather than a sum of all missing intermediate work.
+
+## 13. Shortage balance / fairness
+
+For product `p`:
+
+`shortage_ratio_p = missing_final_batches_p / demand_p`.
+
+The second service criterion is:
+
+`max_p shortage_ratio_p`.
+
+This discourages a schedule that satisfies one product fully while leaving another disproportionately short, even when total missing batches are similar.
+
+Alternative fairness definitions can be substituted later, but this one is transparent and scale-normalized.
+
+## 14. Operational lexicographic key
+
+Candidate schedules are compared in this strict order:
+
+1. hard infeasibility / fixed-job failure;
+2. total demand-facing shortage batches;
+3. maximum normalized product shortage;
+4. total tardiness;
+5. shift-extension tier cost;
+6. emergency assignment usage;
+7. heavy/semi-heavy undesirable adjacency;
+8. baseline machine changes;
+9. baseline start-time deviation;
+10. setup/cleaning time;
+11. makespan.
+
+A lower-level improvement cannot buy off a worse higher-level service result.
+
+The evaluated components are exposed under:
+
+`kpis.policy_objective`.
+
+---
+
+## 15. Coverage / production above demand
+
+The supplied discussion considers giving a smaller utility to production above daily demand, potentially up to a target coverage such as two periods.
+
+This repository **does not yet generate surplus Final lots**, because doing so safely requires generation of the complete optional upstream route with:
+
+- route coefficients;
+- aging;
+- materials/release;
+- shared inventory;
+- capacity;
+- expiry/storage/pallet policy.
+
+Therefore `coverage_policy.enabled: true` currently fails fast rather than producing physically inconsistent surplus.
+
+The intended future hierarchy is:
+
+1. meet/ balance required demand;
+2. only then increase useful target coverage;
+3. no reward beyond a configured target unless explicitly approved.
+
+---
+
+# Part B — Exact MILP benchmark (`legacy_weighted`)
+
+## 16. Exact decision variables
+
+The current exact backend is MILP v4 using SciPy/HiGHS.
+
+Core variables include:
+
+- `p_j`: priority present;
+- `u_j`: priority missed where allowed;
+- `x_jm`: machine assignment;
+- `z_jmw`: shift/window choice;
+- `S_j`, `E_j`: start/end;
+- `T_j`: tardiness;
+- machine immediate-predecessor/source/sink variables;
+- makespan variable.
+
+The formulation is sparse.
+
+## 17. Exact constraints
+
+The MILP contains:
+
+- presence/miss balance;
+- machine assignment;
+- availability-window choice;
+- start/end duration identity;
+- release constraints;
+- machine path flow;
+- sequence-dependent setup;
+- route precedence/aging;
+- special priority spacing;
+- fixed machine/start constraints;
+- tardiness;
+- makespan.
+
+### 17.1 MILP v4 preprocessing
+
+Before model construction, v4 propagates safe earliest/latest time bounds through the technology DAG. Impossible machine/shift alternatives and some impossible sequence arcs are removed before HiGHS is called.
+
+Normal due dates remain soft unless explicitly configured otherwise.
+
+## 18. Exact objective
+
+The exact backend still solves a weighted scalar objective broadly consisting of:
+
+`unmet + tardiness + makespan + setup + heavy adjacency + emergency assignment + stability`.
+
+The exact benchmark scenarios are frozen to `objective_mode: legacy_weighted` for reproducibility.
+
+`OPTIMAL` means HiGHS proved optimality for this exact weighted formulation. It does **not** prove optimality for the operational hierarchical policy.
+
+The next exact-model milestone is staged lexicographic MILP v5.
+
+---
+
+# Part C — Large-instance operational solver
+
+## 19. Feasible construction
+
+The operational large-instance path uses multi-start, precedence-aware gap insertion. It can place jobs before, between and after frozen work rather than append-only sequencing.
+
+Candidate placement checks include:
+
+- effective calendar/downtime;
+- release time;
+- predecessor completion + aging;
+- successor/frozen commitments;
 - machine eligibility;
-- machine overlap;
-- shift containment;
-- release-time compliance;
+- processing duration;
+- setup before and after insertion;
+- emergency penalties/stability information.
+
+Multiple deterministic/randomized restarts create alternative incumbents.
+
+## 20. Local improvement
+
+Validated incumbents can be improved by:
+
+1. insertion/relocation neighborhood;
+2. optional cross-machine relocation;
+3. same-machine pair-swap neighborhood.
+
+Every candidate is reconstructed against model constraints before acceptance.
+
+Under `hierarchical_v2`, a move is accepted only if the strict policy key is not worsened. A lower-level setup/makespan improvement cannot worsen demand service.
+
+---
+
+## 21. Independent validator
+
+`validate_result(...)` is deliberately separate from the solver path.
+
+It checks, among other things:
+
+- requested/scheduled/unscheduled accounting;
+- machine eligibility;
+- processing duration;
+- effective calendar containment;
+- machine overlap and required setup;
+- release times;
 - route precedence and aging;
-- configured priority-size limits;
-- special 120-minute spacing;
-- fixed-job requirements where represented.
+- special spacing;
+- lot-size limits;
+- fixed/frozen job requirements.
 
-A schedule that fails validation should not be released to operations, regardless of solver status.
-
----
-
-## 12. Feasibility versus optimality
-
-The repository distinguishes these concepts explicitly:
-
-- `OPTIMAL`: HiGHS proved global optimality for the exact MILP under the current model/data.
-- `LIMIT_REACHED`: an incumbent may exist, but optimality was not proved within the limit.
-- `INFEASIBLE`: the exact model proved no schedule exists under the supplied hard constraints.
-- `HEURISTIC_FEASIBLE`: the hybrid engine produced a schedule that passes implemented validation; no global optimality claim is made.
-
-Operationally, a fast validated schedule can be more useful than spending excessive time proving a tiny optimality gap. The acceptable trade-off must be agreed with the plant.
+A result that fails validation must not be released operationally, regardless of solver status.
 
 ---
 
-## 13. Current modeling boundaries
+## 22. Status semantics
 
-The following are not yet explicit resource constraints because authoritative operational data were not supplied:
-
-- raw-material BOM and real-time raw-material inventory;
-- weighing-room capacity / simultaneous weighing resources;
-- pallet/aging-floor capacity and location;
-- laboratory/quality-release capacity;
-- stochastic or predictive machine breakdowns;
-- operator/crew availability and skill restrictions;
-- energy/peak-power constraints;
-- exact two-hour freeze derived automatically from the live baseline schedule;
-- sequence-dependent matrix beyond the currently documented rules;
-- costs of scrap, lateness, changeover, overtime, and emergency routing in monetary units.
-
-These are extension points, not hidden assumptions. See [`DATA_REQUIREMENTS_FA.md`](DATA_REQUIREMENTS_FA.md) for the data required to implement them safely.
+- `OPTIMAL` — global optimality proven for the exact legacy-weighted MILP instance.
+- `LIMIT_REACHED` — exact search stopped before proof; an incumbent may exist.
+- `INFEASIBLE` — exact formulation has no feasible schedule under the supplied hard constraints.
+- `HEURISTIC_FEASIBLE` — validated operational incumbent; no global-optimality claim.
+- `HEURISTIC_LOCAL_IMPROVED` — validated heuristic incumbent improved by local search; no global-optimality claim.
 
 ---
 
-## 14. Recommended model-validation protocol
+## 23. Current modeling boundaries
 
-Before production release:
+Not yet modeled as fully authoritative resource constraints because confirmed data are missing:
 
-1. freeze a versioned plant master dataset;
-2. resolve every P0 ambiguity in `DATA_ISSUES.md`;
-3. replay at least 4-8 weeks of historical days;
-4. compare feasibility, service, tardiness, setups, overtime, and planner overrides;
-5. inspect every validator warning/failure;
-6. run shadow planning in parallel with human planners;
-7. document override reasons;
-8. calibrate objective weights and auto-engine threshold;
-9. define an operational SLA (e.g. first feasible solution and final time limit);
-10. release only after planners sign off on constraint fidelity.
+- raw-material BOM and real-time stock consumption;
+- weighing-room resource capacity;
+- pallet/aging-floor capacity;
+- QC/laboratory release capacity;
+- operator/crew skill restrictions;
+- energy/peak-power limits;
+- complete sequence-dependent setup matrix;
+- stochastic breakdown distributions;
+- explicit shelf-life/expiry inventory dynamics inside the scheduling horizon;
+- route-safe surplus/coverage production;
+- per-shift demand checkpoints;
+- calibrated monetary costs for overtime/setup/emergency routing.
+
+These are explicit extension points, not hidden assumptions.
+
+---
+
+## 24. Future event-driven decision engine
+
+A natural next architecture is an event-driven simulator in which state contains mixer status, WIP, aging inventory, material readiness, shift capacity, demand and frozen commitments. An action is an eligible `(mixer, compound, batch_count)` choice, with infeasible actions masked by the same plant-policy layer.
+
+The existing model then becomes:
+
+- source of plant constraints/action masking;
+- benchmark/oracle for small cases;
+- rollout baseline for greedy/beam/MCTS/RL policies;
+- independent validator for simulator-generated schedules.
+
+The simulator should be developed only after state/action/reward semantics are frozen; otherwise RL would learn inconsistencies rather than improve decisions.
+
+---
+
+## 25. Production-validation protocol
+
+Before automatic operational release:
+
+1. freeze/version plant master data;
+2. resolve P0 ambiguities in `DATA_ISSUES.md`;
+3. calibrate shift-extension and soft-policy costs;
+4. replay at least 4–8 weeks of real historical operation;
+5. compare service, fairness, tardiness, setup, overtime, stability and planner overrides;
+6. run machine-failure/material-delay replanning tests;
+7. run shadow planning with planners;
+8. record every override reason;
+9. define runtime/quality SLA on target hardware;
+10. release only after constraint fidelity and data quality are signed off.
+
+See also `OBJECTIVE_POLICY_V22.md`, `DATA_REQUIREMENTS_FA.md`, `VALIDATION.md`, and `DEPLOYMENT_CHECKLIST.md`.
