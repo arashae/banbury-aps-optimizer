@@ -3,9 +3,10 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 from banbury_aps import (
     Job,
@@ -20,7 +21,10 @@ from banbury_aps import (
     solve,
     validate_result,
 )
+from banbury_aps.capacity_policy import overtime_tier_usage
+from banbury_aps.objective_policy import hierarchical_objective
 from banbury_aps.preprocess import feasible_machines
+from banbury_aps.scenario_policy import prepare_operational_scenario
 
 
 def estimate_exact_complexity(
@@ -52,7 +56,36 @@ def estimate_exact_complexity(
     }
 
 
-def _hybrid_with_local_search(
+def _annotate_policy_objective(
+    result: SolveResult,
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+) -> Tuple[float, ...]:
+    jobs, _, _, _ = generate_jobs(plant, scenario)
+    jobs_by_id = {job.id: job for job in jobs}
+    overtime_cost, overtime_detail = overtime_tier_usage(result.schedule, scenario)
+    audit = hierarchical_objective(
+        result.schedule,
+        result.unscheduled,
+        jobs_by_id,
+        plant,
+        scenario,
+        overtime_cost=overtime_cost,
+    )
+    result.kpis["policy_objective"] = {
+        **audit.metrics,
+        "lexicographic_key": list(audit.key),
+        "shift_extension": overtime_detail,
+        "note": (
+            "Operational comparison key. Later components never compensate an "
+            "earlier shortage/fairness component. result.objective remains the "
+            "engine-native scalar for backward compatibility."
+        ),
+    }
+    return (0.0 if result.success else 1.0, *audit.key)
+
+
+def _legacy_hybrid_with_local_search(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
     incumbent = heuristic_solve(plant, scenario)
@@ -64,43 +97,148 @@ def _hybrid_with_local_search(
     return improved
 
 
+def _hierarchical_hybrid(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> SolveResult:
+    """Generate diverse candidates and select them with strict objective tiers.
+
+    Later KPI terms cannot compensate a demand shortage or a worse shortage balance.
+    Local-search/pair-swap results are accepted only if the strict policy key does
+    not get worse.
+    """
+    base_seed = int(scenario.get("heuristic_seed", 1405))
+    candidate_runs = max(1, int(scenario.get("hierarchical_candidate_runs", 12)))
+    per_candidate = max(
+        1, int(scenario.get("hierarchical_restarts_per_candidate", 8))
+    )
+
+    best: SolveResult | None = None
+    best_key: Tuple[float, ...] | None = None
+    candidate_meta = []
+
+    for run in range(candidate_runs):
+        sc = deepcopy(scenario)
+        sc["heuristic_seed"] = base_seed + 104729 * run
+        sc["heuristic_restarts"] = per_candidate
+        candidate = heuristic_solve(plant, sc)
+        key = _annotate_policy_objective(candidate, plant, scenario)
+        candidate_meta.append(
+            {
+                "run": run,
+                "seed": sc["heuristic_seed"],
+                "success": candidate.success,
+                "key": list(key),
+            }
+        )
+        if best is None or key < best_key:
+            best = candidate
+            best_key = key
+
+    assert best is not None and best_key is not None
+    selected = best
+    selected_key = best_key
+
+    if bool(scenario.get("local_search_enabled", True)) and selected.success:
+        improved = improve_schedule(plant, scenario, selected)
+        improved_key = _annotate_policy_objective(improved, plant, scenario)
+        if improved_key <= selected_key:
+            selected = improved
+            selected_key = improved_key
+
+    if bool(scenario.get("pair_swap_enabled", True)) and selected.success:
+        swapped = improve_pair_swaps(plant, scenario, selected)
+        swapped_key = _annotate_policy_objective(swapped, plant, scenario)
+        if swapped_key <= selected_key:
+            selected = swapped
+            selected_key = swapped_key
+
+    _annotate_policy_objective(selected, plant, scenario)
+    selected.kpis["hierarchical_candidate_search"] = {
+        "candidate_runs": candidate_runs,
+        "restarts_per_candidate": per_candidate,
+        "selected_key": list(selected_key),
+        "candidates": candidate_meta,
+    }
+    return selected
+
+
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    engine = str(scenario.get("engine", "auto")).lower()
-    complexity = estimate_exact_complexity(plant, scenario)
+    working = prepare_operational_scenario(scenario)
+    engine = str(working.get("engine", "auto")).lower()
+    objective_mode = str(
+        working.get("objective_mode", "hierarchical_v2")
+    ).lower()
+    complexity = estimate_exact_complexity(plant, working)
     selected_engine = engine
 
+    hierarchical = objective_mode in {
+        "hierarchical",
+        "hierarchical_v2",
+        "lexicographic",
+        "lexicographic_v2",
+    }
+
     if engine == "heuristic":
-        result = heuristic_solve(plant, scenario)
-        selected_engine = "heuristic"
+        result = (
+            _hierarchical_hybrid(plant, working)
+            if hierarchical
+            else heuristic_solve(plant, working)
+        )
+        selected_engine = "hierarchical_hybrid" if hierarchical else "heuristic"
     elif engine in {"hybrid", "matheuristic", "local"}:
-        result = _hybrid_with_local_search(plant, scenario)
-        selected_engine = "hybrid_local_search"
+        result = (
+            _hierarchical_hybrid(plant, working)
+            if hierarchical
+            else _legacy_hybrid_with_local_search(plant, working)
+        )
+        selected_engine = (
+            "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+        )
     elif engine == "milp":
-        result = solve(plant, scenario)
+        result = solve(plant, working)
         selected_engine = "highs_milp"
+        if hierarchical:
+            result.kpis["objective_compatibility_warning"] = (
+                "MILP v4 still optimizes the legacy weighted scalar objective. "
+                "The hierarchical policy is audited after solve but is not yet "
+                "proved optimal by this exact backend."
+            )
     else:
-        job_limit = int(scenario.get("exact_job_threshold", 40))
-        arc_limit = int(scenario.get("exact_arc_threshold", 1800))
+        job_limit = int(working.get("exact_job_threshold", 40))
+        arc_limit = int(working.get("exact_arc_threshold", 1800))
         use_exact = (
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
+        if hierarchical and not bool(
+            working.get("allow_legacy_exact_for_hierarchical", False)
+        ):
+            use_exact = False
+
         if use_exact:
-            result = solve(plant, scenario)
+            result = solve(plant, working)
             selected_engine = "highs_milp"
         else:
-            result = _hybrid_with_local_search(plant, scenario)
-            selected_engine = "hybrid_local_search"
+            result = (
+                _hierarchical_hybrid(plant, working)
+                if hierarchical
+                else _legacy_hybrid_with_local_search(plant, working)
+            )
+            selected_engine = (
+                "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+            )
 
+    _annotate_policy_objective(result, plant, working)
     result.kpis.setdefault("solver_selection", {})
     result.kpis["solver_selection"].update(
         {
             "requested_engine": engine,
             "selected_engine": selected_engine,
-            "exact_job_threshold": int(scenario.get("exact_job_threshold", 40)),
-            "exact_arc_threshold": int(scenario.get("exact_arc_threshold", 1800)),
-            "local_search_enabled": bool(scenario.get("local_search_enabled", True)),
-            "pair_swap_enabled": bool(scenario.get("pair_swap_enabled", True)),
+            "objective_mode": objective_mode,
+            "exact_job_threshold": int(working.get("exact_job_threshold", 40)),
+            "exact_arc_threshold": int(working.get("exact_arc_threshold", 1800)),
+            "local_search_enabled": bool(working.get("local_search_enabled", True)),
+            "pair_swap_enabled": bool(working.get("pair_swap_enabled", True)),
             **complexity,
         }
     )
@@ -151,7 +289,10 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Banbury APS optimizer (HiGHS MILP + gap insertion + insertion/pair-swap local search)"
+        description=(
+            "Banbury APS optimizer (MILP v4 + hierarchical hybrid + "
+            "gap insertion/local search)"
+        )
     )
     parser.add_argument("--plant", default="plant.yaml")
     parser.add_argument("--scenario", default="scenario_template.yaml")
@@ -170,8 +311,9 @@ def main():
     if args.log:
         scenario["solver_log"] = True
 
-    result = solve_auto(plant, scenario)
-    validation = validate_result(result, plant, scenario)
+    working = prepare_operational_scenario(scenario)
+    result = solve_auto(plant, working)
+    validation = validate_result(result, plant, working)
     result.kpis["validation"] = validation
     if not validation["valid"]:
         result.success = False
