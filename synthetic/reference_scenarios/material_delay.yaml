@@ -1,0 +1,48 @@
+horizon_sec: 259200
+default_due_sec: 259200
+allow_unmet: true
+engine: auto
+exact_job_threshold: 40
+exact_arc_threshold: 1800
+solver_time_limit_sec: 45
+mip_rel_gap: 0.02
+heuristic_restarts: 40
+heuristic_lookahead_sec: 3600
+heuristic_seed: 1410
+local_search_enabled: true
+local_search_radius: 10
+local_search_passes: 12
+local_search_cross_machine: true
+pair_swap_enabled: true
+pair_swap_passes: 3
+pair_swap_max_distance: 0
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+shifts:
+  A: &shifts
+  - {start_sec: 0, end_sec: 25200}
+  - {start_sec: 28800, end_sec: 54000}
+  - {start_sec: 57600, end_sec: 82800}
+  - {start_sec: 86400, end_sec: 111600}
+  - {start_sec: 115200, end_sec: 140400}
+  - {start_sec: 144000, end_sec: 169200}
+  - {start_sec: 172800, end_sec: 198000}
+  - {start_sec: 201600, end_sec: 226800}
+  - {start_sec: 230400, end_sec: 255600}
+  B: *shifts
+  C: *shifts
+machine_downtime: {A: [], B: [], C: []}
+demand_by_product: {HRU: 22, HRV: 39, HSU: 76, HTU: 46, IKU: 23, ILU: 6, INV: 41, IOV: 18, IQU: 13, IQV: 33, IRU: 13, JKU: 183, JKV: 13}
+usable_inventory: {CIKUX: 14, BINVX: 2, CHSUX: 5}
+due_by_product_sec: {HRU: 190454, HRV: 202838, HSU: 166482, HTU: 169557, IKU: 178161, ILU: 180453, INV: 163063, IOV: 171387, IQU: 220250, IQV: 217322, IRU: 232206, JKU: 171092, JKV: 239982}
+product_priority: {}
+release_by_compound_sec: {CJKUX: 33732, CIKUX: 13510}
+blocked_compounds: []
+direct_requirements: {}
+direct_due_sec: 259200
+line_rework_requested: {}
+main_compound_planned_batches: {}
+fixed_jobs: {}
+baseline_schedule: {}
+freeze_until_sec: null
+synthetic_meta: {synthetic: true, day_index: 5, seed: 1405, regime: material_delay}

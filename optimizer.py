@@ -3,27 +3,254 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 from banbury_aps import (
-    Job, SolveResult, load_yaml, generate_jobs, eligible_machines, lot_limit,
-    solve, heuristic_solve, validate_result,
+    Job,
+    SolveResult,
+    eligible_machines,
+    generate_jobs,
+    heuristic_solve,
+    improve_pair_swaps,
+    improve_schedule,
+    load_yaml,
+    lot_limit,
+    solve,
+    validate_result,
 )
+from banbury_aps.capacity_policy import overtime_tier_usage
+from banbury_aps.objective_policy import hierarchical_objective
+from banbury_aps.scenario_policy import prepare_operational_scenario
+from banbury_aps.preprocess import feasible_machines
+
+
+def estimate_exact_complexity(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Estimate exact-MILP sequencing size before building the full model."""
+    jobs, _, _, _ = generate_jobs(plant, scenario)
+    machine_candidates = {machine: 0 for machine in plant["machines"]}
+    assignments = 0
+    impossible_jobs = 0
+
+    for job in jobs:
+        machines = feasible_machines(job, plant, scenario)
+        if not machines:
+            impossible_jobs += 1
+        assignments += len(machines)
+        for machine in machines:
+            machine_candidates[machine] += 1
+
+    directed_arcs = sum(
+        count * (count - 1) for count in machine_candidates.values()
+    )
+    return {
+        "jobs": len(jobs),
+        "feasible_assignments": assignments,
+        "estimated_directed_arcs": directed_arcs,
+        "candidate_jobs_by_machine": machine_candidates,
+        "jobs_without_feasible_machine": impossible_jobs,
+    }
+
+
+def _annotate_policy_objective(
+    result: SolveResult,
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+) -> Tuple[float, ...]:
+    jobs, _, _, _ = generate_jobs(plant, scenario)
+    jobs_by_id = {job.id: job for job in jobs}
+    overtime_cost, overtime_detail = overtime_tier_usage(result.schedule, scenario)
+    audit = hierarchical_objective(
+        result.schedule,
+        result.unscheduled,
+        jobs_by_id,
+        plant,
+        scenario,
+        overtime_cost=overtime_cost,
+    )
+    result.kpis["policy_objective"] = {
+        **audit.metrics,
+        "lexicographic_key": list(audit.key),
+        "shift_extension": overtime_detail,
+        "note": (
+            "Operational comparison key. Later components never compensate an "
+            "earlier shortage/fairness component. result.objective remains the "
+            "engine-native scalar for backward compatibility."
+        ),
+    }
+    return (0.0 if result.success else 1.0, *audit.key)
+
+
+def _legacy_hybrid_with_local_search(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> SolveResult:
+    incumbent = heuristic_solve(plant, scenario)
+    if not bool(scenario.get("local_search_enabled", True)):
+        return incumbent
+    improved = improve_schedule(plant, scenario, incumbent)
+    if bool(scenario.get("pair_swap_enabled", True)):
+        improved = improve_pair_swaps(plant, scenario, improved)
+    return improved
+
+
+def _hierarchical_hybrid(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> SolveResult:
+    """Generate diverse feasible candidates and rank every restart lexicographically.
+
+    The low-level constructor still contains legacy internal placement/tie-breaking
+    signals, but **no restart is discarded by the legacy scalar objective before the
+    operational hierarchy sees it**. Each sampled restart is solved independently
+    and directly ranked by the hierarchical service/fairness key.
+    """
+    base_seed = int(scenario.get("heuristic_seed", 1405))
+    candidate_runs = max(1, int(scenario.get("hierarchical_candidate_runs", 12)))
+    per_candidate = max(
+        1, int(scenario.get("hierarchical_restarts_per_candidate", 8))
+    )
+    total_candidates = candidate_runs * per_candidate
+
+    best: SolveResult | None = None
+    best_key: Tuple[float, ...] | None = None
+    candidate_meta = []
+
+    for sample in range(total_candidates):
+        sc = deepcopy(scenario)
+        sc["heuristic_seed"] = base_seed + 104729 * sample
+        # One constructive restart per candidate: the outer policy layer, rather than
+        # the legacy scalar score inside heuristic_solve, selects among all restarts.
+        sc["heuristic_restarts"] = 1
+        candidate = heuristic_solve(plant, sc, restarts=1)
+        key = _annotate_policy_objective(candidate, plant, scenario)
+        candidate_meta.append(
+            {
+                "sample": sample,
+                "seed": sc["heuristic_seed"],
+                "success": candidate.success,
+                "key": list(key),
+            }
+        )
+        if best is None or key < best_key:
+            best = candidate
+            best_key = key
+
+    assert best is not None and best_key is not None
+    selected = best
+    selected_key = best_key
+
+    if bool(scenario.get("local_search_enabled", True)) and selected.success:
+        improved = improve_schedule(plant, scenario, selected)
+        improved_key = _annotate_policy_objective(improved, plant, scenario)
+        if improved_key <= selected_key:
+            selected = improved
+            selected_key = improved_key
+
+    if bool(scenario.get("pair_swap_enabled", True)) and selected.success:
+        swapped = improve_pair_swaps(plant, scenario, selected)
+        swapped_key = _annotate_policy_objective(swapped, plant, scenario)
+        if swapped_key <= selected_key:
+            selected = swapped
+            selected_key = swapped_key
+
+    _annotate_policy_objective(selected, plant, scenario)
+    selected.kpis["hierarchical_candidate_search"] = {
+        "candidate_runs": candidate_runs,
+        "restarts_per_candidate": per_candidate,
+        "evaluated_candidates": total_candidates,
+        "selection_semantics": (
+            "Every constructive restart is independently evaluated by hierarchical_v2; "
+            "no restart is pre-eliminated by the legacy scalar objective."
+        ),
+        "selected_key": list(selected_key),
+        "candidates": candidate_meta,
+    }
+    return selected
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    jobs, _, _, _ = generate_jobs(plant, scenario)
-    engine = str(scenario.get("engine", "auto")).lower()
-    threshold = int(scenario.get("exact_job_threshold", 28))
+    working = prepare_operational_scenario(scenario)
+    engine = str(working.get("engine", "auto")).lower()
+    objective_mode = str(
+        working.get("objective_mode", "hierarchical_v2")
+    ).lower()
+    complexity = estimate_exact_complexity(plant, working)
+    selected_engine = engine
+
+    hierarchical = objective_mode in {
+        "hierarchical",
+        "hierarchical_v2",
+        "lexicographic",
+        "lexicographic_v2",
+    }
+
     if engine == "heuristic":
-        return heuristic_solve(plant, scenario)
-    if engine == "milp":
-        return solve(plant, scenario)
-    if len(jobs) <= threshold:
-        return solve(plant, scenario)
-    return heuristic_solve(plant, scenario)
+        # Keep the low-level heuristic engine semantics predictable. The strict
+        # hierarchical multi-candidate policy is the hybrid/auto operational path.
+        result = heuristic_solve(plant, working)
+        selected_engine = "heuristic"
+    elif engine in {"hybrid", "matheuristic", "local"}:
+        result = (
+            _hierarchical_hybrid(plant, working)
+            if hierarchical
+            else _legacy_hybrid_with_local_search(plant, working)
+        )
+        selected_engine = (
+            "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+        )
+    elif engine == "milp":
+        result = solve(plant, working)
+        selected_engine = "highs_milp"
+        if hierarchical:
+            result.kpis["objective_compatibility_warning"] = (
+                "MILP v4 still optimizes the legacy weighted scalar objective. "
+                "The hierarchical policy is audited after solve but is not yet "
+                "proved optimal by this exact backend."
+            )
+    else:
+        job_limit = int(working.get("exact_job_threshold", 40))
+        arc_limit = int(working.get("exact_arc_threshold", 1800))
+        use_exact = (
+            complexity["jobs"] <= job_limit
+            and complexity["estimated_directed_arcs"] <= arc_limit
+        )
+        # Do not silently claim exact optimality for a different objective.
+        if hierarchical and not bool(
+            working.get("allow_legacy_exact_for_hierarchical", False)
+        ):
+            use_exact = False
+
+        if use_exact:
+            result = solve(plant, working)
+            selected_engine = "highs_milp"
+        else:
+            result = (
+                _hierarchical_hybrid(plant, working)
+                if hierarchical
+                else _legacy_hybrid_with_local_search(plant, working)
+            )
+            selected_engine = (
+                "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+            )
+
+    _annotate_policy_objective(result, plant, working)
+    result.kpis.setdefault("solver_selection", {})
+    result.kpis["solver_selection"].update(
+        {
+            "requested_engine": engine,
+            "selected_engine": selected_engine,
+            "objective_mode": objective_mode,
+            "exact_job_threshold": int(working.get("exact_job_threshold", 40)),
+            "exact_arc_threshold": int(working.get("exact_arc_threshold", 1800)),
+            "local_search_enabled": bool(working.get("local_search_enabled", True)),
+            "pair_swap_enabled": bool(working.get("pair_swap_enabled", True)),
+            **complexity,
+        }
+    )
+    return result
 
 
 def write_outputs(result: SolveResult, out_dir: str | Path):
@@ -31,38 +258,57 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
     out.mkdir(parents=True, exist_ok=True)
 
     sched_cols = [
-        "machine", "shift_index", "start_sec", "end_sec", "duration_sec", "ready_after_age_sec",
-        "job_id", "product", "stage", "compound", "type", "qty_batches", "due_sec", "tardiness_sec", "source"
+        "machine",
+        "shift_index",
+        "start_sec",
+        "end_sec",
+        "duration_sec",
+        "ready_after_age_sec",
+        "job_id",
+        "product",
+        "stage",
+        "compound",
+        "type",
+        "qty_batches",
+        "due_sec",
+        "tardiness_sec",
+        "source",
+        "fixed",
     ]
-    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=sched_cols)
-        w.writeheader()
-        for r in result.schedule:
-            w.writerow({k: r.get(k) for k in sched_cols})
+    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(file, fieldnames=sched_cols)
+        writer.writeheader()
+        for row in result.schedule:
+            writer.writerow({key: row.get(key) for key in sched_cols})
 
-    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as f:
+    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as file:
         cols = ["job_id", "product", "compound", "qty", "reason"]
-        w = csv.DictWriter(f, fieldnames=cols)
-        w.writeheader()
-        for r in result.unscheduled:
-            w.writerow({k: r.get(k) for k in cols})
+        writer = csv.DictWriter(file, fieldnames=cols)
+        writer.writeheader()
+        for row in result.unscheduled:
+            writer.writerow({key: row.get(key) for key in cols})
 
     payload = asdict(result)
     payload["schedule"] = []
     payload["unscheduled"] = result.unscheduled
-    with open(out / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    with open(out / "summary.json", "w", encoding="utf-8") as file:
+        json.dump(payload, file, ensure_ascii=False, indent=2)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Banbury APS optimizer (SciPy/HiGHS MILP + hybrid scheduler)")
-    ap.add_argument("--plant", default="plant.yaml")
-    ap.add_argument("--scenario", default="scenario_template.yaml")
-    ap.add_argument("--out", default="outputs")
-    ap.add_argument("--time-limit", type=float, default=None)
-    ap.add_argument("--mip-gap", type=float, default=None)
-    ap.add_argument("--log", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser(
+        description=(
+            "Banbury APS optimizer (MILP v4 + hierarchical hybrid + "
+            "gap insertion/local search)"
+        )
+    )
+    parser.add_argument("--plant", default="plant.yaml")
+    parser.add_argument("--scenario", default="scenario_template.yaml")
+    parser.add_argument("--out", default="outputs")
+    parser.add_argument("--time-limit", type=float, default=None)
+    parser.add_argument("--mip-gap", type=float, default=None)
+    parser.add_argument("--log", action="store_true")
+    args = parser.parse_args()
 
     plant = load_yaml(args.plant)
     scenario = load_yaml(args.scenario)
@@ -78,19 +324,29 @@ def main():
     result.kpis["validation"] = validation
     if not validation["valid"]:
         result.success = False
-        result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        result.message += (
+            f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        )
+
     write_outputs(result, args.out)
-    with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as f:
-        json.dump(validation, f, ensure_ascii=False, indent=2)
-    print(json.dumps({
-        "status": result.status,
-        "success": result.success,
-        "objective": result.objective,
-        "mip_gap": result.mip_gap,
-        "solve_seconds": round(result.solve_seconds, 3),
-        "message": result.message,
-        "kpis": result.kpis,
-    }, ensure_ascii=False, indent=2))
+    with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as file:
+        json.dump(validation, file, ensure_ascii=False, indent=2)
+
+    print(
+        json.dumps(
+            {
+                "status": result.status,
+                "success": result.success,
+                "objective": result.objective,
+                "mip_gap": result.mip_gap,
+                "solve_seconds": round(result.solve_seconds, 3),
+                "message": result.message,
+                "kpis": result.kpis,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

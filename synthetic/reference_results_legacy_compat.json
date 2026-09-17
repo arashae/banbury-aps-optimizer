@@ -1,0 +1,32 @@
+{
+  "days": 42,
+  "baseline_valid_days": 42,
+  "optimized_valid_days": 42,
+  "optimized_better_score_days": 41,
+  "optimized_better_score_fraction": 0.9761904761904762,
+  "mean_baseline_score": 10910210.333333334,
+  "mean_optimized_score": 2686811.3333333335,
+  "mean_score_improvement": 8223399.0,
+  "mean_score_improvement_pct": 30.502947619047617,
+  "mean_baseline_service": 0.9995769047619047,
+  "mean_optimized_service": 0.9999764285714285,
+  "mean_baseline_tardiness_sec": 148557.38095238095,
+  "mean_optimized_tardiness_sec": 95806.76190476191,
+  "mean_baseline_makespan_sec": 197101.54761904763,
+  "mean_optimized_makespan_sec": 189427.0,
+  "mean_baseline_setup_sec": 5890.0,
+  "mean_optimized_setup_sec": 5934.285714285715,
+  "mean_baseline_wall_sec": 0.0025785714285714283,
+  "mean_optimized_wall_sec": 0.0763547619047619,
+  "replan_cases": 6,
+  "replan_valid_cases": 6,
+  "replan_all_frozen_preserved_cases": 1,
+  "by_regime": {
+    "normal": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":7,"optimized_better_score_fraction":1.0,"mean_baseline_score":347719.85714285716,"mean_optimized_score":215576.0,"mean_score_improvement":132143.85714285713,"mean_score_improvement_pct":20.9702,"mean_baseline_service":1.0,"mean_optimized_service":1.0,"mean_baseline_tardiness_sec":4800.857142857143,"mean_optimized_tardiness_sec":0.0,"mean_baseline_makespan_sec":165721.42857142858,"mean_optimized_makespan_sec":165312.85714285713,"mean_baseline_setup_sec":5340.0,"mean_optimized_setup_sec":5262.857142857143,"mean_baseline_wall_sec":0.002157142857142857,"mean_optimized_wall_sec":0.06381428571428571},
+    "peak": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":6,"optimized_better_score_fraction":0.8571428571428571,"mean_baseline_score":52129848.71428572,"mean_optimized_score":7571045.285714285,"mean_score_improvement":44558803.428571425,"mean_score_improvement_pct":40.11984285714286,"mean_baseline_service":0.9974614285714286,"mean_optimized_service":0.9998585714285714,"mean_baseline_tardiness_sec":301362.0,"mean_optimized_tardiness_sec":215702.14285714287,"mean_baseline_makespan_sec":238000.7142857143,"mean_optimized_makespan_sec":228098.0,"mean_baseline_setup_sec":6445.714285714285,"mean_optimized_setup_sec":6660.0,"mean_baseline_wall_sec":0.0030428571428571427,"mean_optimized_wall_sec":0.09182857142857143},
+    "downtime": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":7,"optimized_better_score_fraction":1.0,"mean_baseline_score":606081.8571428572,"mean_optimized_score":384785.4285714286,"mean_score_improvement":221296.42857142858,"mean_score_improvement_pct":29.75577142857143,"mean_baseline_service":1.0,"mean_optimized_service":1.0,"mean_baseline_tardiness_sec":13319.714285714286,"mean_optimized_tardiness_sec":4879.857142857143,"mean_baseline_makespan_sec":196540.7142857143,"mean_optimized_makespan_sec":186899.85714285713,"mean_baseline_setup_sec":5794.285714285715,"mean_optimized_setup_sec":5768.571428571428,"mean_baseline_wall_sec":0.0025428571428571427,"mean_optimized_wall_sec":0.07418571428571429},
+    "tight_due": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":7,"optimized_better_score_fraction":1.0,"mean_baseline_score":10101454.57142857,"mean_optimized_score":6413014.142857143,"mean_score_improvement":3688440.4285714286,"mean_score_improvement_pct":33.92988571428572,"mean_baseline_service":1.0,"mean_optimized_service":1.0,"mean_baseline_tardiness_sec":491958.0,"mean_optimized_tardiness_sec":307269.0,"mean_baseline_makespan_sec":190571.57142857142,"mean_optimized_makespan_sec":181616.42857142858,"mean_baseline_setup_sec":5888.571428571428,"mean_optimized_setup_sec":6068.571428571428,"mean_baseline_wall_sec":0.0025571428571428572,"mean_optimized_wall_sec":0.07584285714285714},
+    "shared_inventory": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":7,"optimized_better_score_fraction":1.0,"mean_baseline_score":1088795.5714285714,"mean_optimized_score":612194.5714285715,"mean_score_improvement":476601.0,"mean_score_improvement_pct":32.610842857142856,"mean_baseline_service":1.0,"mean_optimized_service":1.0,"mean_baseline_tardiness_sec":37046.42857142857,"mean_optimized_tardiness_sec":15886.857142857143,"mean_baseline_makespan_sec":197573.85714285713,"mean_optimized_makespan_sec":187012.42857142858,"mean_baseline_setup_sec":5862.857142857143,"mean_optimized_setup_sec":6042.857142857143,"mean_baseline_wall_sec":0.0026285714285714285,"mean_optimized_wall_sec":0.07775714285714286},
+    "material_delay": {"days":7,"baseline_valid_days":7,"optimized_valid_days":7,"optimized_better_score_days":7,"optimized_better_score_fraction":1.0,"mean_baseline_score":1187361.4285714286,"mean_optimized_score":924252.5714285715,"mean_score_improvement":263108.85714285716,"mean_score_improvement_pct":25.63114285714286,"mean_baseline_service":1.0,"mean_optimized_service":1.0,"mean_baseline_tardiness_sec":42857.28571428572,"mean_optimized_tardiness_sec":31102.714285714286,"mean_baseline_makespan_sec":194201.0,"mean_optimized_makespan_sec":187622.42857142858,"mean_baseline_setup_sec":6008.571428571428,"mean_optimized_setup_sec":5802.857142857143,"mean_baseline_wall_sec":0.0025428571428571427,"mean_optimized_wall_sec":0.0747}
+  }
+}
