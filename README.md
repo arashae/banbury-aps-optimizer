@@ -164,7 +164,7 @@ See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 │   ├── core.py
 │   ├── api.py
 │   ├── scenario_policy.py
-│   ├── shift_capacity.py
+│   ├── capacity_policy.py
 │   ├── objective_policy.py
 │   ├── exact.py
 │   ├── milp_v4.py
