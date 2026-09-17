@@ -1,8 +1,8 @@
 # Banbury APS Optimizer
 
-A parameter-driven Advanced Planning & Scheduling (APS) engine for Banbury compound mixing on three mixers (A/B/C), built from the supplied plant constraints, process routes, timing tables, and Banbury scheduling literature.
+A parameter-driven Advanced Planning & Scheduling (APS) engine for Banbury compound mixing on three mixers (A/B/C), built from the supplied plant constraints, process routes, timing tables, objective discussions, and Banbury scheduling literature.
 
-> **Status:** v2 research/industrial prototype on `research/optimizer-v2`. Small instances use a tighter SciPy/HiGHS MILP; large instances use a fast feasible scheduler followed by constraint-guided local search. Every returned schedule is independently validated. Large-instance results are operational heuristics and do **not** claim global optimality.
+> **Status:** v2 research/industrial prototype on `research/optimizer-v2`. Operational `auto` mode now uses a strict hierarchical demand-service policy; the current HiGHS MILP v4 remains an exact benchmark for the legacy scalar objective. Large-instance results are validated operational heuristics and do **not** claim global optimality.
 
 ## Why this repository exists
 
@@ -23,34 +23,62 @@ The Banbury planning problem is not a plain job-shop problem. It combines machin
 - Usable-inventory netting.
 - Priority/due-aware allocation of shared intermediate inventory.
 - Material/weighing release times and blocked compounds.
-- Due dates and tardiness accounting.
+- Daily demand, due dates and tardiness accounting.
 - Baseline schedules, fixed jobs, freeze windows and rolling-horizon replanning.
-- Exact MILP mode with SciPy/HiGHS.
-- Gap-insertion multi-start scheduling for large cases.
+- Strict operational objective hierarchy: final-service shortage → shortage balance → tardiness → capacity/soft-policy/stability/setup terms.
+- Optional 420/440/460/480-minute shift-extension policy with explicit tier accounting.
+- Exact MILP mode with SciPy/HiGHS v4 for the legacy scalar objective.
+- Gap-insertion multi-start scheduling for large/operational cases.
 - Constraint-guided insertion/relocation local search.
 - Pair-swap post-optimization for escaping one-move local optima.
-- Complexity-aware `auto` engine routing.
-- Fail-fast input preflight checks.
+- Complexity-aware engine routing.
+- Fail-fast input preflight checks and a fail-fast guard against physically unsafe coverage/surplus modeling.
 - Independent post-solve validator.
 - CSV/JSON operational outputs.
 - Deterministic synthetic data generation and 42-day stress/backtest framework.
 - Automated regression tests and GitHub Actions CI configuration.
 
+## Operational objective semantics
+
+The previous weighted scalar objective remains available for frozen exact benchmarks, but it is no longer the default operational policy.
+
+`objective_mode: hierarchical_v2` compares candidate schedules lexicographically in this order:
+
+1. hard feasibility;
+2. total demand-facing shortage (routed Final only, so upstream stages are not double-counted);
+3. maximum normalized shortage ratio across demanded products;
+4. tardiness;
+5. shift-extension tier cost;
+6. emergency/soft-policy usage;
+7. replanning stability;
+8. setup/cleaning;
+9. makespan.
+
+A lower-priority term can never compensate a worse shortage/fairness term. See [`docs/OBJECTIVE_POLICY_V22.md`](docs/OBJECTIVE_POLICY_V22.md) for the full source-to-model audit.
+
 ## Solver architecture
 
-`engine: auto` chooses the solve path using generated job count and estimated sequencing-arc complexity.
+`engine: auto` first prepares a common operational scenario: shared-stock allocation order, optional capacity extension, downtime subtraction, baseline/freeze semantics and preflight validation.
 
-1. **Exact HiGHS MILP (v4)** — for smaller instances. The formulation models assignment, shift placement, start/end times, immediate-predecessor sequencing arcs, setup effects, precedence, aging, tardiness, makespan, fixed jobs and machine calendars. v4 propagates safe earliest/latest bounds through the technology DAG before building shift and sequence alternatives, reducing impossible choices without turning soft due dates into hard constraints.
-2. **Fast feasible construction** — larger cases use a precedence-aware, downtime-aware gap-insertion scheduler with multiple restarts.
-3. **Constraint-guided local improvement** — the incumbent can be improved with insertion/relocation moves and pair swaps. Every accepted move is reconstructed against precedence, aging, setup, downtime, release times, machine eligibility and frozen jobs.
+1. **Operational hierarchical path** — with `objective_mode: hierarchical_v2` (the template default), `auto` uses diverse gap-insertion candidates and selects them with the strict objective key, then accepts local-search/pair-swap changes only when that key does not worsen.
+2. **Exact HiGHS MILP v4** — available directly with `engine: milp` and used automatically for frozen legacy-compatible benchmarks. v4 propagates safe earliest/latest bounds through the technology DAG before building shift and sequence alternatives.
+3. **Legacy hybrid path** — retained for reproducibility of the earlier stress benchmark when `objective_mode: legacy_weighted` is set.
 
-Result semantics are explicit:
+Important: `OPTIMAL` from MILP v4 means exact optimality for the legacy scalar formulation. It does **not** yet prove optimality for `hierarchical_v2`. The planned exact follow-up is staged lexicographic MILP v5.
 
-- `OPTIMAL` — exact HiGHS proof for the modeled instance.
+Result semantics:
+
+- `OPTIMAL` — exact HiGHS proof for the objective implemented by the exact model.
 - `HEURISTIC_FEASIBLE` — independently validated feasible schedule; no global-optimality claim.
 - `HEURISTIC_LOCAL_IMPROVED` — validated heuristic incumbent improved by local search; still no global-optimality claim.
 
 Every returned schedule is checked again by `validate_result(...)` independently of the construction/optimization path.
+
+## Demand, coverage and shift length
+
+Current scope is **daily demand**, not per-shift demand. Selecting 440/460/480 minutes changes available capacity; it does not create an intermediate shift-demand checkpoint.
+
+The supplied discussion also considers rewarding production above demand up to a coverage target. That is not enabled yet. `coverage_policy.enabled: true` deliberately fails fast because surplus production must generate the whole upstream route, aging and inventory flow consistently; simply scheduling extra Final batches would be physically wrong.
 
 ## Quick start
 
@@ -60,7 +88,7 @@ Every returned schedule is checked again by `validate_result(...)` independently
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python optimizer.py --plant plant.yaml --scenario examples/scenario_small.yaml --out outputs/small
+python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out outputs/current
 ```
 
 ### Linux / macOS
@@ -69,10 +97,10 @@ python optimizer.py --plant plant.yaml --scenario examples/scenario_small.yaml -
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python optimizer.py --plant plant.yaml --scenario examples/scenario_small.yaml --out outputs/small
+python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out outputs/current
 ```
 
-### Exact solve with limits
+### Frozen exact benchmark
 
 ```bash
 python optimizer.py \
@@ -89,20 +117,21 @@ Each run writes:
 
 - `schedule.csv` — machine schedule, compound, product, stage, batches, start/end, aging-ready time, due time, tardiness.
 - `unscheduled.csv` — unmet jobs/batches if capacity or policy makes full service impossible.
-- `summary.json` — status, objective, gap, solve time, utilization, service level, makespan, tardiness, warnings, validation summary.
+- `summary.json` — engine-native objective plus `policy_objective` KPIs, solve time, utilization, service/fairness metrics, shift-extension usage, makespan, tardiness and warnings.
 - `validation.json` — independent constraint checks.
 
 ## Included benchmark cases
 
-The repository contains hand-written small/stress cases plus a deterministic synthetic suite.
+The repository contains frozen hand-written benchmarks plus a deterministic synthetic suite.
 
-| Case | Jobs | Batches | Path | Result |
+| Case | Jobs | Batches | Objective/path | Purpose |
 |---|---:|---:|---|---|
-| `examples/scenario_small.yaml` | 14 | 238 | exact HiGHS | validated exact benchmark |
-| `examples/scenario_stress.yaml` | 52 | 1739 | hybrid/local-search | validated large-instance benchmark |
+| `examples/scenario_small.yaml` | 14 | 238 | legacy scalar / exact HiGHS | preserve exact MILP regression |
+| `examples/scenario_stress.yaml` | 52 | 1739 | legacy scalar / hybrid-local | preserve earlier large-instance benchmark |
+| `scenario_template.yaml` | variable | variable | hierarchical_v2 | current operational policy |
 | synthetic suite | 42 planning days | variable | generated stress regimes | reproducible regression/backtest workload |
 
-Previous development work on the large stress case improved the operational objective from about `316,486` to `215,981` through gap insertion + local search + pair swap while retaining zero unscheduled batches, zero tardiness and zero validator errors. These are development benchmark figures, not a production SLA.
+Previous development work on the frozen large stress case improved the legacy operational score from about `316,486` to `215,981` through gap insertion + local search + pair swap while retaining zero unscheduled batches, zero tardiness and zero validator errors. These are development benchmark figures, not a production SLA and not a benchmark of the new hierarchy.
 
 ## Synthetic backtesting
 
@@ -124,14 +153,14 @@ python scripts/generate_synthetic_suite.py --out synthetic/generated --days 42 -
 python scripts/run_synthetic_backtest.py --suite synthetic/generated --out synthetic/results --replan-every 7
 ```
 
-See [`docs/SYNTHETIC_BACKTESTING.md`](docs/SYNTHETIC_BACKTESTING.md) for methodology, assumptions, results and acceptance gates.
+See [`docs/SYNTHETIC_BACKTESTING.md`](docs/SYNTHETIC_BACKTESTING.md).
 
 ## Parameterization
 
 The model is intentionally split into two layers:
 
-- `plant.yaml` = relatively stable plant/process policy: compounds, machine times, routes, setup rules, eligibility, limits, objective weights.
-- `scenario_*.yaml` = day/shift state: demand, inventory, product priority, due dates, releases, shifts, downtime, emergency switches, baseline/freeze state, fixed jobs, solver limits.
+- `plant.yaml` = relatively stable plant/process policy: compounds, machine times, routes, setup rules, eligibility, limits and legacy exact-objective weights.
+- `scenario_*.yaml` = day/shift state and operational policy: demand, inventory, product priority, due dates, releases, shifts, extension tiers, downtime, objective mode, emergency switches, baseline/freeze state, fixed jobs and solver limits.
 
 See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 
@@ -144,21 +173,27 @@ Several supplied sources conflict or leave values unspecified. They are **not si
 - Missing C-line timing for some line-rework compounds.
 - Exact interpretation of the BHLVX ratios.
 - The stated 30% line-rework rule versus a conflicting numerical example.
+- Numerical cost calibration for 440/460/480-minute shift extensions.
 - Freeze/replanning semantics that require a real baseline plan and WIP feed.
+- Route-safe coverage/surplus policy and target calibration.
 
 ## Repository map
 
 ```text
 .
-├── optimizer.py                 # CLI + public compatibility facade
+├── optimizer.py                 # CLI + auto/hybrid policy orchestration
 ├── banbury_aps/
 │   ├── core.py                  # jobs, routes, inventory netting, plant policy
+│   ├── api.py                   # common public operational preprocessing
+│   ├── scenario_policy.py       # shared-stock order + operational scenario policy
+│   ├── capacity_policy.py       # 420/440/460/480 capacity tiers
+│   ├── objective_policy.py      # strict service/fairness objective audit/key
 │   ├── exact.py                 # exact-engine wrapper
-│   ├── milp_v4.py               # current HiGHS formulation
+│   ├── milp_v4.py              # current HiGHS formulation
 │   ├── heuristic.py             # gap-insertion multi-start scheduler
 │   ├── local_search.py          # insertion/relocation local search
 │   ├── swap_search.py           # pair-swap neighborhood
-│   ├── preprocess.py            # downtime/freeze/shared-inventory preprocessing
+│   ├── preprocess.py            # downtime/freeze normalization
 │   ├── preflight.py             # input validation
 │   ├── time_bounds.py           # precedence-bound propagation
 │   └── validation.py            # independent schedule validator
@@ -171,26 +206,13 @@ Several supplied sources conflict or leave values unspecified. They are **not si
 │   ├── generate_synthetic_suite.py
 │   └── run_synthetic_backtest.py
 ├── synthetic/
-│   ├── README.md
-│   ├── reference_manifest_42d.json
-│   ├── reference_scenarios/
-│   └── reference_*_legacy_compat.*
 ├── tests/
-│   ├── test_optimizer.py
-│   ├── test_synthetic.py
-│   └── ...
-├── docs/
-│   ├── OPTIMIZER_V2.md
-│   ├── SYNTHETIC_BACKTESTING.md
-│   ├── DATA_REQUIREMENTS_FA.md
-│   ├── DATA_ISSUES.md
-│   └── ...
-└── .github/workflows/ci.yml
+└── docs/
 ```
 
 ## Data required from the plant
 
-The repository includes a field-level acquisition plan in [`docs/DATA_REQUIREMENTS_FA.md`](docs/DATA_REQUIREMENTS_FA.md). It separates P0/P1/P2 inputs and specifies units, update frequency, source owner, model mapping, historical backtest requirements, and unresolved values requiring plant confirmation. The most important missing operational feeds remain real demand/due times, usable inventory with aging/QC status, material/weighing readiness, mixer calendars/downtime, and the live baseline/WIP schedule.
+The repository includes a field-level acquisition plan in [`docs/DATA_REQUIREMENTS_FA.md`](docs/DATA_REQUIREMENTS_FA.md). The most important missing operational feeds remain real demand/due times, usable inventory with aging/QC status, material/weighing readiness, mixer calendars/downtime, live baseline/WIP, and calibrated operational costs/preferences.
 
 See [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) for the release gate before generated schedules are used operationally.
 
@@ -200,6 +222,7 @@ Synthetic tests are a development gate only. Before production deployment, repla
 
 ## Documentation
 
+- [Objective policy v2.2](docs/OBJECTIVE_POLICY_V22.md)
 - [Optimizer v2 design](docs/OPTIMIZER_V2.md)
 - [Model and formulation](docs/MODEL.md)
 - [Architecture](docs/ARCHITECTURE.md)
