@@ -100,32 +100,35 @@ def _legacy_hybrid_with_local_search(
 def _hierarchical_hybrid(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
-    """Generate diverse feasible candidates, then select with strict objective tiers.
+    """Generate diverse feasible candidates and rank every restart lexicographically.
 
-    The underlying constructive heuristic is reused, but candidate selection cannot
-    trade a demand shortage against tardiness, setup, overtime, or other lower-level
-    terms. Local-search moves are accepted only when they do not worsen the strict
-    hierarchical key.
+    The low-level constructor still contains legacy internal placement/tie-breaking
+    signals, but **no restart is discarded by the legacy scalar objective before the
+    operational hierarchy sees it**. Each sampled restart is solved independently
+    and directly ranked by the hierarchical service/fairness key.
     """
     base_seed = int(scenario.get("heuristic_seed", 1405))
     candidate_runs = max(1, int(scenario.get("hierarchical_candidate_runs", 12)))
     per_candidate = max(
         1, int(scenario.get("hierarchical_restarts_per_candidate", 8))
     )
+    total_candidates = candidate_runs * per_candidate
 
     best: SolveResult | None = None
     best_key: Tuple[float, ...] | None = None
     candidate_meta = []
 
-    for run in range(candidate_runs):
+    for sample in range(total_candidates):
         sc = deepcopy(scenario)
-        sc["heuristic_seed"] = base_seed + 104729 * run
-        sc["heuristic_restarts"] = per_candidate
-        candidate = heuristic_solve(plant, sc)
+        sc["heuristic_seed"] = base_seed + 104729 * sample
+        # One constructive restart per candidate: the outer policy layer, rather than
+        # the legacy scalar score inside heuristic_solve, selects among all restarts.
+        sc["heuristic_restarts"] = 1
+        candidate = heuristic_solve(plant, sc, restarts=1)
         key = _annotate_policy_objective(candidate, plant, scenario)
         candidate_meta.append(
             {
-                "run": run,
+                "sample": sample,
                 "seed": sc["heuristic_seed"],
                 "success": candidate.success,
                 "key": list(key),
@@ -157,6 +160,11 @@ def _hierarchical_hybrid(
     selected.kpis["hierarchical_candidate_search"] = {
         "candidate_runs": candidate_runs,
         "restarts_per_candidate": per_candidate,
+        "evaluated_candidates": total_candidates,
+        "selection_semantics": (
+            "Every constructive restart is independently evaluated by hierarchical_v2; "
+            "no restart is pre-eliminated by the legacy scalar objective."
+        ),
         "selected_key": list(selected_key),
         "candidates": candidate_meta,
     }
@@ -311,9 +319,8 @@ def main():
     if args.log:
         scenario["solver_log"] = True
 
-    working = prepare_operational_scenario(scenario)
-    result = solve_auto(plant, working)
-    validation = validate_result(result, plant, working)
+    result = solve_auto(plant, scenario)
+    validation = validate_result(result, plant, scenario)
     result.kpis["validation"] = validation
     if not validation["valid"]:
         result.success = False
