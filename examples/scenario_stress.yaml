@@ -3,6 +3,9 @@
 horizon_sec: 259200
 default_due_sec: 259200
 allow_unmet: true
+# Frozen v2 stress benchmark: preserve the previous scalar/local-search objective so
+# historical benchmark numbers remain comparable. Operational templates use hierarchical_v2.
+objective_mode: legacy_weighted
 solver_time_limit_sec: 120
 mip_rel_gap: 0.02
 solver_log: false
