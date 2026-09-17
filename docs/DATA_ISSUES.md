@@ -1,6 +1,6 @@
 # ابهام‌های داده و تصمیم‌های موقت
 
-این فایل فقط مواردی را ثبت می‌کند که باید با کارخانه تعیین تکلیف شوند. هیچ‌کدام نباید به‌صورت «حقیقت قطعی» تلقی شوند.
+این فایل فقط مواردی را ثبت می‌کند که باید با کارخانه/تیم پروژه تعیین تکلیف شوند. هیچ‌کدام نباید بدون تأیید به‌عنوان «حقیقت قطعی» تلقی شوند.
 
 1. **CIKUX/DIKUX روی A:** آخرین PDF سقف 20 batch را نشان می‌دهد ولی یک فایل اکسل/یادداشت 30 را ذکر می‌کند. پیش‌فرض فعلی = 20.
 2. **دامنه Master روی B:** سند محدودیت‌ها B را برای Final/CQR/900 و به‌طور مشخص DJKUW/DHSUW بیان می‌کند؛ جدول زمان برای Masterهای بیشتری زمان A/B دارد. پیش‌فرض = تفسیر سخت‌گیرانه، با `b_permissive_master_mode` قابل تغییر.
@@ -10,16 +10,20 @@
 6. **قاعده 30% Rework:** متن 30% می‌گوید ولی مثال عددی 20 از 60 (33.3%) است. پیش‌فرض = 0.30.
 7. **BHLVX:** ضرایب 1/3، 2/3 و 1/2 به‌صورت مصرف stage per final-equivalent تفسیر شده‌اند و باید تأیید شوند.
 8. **زمان بین دو batch:** مقدار تفصیلی معتبر در داده فعلی موجود نیست؛ پیش‌فرض 0 و کاملاً پارامتریک است.
-9. **مواد اولیه/توزین/پالت/ایزوله:** داده عملیاتی عددی کافی وجود ندارد. فعلاً release/block abstraction استفاده می‌شود؛ APS material-constrained به feed واقعی نیاز دارد.
-10. **freeze/replanning:** v2 از `baseline_schedule` + `freeze_until_sec` و `fixed_jobs` پشتیبانی می‌کند، اما استفاده عملیاتی به baseline/WIP زنده و تعریف دقیق نقطه تعهد planner نیاز دارد.
-11. **setup/cleaning matrix کامل:** فقط ruleهای مستندشده پیاده شده‌اند؛ ماتریس کامل recipe-to-recipe باید از تولید گرفته شود.
-12. **calendar واقعی و downtime:** سناریوهای فعلی نمونه‌اند؛ برای بهره‌برداری باید availability واقعی هر شیفت وارد شود.
-13. **هزینه 440/460/480 دقیقه:** فایل پروژه فقط می‌گوید استفاده از زمان شیفت طولانی‌تر باید هزینه داشته باشد و مقادیر اقتصادی/عملیاتی ضرایب را نمی‌دهد. `scenario_template.yaml` فقط placeholder نسبی دارد و feature به‌صورت پیش‌فرض خاموش است.
-14. **هدف coverage/تولید مازاد:** در بحث پروژه حدود دو دوره پوشش مطرح شده، ولی target دقیق به تفکیک محصول، نحوه محاسبه موجودی usable، محدودیت expiry/pallet و هزینه نگهداری قطعی نشده است. تا روشن شدن این موارد، surplus generation عمداً فعال نشده است.
-15. **تقاضای روزانه یا هر شیفت:** دامنه فعلی مدل تقاضای پایان روز است. برای مدل آینده‌ی per-shift باید quantity/checkpoint صریح هر محصول در پایان هر شیفت دریافت شود؛ افزایش زمان شیفت به‌تنهایی معادل demand per shift نیست.
-16. **اولویت تخصیص موجودی مشترک:** v2 فعلاً `product_priority` سپس due time را برای BHLVX و سایر stockهای مشترک به‌کار می‌برد. این policy باید با رفتار واقعی planner و historical shortages کالیبره شود.
-17. **تعریف دقیق «توازن کمبود»:** v2.2 به‌صورت موقت `max(missing_i / demand_i)` را بعد از کمینه‌سازی total service shortage استفاده می‌کند. اگر کارخانه معیار دیگری مثل downstream starvation minutes، وزن محصول یا service class داشته باشد باید جایگزین/تکمیل شود.
+9. **مواد اولیه/توزین/پالت/ایزوله:** داده عملیاتی عددی کافی وجود ندارد. مدل فعلی از release/block abstraction استفاده می‌کند؛ APS material-constrained واقعی به feed معتبر نیاز دارد.
+10. **Freeze/Replan:** منطق baseline/freeze پیاده شده، ولی مقدار واقعی freeze و وضعیت WIP/in-progress باید از سیستم/برنامه زنده بیاید.
+11. **Setup/Cleaning Matrix کامل:** فقط ruleهای مستندشده پیاده شده‌اند؛ ماتریس کامل recipe-to-recipe باید از تولید گرفته شود.
+12. **Calendar واقعی و downtime:** سناریوهای نمونه جای feed واقعی availability/maintenance را نمی‌گیرند.
+13. **هزینه 440/460/480 دقیقه:** مستند فقط بیان می‌کند شیفت طولانی‌تر باید هزینه داشته باشد؛ مقدار عددی هزینه تأییدشده داده نشده است. مقادیر template صرفاً relative placeholder هستند.
+14. **تعریف Fairness/توازن کمبود:** v2.2 فعلاً `max(missing/demand)` را استفاده می‌کند. باید با Planner بررسی شود که آیا downstream-starvation weight، service class یا معیار دیگری بهتر است.
+15. **Coverage Target:** بحث پروژه پوشش حدود 2 دوره را مطرح می‌کند، اما target دقیق، واحد زمان، حداقل/حداکثر و utility نهایی باید تأیید شود.
+16. **تولید مازاد:** route-aware surplus هنوز پیاده نشده است؛ `coverage_policy.enabled=true` عمداً fail-fast می‌شود تا Final اضافه بدون upstream/aging/material درست تولید نشود.
+17. **Demand per Shift:** فعلاً مدل تقاضای روزانه/پایان روز دارد. اگر آینده تقاضای پایان هر Shift لازم باشد، باید quantity/due checkpointهای واقعی دریافت شود.
+18. **Objective exact:** MILP v4 هنوز legacy weighted objective را دقیق حل می‌کند. exact lexicographic v5 هنوز کار آینده است؛ بنابراین `OPTIMAL` فعلی نباید به hierarchical_v2 تعمیم داده شود.
+19. **Hosted CI:** GitHub Actions فعلی چندین بار قبل از اجرای هر step با `steps=null` fail شده است. قبل از Production Release باید کل Regression Suite روی runner معتبر اجرا شود.
 
 ## قاعده استقرار
 
-تا قبل از resolve شدن P0ها، خروجی باید به‌عنوان prototype/shadow plan استفاده شود، نه برنامه خودکار بدون تأیید planner. تمام مقادیر provisional/fallback باید owner، تاریخ تأیید و source داشته باشند.
+تا قبل از resolve شدن P0ها و اجرای historical/shadow validation، خروجی باید به‌عنوان prototype/shadow plan یا decision-support استفاده شود، نه برنامه خودکار بدون تأیید planner.
+
+تمام مقادیر provisional/fallback باید owner، تاریخ تأیید و source داشته باشند.
