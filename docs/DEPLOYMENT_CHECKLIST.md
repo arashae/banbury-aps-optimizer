@@ -1,38 +1,127 @@
 # Deployment & Pilot Checklist
 
-A schedule is not production-ready merely because it is mathematically feasible. Use this checklist as the release gate.
+A schedule is not production-ready merely because it is mathematically feasible. This checklist is the release gate for moving from research prototype to shadow planning, pilot, and then operational use.
+
+---
 
 ## Gate A — plant master data
-- [ ] Every P0 item in `DATA_REQUIREMENTS_FA.md` has an owner and source.
-- [ ] All P0 conflicts in `DATA_ISSUES.md` are resolved or formally accepted as provisional.
-- [ ] Processing times are confirmed by machine/compound.
+
+- [ ] Every P0 field in `DATA_REQUIREMENTS_FA.md` has a source, owner and update cadence.
+- [ ] Every P0 conflict in `DATA_ISSUES.md` is resolved or formally accepted as provisional.
+- [ ] Processing times are confirmed by compound × mixer.
 - [ ] Machine eligibility is signed off by Production/Process.
-- [ ] Aging, lot-size, rework and cleaning rules are signed off.
-- [ ] Routes and coefficients are versioned.
+- [ ] Aging times are confirmed.
+- [ ] Lot-size/priority limits are confirmed.
+- [ ] Rework caps/mappings are confirmed.
+- [ ] Cleaning/setup rules are confirmed.
+- [ ] Routes and route-stage coefficients are versioned and approved.
+- [ ] Shared-intermediate allocation policy is approved.
+- [ ] 420/440/460/480 capacity-tier semantics are confirmed.
+- [ ] Overtime/shift-extension cost weights are calibrated or explicitly labeled relative.
+
+---
 
 ## Gate B — live operational inputs
-- [ ] Demand and real due times are loaded.
-- [ ] Usable inventory excludes Hold/Rejected/unaged/reserved material.
-- [ ] Material/weighing readiness is loaded.
-- [ ] Mixer availability/downtime is current.
-- [ ] WIP and baseline/frozen jobs are loaded.
-- [ ] Rework quantities and emergency switches are explicitly set.
 
-## Gate C — validation/backtest
-- [ ] At least 4 weeks of historical replay completed.
-- [ ] Validator error count is zero for released plans.
-- [ ] Deliberate infeasibility tests were performed.
-- [ ] Machine failure and delayed-material replanning were tested.
-- [ ] Runtime was measured on representative peak days.
-- [ ] Planner-approved schedules and model schedules were compared on service, tardiness, setup, utilization, overtime and stability.
+- [ ] Daily demand is loaded from the authoritative source.
+- [ ] Product due times are available and interpreted consistently.
+- [ ] Usable inventory excludes Hold/Rejected/unaged/reserved/expired material.
+- [ ] Material/weighing readiness is current.
+- [ ] Mixer shifts/availability are current.
+- [ ] Downtime/maintenance blocks are current.
+- [ ] WIP is current.
+- [ ] Baseline schedule is the last released schedule.
+- [ ] Freeze horizon/in-progress jobs are represented correctly.
+- [ ] Rework requests are current.
+- [ ] Emergency-routing switches are explicitly controlled.
 
-## Gate D — operational release
-- [ ] Objective weights were calibrated with planners.
-- [ ] Auto exact/heuristic threshold was benchmarked on deployment hardware.
-- [ ] An operational time limit and first-feasible SLA are agreed.
+---
+
+## Gate C — software/regression quality
+
+- [ ] Full regression suite passes on a trusted runner.
+- [ ] CI failure is not an infrastructure-only unresolved state.
+- [ ] `pytest -q` output is archived for the release commit.
+- [ ] Input preflight tests pass.
+- [ ] Independent validator tests pass.
+- [ ] Objective-policy tests pass.
+- [ ] Synthetic generator remains deterministic at frozen seed.
+- [ ] Dependency versions are captured.
+- [ ] Release commit/tag is immutable and recorded.
+
+---
+
+## Gate D — model validation/backtest
+
+- [ ] At least 4–8 weeks of real historical replay completed.
+- [ ] Model results compared with actual/planner schedules.
+- [ ] Service shortage evaluated by product, not only globally.
+- [ ] Maximum normalized product shortage reviewed.
+- [ ] Tardiness/downstream starvation reviewed.
+- [ ] Setup/cleaning reviewed.
+- [ ] Emergency routing reviewed.
+- [ ] Shift extension/overtime reviewed.
+- [ ] Mixer utilization reviewed.
+- [ ] Schedule stability/override count reviewed.
+- [ ] Deliberate infeasibility scenarios tested.
+- [ ] Machine-failure replanning tested.
+- [ ] Delayed-material replanning tested.
+- [ ] Freeze preservation tested.
+- [ ] Runtime measured on representative normal/peak/disruption days.
+
+---
+
+## Gate E — objective-policy sign-off
+
+- [ ] Planners accept demand-facing Final shortage as the top service metric.
+- [ ] Shortage-balance metric (`max missing/demand`) is reviewed and accepted or replaced.
+- [ ] Tardiness priority is agreed.
+- [ ] Overtime/shift-extension priority is agreed.
+- [ ] Emergency-routing penalties are agreed.
+- [ ] Heavy/semi-heavy sequencing preference is agreed.
+- [ ] Replanning stability penalties are agreed.
+- [ ] Setup/makespan remain lower priority than service.
+- [ ] Coverage/surplus policy remains disabled until route-safe implementation and sign-off.
+
+---
+
+## Gate F — shadow planning
+
+- [ ] Model runs in parallel with planners without controlling production.
+- [ ] Inputs are captured automatically/reliably.
+- [ ] Differences between model and planner plan are reviewed daily.
 - [ ] Override reason codes are captured.
-- [ ] Input and output snapshots are stored for audit.
-- [ ] Rollback/manual-planning procedure exists.
-- [ ] Production, Planning and Quality sign off.
+- [ ] Repeated model/planner disagreements are classified as data, constraint, or policy issues.
+- [ ] No unresolved validator failures remain.
+- [ ] No hidden manual data edits are required to make the model feasible.
 
-Until all release gates are passed, use the system in shadow/pilot mode.
+---
+
+## Gate G — operational release
+
+- [ ] Operational solve-time SLA is agreed.
+- [ ] First-feasible-plan SLA is agreed.
+- [ ] Maximum accepted replanning churn is agreed.
+- [ ] Input/output snapshots are persisted for audit.
+- [ ] Manual override workflow exists.
+- [ ] Rollback/manual-planning procedure exists.
+- [ ] Monitoring/alerting for data/solver/validator failure exists.
+- [ ] Production, Planning, Process/Quality and project owner sign off.
+
+---
+
+## Release-stage definitions
+
+### Research prototype
+Model logic is being developed; no operational dependency.
+
+### Shadow plan
+Model runs on real data but humans ignore/control release decisions.
+
+### Pilot
+Planner may use model as decision support with mandatory review/override capability.
+
+### Operational APS
+Model output can be released through the approved workflow after all gates above are passed.
+
+Until the release gates are complete, treat the repository as a research/industrial prototype, not an autonomous production controller.
