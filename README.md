@@ -28,9 +28,10 @@ The repository turns those rules into a reproducible Python model where assumpti
 - Daily demand, due dates and tardiness accounting.
 - Baseline schedules, fixed jobs, freeze windows and rolling-horizon replanning.
 - Strict operational objective hierarchy: Final service shortage → shortage balance → tardiness → capacity/soft-policy/stability/setup terms.
-- Optional 420/440/460/480-minute shift-extension policy with explicit tier accounting.
+- Optional 420/440/460/480-minute shift-extension policy with downtime-safe nominal-shift tier accounting.
 - Exact MILP mode with SciPy/HiGHS v4 for the legacy scalar objective.
-- Gap-insertion multi-start scheduling for large/operational cases.
+- Gap-insertion scheduling for large/operational cases.
+- Hierarchical multi-start selection in which every constructive restart is ranked directly by the operational lexicographic key.
 - Constraint-guided insertion/relocation local search.
 - Pair-swap post-optimization.
 - Complexity-aware engine routing.
@@ -39,7 +40,7 @@ The repository turns those rules into a reproducible Python model where assumpti
 - Independent post-solve validator.
 - CSV/JSON operational outputs.
 - Deterministic synthetic generation and 42-day stress/backtest framework.
-- 27 regression tests on the current branch/main merge candidate.
+- 29 regression tests in the v2.2 merge candidate.
 
 ## Operational objective semantics
 
@@ -65,7 +66,7 @@ See [`docs/OBJECTIVE_POLICY_V22.md`](docs/OBJECTIVE_POLICY_V22.md) and [`docs/MO
 
 `engine: auto` first prepares one common operational scenario: shared-stock allocation order, optional capacity extension, downtime subtraction, baseline/freeze semantics and preflight validation.
 
-1. **Operational hierarchical path** — `hierarchical_v2` uses multiple gap-insertion candidates, strict policy comparison and constraint-guided post-optimization.
+1. **Operational hierarchical path** — `hierarchical_v2` samples constructive restarts independently, ranks every candidate with the strict service/fairness key, and accepts post-optimization changes only when that key does not worsen.
 2. **Exact HiGHS MILP v4** — exact benchmark for the legacy weighted formulation, with precedence-propagated time windows and pruning.
 3. **Legacy hybrid path** — retained for reproducibility of older scalar stress benchmarks.
 
@@ -77,7 +78,7 @@ Every returned schedule is independently checked by `validate_result(...)`.
 
 Current scope is **daily/end-of-day demand**, not per-shift demand.
 
-The 440/460/480-minute options increase available capacity and carry policy cost; they do not create shift-level demand checkpoints.
+The 440/460/480-minute options increase available capacity and carry policy cost; they do not create shift-level demand checkpoints. When downtime splits one nominal shift into multiple effective solver windows, overtime accounting maps scheduled work back to the nominal shift by clock time before charging a tier.
 
 The supplied discussion also considers rewarding production above demand up to a coverage target. That is not enabled yet. `coverage_policy.enabled: true` deliberately fails fast because physically correct surplus requires the complete upstream route, aging, inventory/material and storage/expiry logic.
 
