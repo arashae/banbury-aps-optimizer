@@ -1,6 +1,9 @@
 horizon_sec: 172800
 default_due_sec: 172800
 allow_unmet: false
+# Frozen exact-regression case: preserve the legacy scalar objective so this file
+# continues to benchmark MILP optimality independently of the new operational policy.
+objective_mode: legacy_weighted
 solver_time_limit_sec: 60
 mip_rel_gap: 0.01
 solver_log: false
