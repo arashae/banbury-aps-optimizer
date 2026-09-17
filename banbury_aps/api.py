@@ -7,27 +7,36 @@ from .heuristic import heuristic_solve as _heuristic_solve
 from .local_search import improve_schedule as _improve_schedule
 from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
+from .scenario_policy import prepare_operational_scenario
 from .validation import validate_result as _validate_result
 
 
+def _working(scenario: Dict[str, Any]) -> Dict[str, Any]:
+    return normalized_scenario(prepare_operational_scenario(scenario))
+
+
 def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
-    """Generate lots from the same effective calendar used by all solver engines."""
-    assert_valid_inputs(plant, scenario)
-    return _generate_jobs(plant, normalized_scenario(scenario))
+    """Generate lots under the same operational policy/calendar used by solvers."""
+    prepared = prepare_operational_scenario(scenario)
+    assert_valid_inputs(plant, prepared)
+    return _generate_jobs(plant, normalized_scenario(prepared))
 
 
 def heuristic_solve(
     plant: Dict[str, Any], scenario: Dict[str, Any], restarts: int = 80
 ) -> SolveResult:
-    """Public heuristic entry point with preflight and downtime/freeze normalization."""
-    assert_valid_inputs(plant, scenario)
-    return _heuristic_solve(plant, normalized_scenario(scenario), restarts=restarts)
+    """Public heuristic entry point with policy, downtime and freeze normalization."""
+    prepared = prepare_operational_scenario(scenario)
+    assert_valid_inputs(plant, prepared)
+    return _heuristic_solve(
+        plant, normalized_scenario(prepared), restarts=restarts
+    )
 
 
 def _refresh_machine_kpis(
     result: SolveResult, plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> None:
-    working = normalized_scenario(scenario)
+    working = _working(scenario)
     by_machine: Dict[str, Dict[str, float]] = {}
     for machine in plant["machines"]:
         rows = [row for row in result.schedule if row.get("machine") == machine]
@@ -50,10 +59,11 @@ def _refresh_machine_kpis(
 def improve_schedule(
     plant: Dict[str, Any], scenario: Dict[str, Any], base: SolveResult
 ) -> SolveResult:
-    """Public local-search entry point with fail-fast checks and refreshed KPIs."""
-    assert_valid_inputs(plant, scenario)
-    result = _improve_schedule(plant, scenario, base)
-    _refresh_machine_kpis(result, plant, scenario)
+    """Public local-search entry point with shared operational policy semantics."""
+    prepared = prepare_operational_scenario(scenario)
+    assert_valid_inputs(plant, prepared)
+    result = _improve_schedule(plant, prepared, base)
+    _refresh_machine_kpis(result, plant, prepared)
     if result.status == "HEURISTIC_LOCAL_IMPROVED":
         result.kpis["engine"] = "hybrid_local_search_v2"
     return result
@@ -62,6 +72,7 @@ def improve_schedule(
 def validate_result(
     result: SolveResult, plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Validate against the same normalized scenario seen by the solver."""
-    assert_valid_inputs(plant, scenario)
-    return _validate_result(result, plant, normalized_scenario(scenario))
+    """Validate against the same prepared/normalized scenario seen by the solver."""
+    prepared = prepare_operational_scenario(scenario)
+    assert_valid_inputs(plant, prepared)
+    return _validate_result(result, plant, normalized_scenario(prepared))
