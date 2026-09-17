@@ -10,10 +10,12 @@
 - Added shortage-balance/fairness KPI based on `missing / demand`.
 - Added centralized shared-intermediate allocation policy: `product_priority` → due time → original order.
 - Added optional 420/440/460/480-minute shift-extension tiers with smallest-used-tier accounting.
+- Fixed shift-extension accounting after downtime splits: effective solver windows are now mapped back to their nominal shift by clock time, so a post-downtime segment cannot be charged against the wrong tier.
 - Kept current demand scope daily/end-of-day; capacity extension does not imply per-shift demand checkpoints.
 - Added fail-fast guard for `coverage_policy` until full-route surplus production is implemented safely.
 - Exact HiGHS MILP v4 remains the exact benchmark for `legacy_weighted`; exact optimality is not misrepresented as hierarchical-v2 optimality.
 - Frozen small/stress benchmarks explicitly stay `legacy_weighted` for reproducibility.
+- Fixed hierarchical multi-start semantics so **every constructive restart is evaluated directly by the operational lexicographic objective**; no restart is first discarded by the legacy scalar heuristic score.
 
 ### Documentation overhaul
 
@@ -32,8 +34,9 @@
 
 ### Testing / CI status
 
-- The branch contains 27 regression tests across core scheduling, replanning, inventory allocation, pair swap, time bounds, synthetic generation and objective/capacity policy.
-- The private hosted GitHub Actions runner has repeatedly failed before allocating visible workflow steps (`steps=null`); therefore this changelog does not claim a current hosted `27/27` pass without a trusted test execution.
+- The branch contains **29 regression tests** across core scheduling, replanning, inventory allocation, pair swap, time bounds, synthetic generation, objective/capacity policy and hierarchical candidate-search semantics.
+- New tests specifically cover nominal-shift overtime accounting after downtime splitting and direct hierarchical evaluation of every constructive restart.
+- The private hosted GitHub Actions runner has repeatedly failed before allocating visible workflow steps (`steps=null`); therefore this changelog does not claim a current hosted `29/29` pass without a trusted test execution.
 
 ---
 
