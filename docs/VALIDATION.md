@@ -28,7 +28,7 @@ Failing early is preferable to returning a mathematically valid answer to a malf
 
 ## 2. Automated regression suite
 
-The branch currently contains 27 regression tests spanning:
+The branch currently contains **29 regression tests** spanning:
 
 - small exact solve behavior;
 - large stress feasibility;
@@ -48,6 +48,8 @@ The branch currently contains 27 regression tests spanning:
 - operational objective/service-shortage accounting;
 - shortage hierarchy semantics;
 - shift-extension tier accounting;
+- nominal-shift tier accounting after downtime splits;
+- direct hierarchical evaluation of every constructive restart;
 - coverage-policy fail-fast behavior.
 
 Run locally:
@@ -59,9 +61,9 @@ pytest -q
 
 ### CI caveat
 
-The private GitHub hosted runner has repeatedly returned failed jobs with `steps=null`, meaning no visible workflow step was allocated/executed. Therefore repository documentation must not claim a current `27/27 CI pass` unless a normal trusted runner actually executes pytest.
+The private GitHub hosted runner has repeatedly returned failed jobs with `steps=null`, meaning no visible workflow step was allocated/executed. Therefore repository documentation must not claim a current `29/29 CI pass` unless a normal trusted runner actually executes pytest.
 
-A CI-infrastructure failure is different from a test failure, but it is still a merge/release risk that must be visible.
+A CI-infrastructure failure is different from a test failure, but it is still a release risk that must be visible.
 
 ---
 
@@ -118,7 +120,9 @@ Key requirements:
 - total demand-facing shortage must dominate all lower-level KPIs;
 - shortage fairness is based on normalized product shortage;
 - lower setup/makespan cannot compensate for worse demand service;
+- every constructive restart is compared by the hierarchical key before legacy scalar pruning can discard it;
 - shift-extension cost is calculated from the smallest used tier;
+- downtime-split effective windows map back to the correct nominal shift for tier costing;
 - unsupported surplus/coverage policy must fail rather than silently approximate.
 
 These tests are critical because a perfectly feasible schedule can still optimize the wrong business objective.
@@ -156,15 +160,7 @@ The deterministic synthetic suite uses seed `1405` and cycles through:
 
 Every seventh scenario can also be replayed as a disruption/replanning case.
 
-Synthetic data are useful for:
-
-- regression;
-- edge-condition coverage;
-- reproducibility;
-- performance profiling;
-- deliberate failure injection.
-
-They are **not evidence of real plant savings**.
+Synthetic data are useful for regression, edge-condition coverage, reproducibility, performance profiling and deliberate failure injection. They are **not evidence of real plant savings**.
 
 ---
 
@@ -230,16 +226,7 @@ The archived compatibility runner's old freeze failure is preserved as a negativ
 
 Measure on target hardware, not only development machines.
 
-Record:
-
-- preprocessing time;
-- time to first feasible schedule;
-- total solve/search time;
-- exact MILP gap when applicable;
-- number of generated jobs;
-- feasible assignments;
-- estimated/actual sequence alternatives;
-- local-search evaluations and accepted moves.
+Record preprocessing time, time to first feasible schedule, total solve/search time, exact MILP gap when applicable, generated jobs, feasible assignments, sequence alternatives, local-search evaluations and accepted moves.
 
 Operational SLA should be agreed for normal, peak and disruption cases.
 
