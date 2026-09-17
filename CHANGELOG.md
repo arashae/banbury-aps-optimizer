@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.2.0-dev — Objective semantics + documentation consolidation
+
+### Operational model
+
+- Added `hierarchical_v2` as the default operational objective policy.
+- Operational comparison is now lexicographic: hard feasibility → demand-facing shortage → maximum normalized product shortage → tardiness → shift-extension cost → emergency/soft-policy use → replanning stability → setup/cleaning → makespan.
+- Removed demand-service double counting across upstream Master stages; routed shortage is measured at the demand-facing Final stage.
+- Added shortage-balance/fairness KPI based on `missing / demand`.
+- Added centralized shared-intermediate allocation policy: `product_priority` → due time → original order.
+- Added optional 420/440/460/480-minute shift-extension tiers with smallest-used-tier accounting.
+- Kept current demand scope daily/end-of-day; capacity extension does not imply per-shift demand checkpoints.
+- Added fail-fast guard for `coverage_policy` until full-route surplus production is implemented safely.
+- Exact HiGHS MILP v4 remains the exact benchmark for `legacy_weighted`; exact optimality is not misrepresented as hierarchical-v2 optimality.
+- Frozen small/stress benchmarks explicitly stay `legacy_weighted` for reproducibility.
+
+### Documentation overhaul
+
+- Rewrote `docs/MODEL.md` as the authoritative v2.2 mathematical/algorithmic specification.
+- Added complete Persian specification `docs/MODEL_FA.md`.
+- Rewrote `docs/ARCHITECTURE.md` around current modules, operational/exact split, replanning and future simulator reuse.
+- Expanded `docs/VALIDATION.md` into input/regression/validator/historical/replanning/performance acceptance layers.
+- Expanded `docs/OPERATIONS.md` into a full day-to-day planning/replanning runbook.
+- Hardened `docs/DEPLOYMENT_CHECKLIST.md` with plant-data, software, model, shadow and operational release gates.
+- Updated `docs/BENCHMARKS.md` so historical exact/stress/synthetic numbers have explicit objective/version semantics.
+- Added `docs/DOCS_INDEX.md` with authoritative-document mapping and recommended reading order.
+- Added `docs/SOURCE_TRACEABILITY.md` mapping supplied project topics to implementation/configuration.
+- Added `docs/LITERATURE.md` describing reviewed Banbury/rubber scheduling literature and its relevance/limitations.
+- Added `docs/SIMULATOR_AGENT_ROADMAP_FA.md` defining future event-driven state/action/event architecture and the recommended Greedy → Look-ahead/Beam → MCTS → RL path.
+- Updated README/documentation links and corrected the module map.
+
+### Testing / CI status
+
+- The branch contains 27 regression tests across core scheduling, replanning, inventory allocation, pair swap, time bounds, synthetic generation and objective/capacity policy.
+- The private hosted GitHub Actions runner has repeatedly failed before allocating visible workflow steps (`steps=null`); therefore this changelog does not claim a current hosted `27/27` pass without a trusted test execution.
+
+---
+
 ## 2.0.0-dev — Optimizer v2
 
 - Added downtime-aware effective machine calendars before lot generation and scheduling.
@@ -15,27 +52,13 @@
 - Added frozen manifest, representative scenario fixtures, daily results, replan results and aggregate benchmark summary.
 - Preserved a clearly labeled archived-v1 `legacy_compat` 42-day reference run; those figures are regression evidence only and are not current-v2 or factory-performance claims.
 
-### v2.2 objective-policy hardening
-
-- Replaced the operational `auto` objective comparison with a strict hierarchical policy: service shortage, worst normalized shortage, tardiness, shift-extension cost, emergency/soft-policy use, replanning stability, setup and makespan.
-- Stopped treating missing upstream Master lots as separate customer/downstream shortage; routed service shortage is now measured at the final stage only, preventing multi-stage double counting.
-- Added explicit shortage-balance KPI via the maximum product shortage ratio.
-- Added centralized scenario policy so shared intermediate inventory is consumed by `product_priority`, then due date, then original input order rather than arbitrary YAML order.
-- Added optional 420/440/460/480-minute shift-extension tiers and reporting of the smallest tier actually used. Tier costs remain uncalibrated placeholders and the feature is disabled by default.
-- Added a route-safety guard for surplus/coverage production: `coverage_policy.enabled=true` fails fast until a full upstream-aware surplus lot generator is implemented.
-- Kept daily demand as the current scope; shift extension changes capacity and does not imply per-shift demand checkpoints.
-- Kept the frozen exact/stress benchmark examples on `legacy_weighted` so historical benchmark numbers remain comparable.
-- Added `docs/OBJECTIVE_POLICY_V22.md` with the source-to-model audit and exact-vs-operational objective semantics.
-- Added five objective/capacity policy regression tests. The branch now contains 27 regression tests across optimizer, inventory, time-bound, pair-swap, synthetic and objective-policy modules.
-- Explicitly documents that MILP v4 optimality is for the legacy scalar objective; operational `hierarchical_v2` uses the hybrid policy path until staged exact MILP v5 is implemented.
-
 ## 1.0.1 — Documentation hardening
 
 - Expanded the mathematical model into an auditable exact-MILP specification.
 - Documented hybrid-solver semantics and feasibility vs optimality status.
 - Added a Persian field-level plant data acquisition plan (`DATA_REQUIREMENTS_FA.md`).
 - Added a deployment/pilot release checklist.
-- Split the engine into auditable `core`, `milp`, `heuristic`, and `validation` modules while retaining the `optimizer.py` facade.
+- Split the engine into auditable modules while retaining the `optimizer.py` facade.
 - Added explicit historical backtest and data-quality requirements.
 
 ## 1.0.0 — 2026-09-15
@@ -50,5 +73,5 @@
 - Sequence-dependent cleaning/setup logic.
 - Rework/emergency-route controls.
 - Example small and stress scenarios.
-- Automated regression tests and GitHub Actions CI.
-- Full model/configuration/operations/validation/source documentation.
+- Automated regression tests and GitHub Actions CI configuration.
+- Initial model/configuration/operations/validation documentation.
