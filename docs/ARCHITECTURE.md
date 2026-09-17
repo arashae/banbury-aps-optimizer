@@ -46,7 +46,7 @@ The same generated jobs and plant-policy helpers are used across solver paths. E
 - `banbury_aps/preprocess.py` — downtime subtraction, freeze/baseline normalization, feasible-machine helpers.
 - `banbury_aps/scenario_policy.py` — operational scenario preparation including shared-inventory ordering and shift-extension policy.
 - `banbury_aps/objective_policy.py` — demand-facing shortage accounting, shortage-balance metrics and lexicographic operational objective.
-- `banbury_aps/shift_capacity.py` — 420/440/460/480 capacity-tier expansion and usage accounting.
+- `banbury_aps/capacity_policy.py` — 420/440/460/480 capacity-tier expansion and usage accounting.
 
 ### Exact path
 
@@ -146,7 +146,7 @@ The reason for doing this before `generate_jobs` is that the generated upstream 
 
 ## 6. Calendar architecture
 
-Nominal shifts first pass through capacity-policy expansion (if enabled), then downtime subtraction. The resulting effective windows are the only windows seen by job generation/solver/validator.
+Nominal shifts first pass through `capacity_policy.py` expansion (if enabled), then downtime subtraction. The resulting effective windows are the only windows seen by job generation/solver/validator.
 
 This makes lot-size derivation, solver capacity and validation use the same calendar semantics.
 
