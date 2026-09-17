@@ -133,14 +133,7 @@ The frozen large stress development reference improved the legacy scalar score f
 
 ## Synthetic backtesting
 
-The deterministic seed-`1405` suite cycles through:
-
-- normal load;
-- peak demand;
-- machine downtime;
-- tight due dates;
-- shared BHLVX inventory competition;
-- material-release delays.
+The deterministic seed-`1405` suite cycles through normal load, peak demand, machine downtime, tight due dates, shared BHLVX inventory competition, and material-release delays.
 
 Archived `legacy_compat` results are regression evidence only and must not be presented as current-v2.2/factory performance.
 
@@ -148,6 +141,10 @@ Archived `legacy_compat` results are regression evidence only and must not be pr
 python scripts/generate_synthetic_suite.py --out synthetic/generated --days 42 --seed 1405
 python scripts/run_synthetic_backtest.py --suite synthetic/generated --out synthetic/results --replan-every 7
 ```
+
+## CI status note
+
+The private hosted GitHub Actions runner currently fails before allocating any visible workflow step (`steps=null`). This is an infrastructure/run-allocation failure rather than an observed pytest assertion failure, but a trusted full `29/29` execution is still required before production release.
 
 ## Parameterization
 
@@ -194,8 +191,6 @@ The field-level acquisition plan is in [`docs/DATA_REQUIREMENTS_FA.md`](docs/DAT
 Synthetic tests are a development gate only. Before production deployment, resolve P0 ambiguities, run the full suite on a trusted runner, connect authoritative plant data, replay at least 4–8 weeks of real operation, compare with actual planner decisions, and complete the deployment checklist.
 
 ## Documentation
-
-Start with the documentation map:
 
 - **[Documentation index](docs/DOCS_INDEX.md)**
 - [Complete model specification](docs/MODEL.md)
