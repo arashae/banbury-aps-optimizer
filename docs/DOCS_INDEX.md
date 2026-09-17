@@ -89,7 +89,7 @@ MILP v4 weighted objective retained for exact/reproducible benchmark work.
 
 The v2.2 merge candidate contains **29 regression tests** covering core scheduling/replanning, shared inventory, exact time bounds, local/pair-swap search, synthetic generation, objective hierarchy, shift tiers including downtime splitting, coverage fail-fast behavior, and hierarchical candidate-selection semantics.
 
-Hosted GitHub Actions currently fails before allocating visible workflow steps (`steps=null`), so production release still requires a trusted full test execution.
+Hosted GitHub Actions currently fails before allocating visible workflow steps (`steps=null`), so production release still requires a trusted full test execution. This known infrastructure limitation is documented rather than being interpreted as a passing or failing pytest run.
 
 ---
 
