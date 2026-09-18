@@ -237,6 +237,14 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             )
 
     _annotate_policy_objective(result, plant, working)
+    # The public API is a safety boundary too.  CLI already checks validation,
+    # but callers of solve_auto must not receive an invalid incumbent as success.
+    validation = validate_result(result, plant, working)
+    result.kpis["validation"] = validation
+    if not validation["valid"]:
+        result.success = False
+        result.status = "VALIDATION_FAILED"
+        result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
     result.kpis.setdefault("solver_selection", {})
     result.kpis["solver_selection"].update(
         {
