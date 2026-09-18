@@ -2,10 +2,15 @@
 
 This file is the entry point for the repository documentation. It explains which document is authoritative for which question and gives recommended reading paths for different audiences.
 
+## Correctness audit — 2026-09-18
+
+Read [Model and solver audit (فارسی)](AUDIT_MODEL_SOLVER_2026_09_18_FA.md) before interpreting the implementation as production-ready. The audit at commit `a043c7221414eb009cb5efc33a53a2191b612161` reproduced all 29 existing test passes locally and both frozen benchmarks, but also reproduced correctness failures in cross-window setup, frozen-job identity, output validation and hard due dates. It records additional search/runtime limitations and executable counterexamples. These findings remain open; this documentation update does not fix solver code.
+
 ## Quick navigation
 
 | Question | Document |
 |---|---|
+| What correctness defects and limitations were found? | [Audit — 2026-09-18](AUDIT_MODEL_SOLVER_2026_09_18_FA.md) |
 | What problem does the model solve? | `MODEL.md`, `MODEL_FA.md` |
 | What is the operational objective and why? | `OBJECTIVE_POLICY_V22.md` |
 | How is the code structured? | `ARCHITECTURE.md` |
@@ -89,7 +94,7 @@ MILP v4 weighted objective retained for exact/reproducible benchmark work.
 
 The v2.2 merge candidate contains **29 regression tests** covering core scheduling/replanning, shared inventory, exact time bounds, local/pair-swap search, synthetic generation, objective hierarchy, shift tiers including downtime splitting, coverage fail-fast behavior, and hierarchical candidate-selection semantics.
 
-Hosted GitHub Actions currently fails before allocating visible workflow steps (`steps=null`), so production release still requires a trusted full test execution. This known infrastructure limitation is documented rather than being interpreted as a passing or failing pytest run.
+Earlier documentation reported hosted GitHub Actions failures before visible workflow steps (`steps=null`); the hosted-runner cause/current state was not re-diagnosed in the September 18 audit. All 29 existing tests passed locally in the audit environment. That pass does not close the newly reproduced correctness defects: production release requires their fixes and regression coverage, as well as plant-data and operational validation. See the dated audit for exact scope, environment and evidence.
 
 ---
 
