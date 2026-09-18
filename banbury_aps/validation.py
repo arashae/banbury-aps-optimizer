@@ -25,6 +25,9 @@ def validate_result(
     errors: List[Dict[str, Any]] = []
     warnings: List[str] = list(generation_warnings)
 
+    if len(scheduled) != len(result.schedule):
+        errors.append({"rule": "duplicate_scheduled_job_id"})
+
     for job_id in sorted(set(scheduled) & unscheduled):
         errors.append({"rule": "duplicate_coverage", "job_id": job_id})
 
@@ -55,6 +58,18 @@ def validate_result(
         if job_id not in job_map:
             continue
         job = job_map[job_id]
+        if str(row.get("compound", "")) != job.compound:
+            errors.append({"rule": "row_compound", "job_id": job_id,
+                           "actual": row.get("compound"), "expected": job.compound})
+        if str(row.get("product", "")) != job.product:
+            errors.append({"rule": "row_product", "job_id": job_id,
+                           "actual": row.get("product"), "expected": job.product})
+        if int(row.get("stage", 0) or 0) != job.stage_index + 1:
+            errors.append({"rule": "row_stage", "job_id": job_id,
+                           "actual": row.get("stage"), "expected": job.stage_index + 1})
+        if int(row.get("qty_batches", row.get("qty", 0)) or 0) != job.qty:
+            errors.append({"rule": "row_quantity", "job_id": job_id,
+                           "actual": row.get("qty_batches", row.get("qty")), "expected": job.qty})
         machine = row["machine"]
         start = float(row["start_sec"])
         end = float(row["end_sec"])
@@ -118,6 +133,13 @@ def validate_result(
             > float(job.due_sec) + float(row.get("tardiness_sec", 0)) + 1e-6
         ):
             errors.append({"rule": "tardiness_accounting", "job_id": job_id})
+        if (
+            bool(scenario.get("hard_due_dates", False))
+            and job.due_sec is not None
+            and end + job.age_after_sec > float(job.due_sec) + 1e-6
+        ):
+            errors.append({"rule": "hard_due_date", "job_id": job_id,
+                           "due_sec": job.due_sec, "ready_sec": end + job.age_after_sec})
 
     for machine in plant["machines"]:
         rows = sorted(
@@ -173,7 +195,7 @@ def validate_result(
     frozen = frozen_job_specs(scenario)
     for job_id, spec in frozen.items():
         if job_id not in job_map:
-            warnings.append(f"frozen job id was not generated: {job_id}")
+            errors.append({"rule": "frozen_job_unknown", "job_id": job_id})
             continue
         if job_id not in scheduled:
             errors.append({"rule": "frozen_job_missing", "job_id": job_id})
@@ -200,6 +222,27 @@ def validate_result(
                     "actual": float(row["start_sec"]),
                 }
             )
+        field_pairs = {
+            "compound": "compound",
+            "product": "product",
+            "stage": "stage",
+            "qty_batches": "qty_batches",
+            "qty": "qty_batches",
+            "end_sec": "end_sec",
+            "duration_sec": "duration_sec",
+        }
+        for spec_field, row_field in field_pairs.items():
+            if spec_field not in spec:
+                continue
+            actual = row.get(row_field)
+            expected = spec[spec_field]
+            if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+                equal = abs(float(actual) - float(expected)) <= 1e-6
+            else:
+                equal = actual == expected
+            if not equal:
+                errors.append({"rule": "frozen_identity", "job_id": job_id,
+                               "field": spec_field, "expected": expected, "actual": actual})
 
     requested_batches = sum(job.qty for job in jobs)
     scheduled_batches = sum(
