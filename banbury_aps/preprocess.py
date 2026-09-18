@@ -80,10 +80,13 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     for job_id, spec in baseline_job_map(scenario).items():
         if "start_sec" not in spec or float(spec["start_sec"]) >= freeze:
             continue
+        # Preserve the full operational identity of a frozen baseline job.  A
+        # start/machine-only copy allowed a changed lot with the same generated
+        # ID to masquerade as the committed job after replanning.
         target = fixed.setdefault(job_id, {})
-        target.setdefault("start_sec", float(spec["start_sec"]))
-        if "machine" in spec:
-            target.setdefault("machine", spec["machine"])
+        for field, value in spec.items():
+            target.setdefault(field, value)
+        target["start_sec"] = float(target["start_sec"])
     return fixed
 
 
