@@ -337,6 +337,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         else:
             b.eq({tard[i]: 1}, 0)
 
+        # A hard due date is a feasibility rule.  Time-window pruning based on
+        # minimum duration is not enough when machines have different durations.
+        if bool(scenario.get("hard_due_dates", False)) and job.due_sec is not None:
+            due_finish = float(job.due_sec) - float(job.age_after_sec)
+            M = max(1.0, float(H) + max(0.0, -due_finish))
+            b.le({e[i]: 1, p[i]: M}, due_finish + M)
+
     cmax = b.var("makespan", 0, H, obj=float(w.get("makespan_sec", 1)))
     for i in range(len(jobs)):
         b.ge({cmax: 1, e[i]: -1}, 0)
