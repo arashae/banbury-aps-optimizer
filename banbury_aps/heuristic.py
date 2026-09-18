@@ -52,36 +52,40 @@ def _find_insertion_slot(
     """Find the earliest feasible hole, including holes before/between frozen jobs."""
     best = None
     job = jobs[job_idx]
-    for shift_index, shift in enumerate(shifts):
-        shift_start = float(shift["start_sec"])
-        shift_end = float(shift["end_sec"])
-        rows = _rows_in_shift(machine_rows, shift)
+    # Machine sequence is global across availability windows.  In particular, a
+    # job at the start of a later shift still needs setup after the last job of
+    # the previous shift.  Looking only at rows contained in the current window
+    # silently dropped that transition.
+    rows = sorted(machine_rows, key=lambda row: float(row["start_sec"]))
+    for position in range(len(rows) + 1):
+        previous = rows[position - 1] if position > 0 else None
+        following = rows[position] if position < len(rows) else None
 
-        for position in range(len(rows) + 1):
-            previous = rows[position - 1] if position > 0 else None
-            following = rows[position] if position < len(rows) else None
+        lower = float(earliest_start)
+        setup_before = 0
+        if previous is not None:
+            previous_idx = int(previous["_idx"])
+            setup_before = transition_setup(
+                jobs[previous_idx], job, machine, plant
+            )
+            lower = max(lower, float(previous["end_sec"]) + setup_before)
 
-            start = max(shift_start, float(earliest_start))
-            setup_before = 0
-            if previous is not None:
-                previous_idx = int(previous["_idx"])
-                setup_before = transition_setup(
-                    jobs[previous_idx], job, machine, plant
-                )
-                start = max(start, float(previous["end_sec"]) + setup_before)
+        setup_after = 0
+        upper = float(latest_finish)
+        if following is not None:
+            following_idx = int(following["_idx"])
+            setup_after = transition_setup(
+                job, jobs[following_idx], machine, plant
+            )
+            upper = min(upper, float(following["start_sec"]) - setup_after)
 
+        for shift_index, shift in enumerate(shifts):
+            shift_start = float(shift["start_sec"])
+            shift_end = float(shift["end_sec"])
+            start = max(shift_start, lower)
             end = start + duration
-            if end > shift_end + 1e-9 or end > latest_finish + 1e-9:
+            if end > shift_end + 1e-9 or end > upper + 1e-9:
                 continue
-
-            setup_after = 0
-            if following is not None:
-                following_idx = int(following["_idx"])
-                setup_after = transition_setup(
-                    job, jobs[following_idx], machine, plant
-                )
-                if end + setup_after > float(following["start_sec"]) + 1e-9:
-                    continue
 
             incremental_setup = setup_before + setup_after
             if previous is not None and following is not None:
@@ -256,7 +260,7 @@ def heuristic_solve(
         }
         dropped = set()
         remaining = set(range(len(jobs)))
-        fixed_error = False
+        fixed_error = bool(unknown_fixed)
 
         for job_id, spec in fixed.items():
             if job_id not in job_index:
