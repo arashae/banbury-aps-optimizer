@@ -16,6 +16,12 @@ PROFILES: dict[str, dict[str, Any]] = {
     "legacy_hybrid": {"engine": "hybrid", "objective_mode": "legacy_weighted"},
     "hierarchical_auto": {"engine": "auto", "objective_mode": "hierarchical_v2",
                           "allow_legacy_exact_for_hierarchical": False},
+    "hierarchical_base": {"engine": "auto", "objective_mode": "hierarchical_v2",
+                          "allow_legacy_exact_for_hierarchical": False,
+                          "lns_enabled": False},
+    "hierarchical_lns": {"engine": "auto", "objective_mode": "hierarchical_v2",
+                         "allow_legacy_exact_for_hierarchical": False,
+                         "lns_enabled": True},
 }
 
 def commit_sha() -> str | None:
@@ -50,6 +56,7 @@ def one_run(plant: dict[str, Any], base: dict[str, Any], profile: str, repetitio
         "baseline_machine_changes": kpis.get("baseline_machine_changes"),
         "baseline_start_deviation_sec": kpis.get("baseline_start_deviation_sec"),
         "frozen_jobs": kpis.get("frozen_jobs"), "n_jobs": kpis.get("n_jobs"),
+        "large_neighborhood_search": kpis.get("large_neighborhood_search"),
     }
 
 def med(xs: list[Any]) -> float | None:
@@ -76,7 +83,7 @@ def markdown(payload: dict[str, Any]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", required=True, type=Path)
-    parser.add_argument("--profiles", default="legacy_exact,legacy_hybrid,hierarchical_auto")
+    parser.add_argument("--profiles", default="legacy_exact,legacy_hybrid,hierarchical_base,hierarchical_lns")
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/benchmark"))
     args = parser.parse_args()

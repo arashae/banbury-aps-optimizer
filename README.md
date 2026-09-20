@@ -216,6 +216,7 @@ Synthetic tests are a development gate only. Before production deployment, resol
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Real-day validation & solver protocol — فارسی](docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md)
 - [Solver portfolio & benchmark protocol](docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md)
+- [LNS benchmark — 2026-09-20](docs/LNS_BENCHMARK_2026_09_20.md)
 - [Synthetic backtesting](docs/SYNTHETIC_BACKTESTING.md)
 - [Synthetic backtesting — فارسی](docs/SYNTHETIC_BACKTESTING_FA.md)
 - [Plant data requirements — فارسی](docs/DATA_REQUIREMENTS_FA.md)

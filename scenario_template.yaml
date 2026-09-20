@@ -36,6 +36,16 @@ pair_swap_passes: 3
 # 0 = consider all distances on the same machine; positive value limits distance.
 pair_swap_max_distance: 0
 
+# Large-neighborhood search (LNS): remove a related small set of movable jobs,
+# keep every other row fixed, then repair it with the calendar/aging-aware gap
+# insertion constructor. It never accepts a worse hierarchical policy key.
+# Keep false for immediate replanning. Enable it explicitly for a larger
+# improvement budget and benchmark it against hierarchical_base.
+lns_enabled: false
+lns_iterations: 12
+lns_destroy_fraction: 0.20
+lns_seed: 1405
+
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 

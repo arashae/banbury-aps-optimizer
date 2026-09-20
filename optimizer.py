@@ -22,6 +22,7 @@ from banbury_aps import (
     validate_result,
 )
 from banbury_aps.capacity_policy import overtime_tier_usage
+from banbury_aps.lns import improve_large_neighborhood
 from banbury_aps.objective_policy import hierarchical_objective
 from banbury_aps.scenario_policy import prepare_operational_scenario
 from banbury_aps.preprocess import feasible_machines
@@ -156,6 +157,13 @@ def _hierarchical_hybrid(
             selected = swapped
             selected_key = swapped_key
 
+    if bool(scenario.get("lns_enabled", False)) and selected.success:
+        lns = improve_large_neighborhood(plant, scenario, selected)
+        lns_key = _annotate_policy_objective(lns, plant, scenario)
+        if lns_key <= selected_key:
+            selected = lns
+            selected_key = lns_key
+
     _annotate_policy_objective(selected, plant, scenario)
     selected.kpis["hierarchical_candidate_search"] = {
         "candidate_runs": candidate_runs,
@@ -255,6 +263,8 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "exact_arc_threshold": int(working.get("exact_arc_threshold", 1800)),
             "local_search_enabled": bool(working.get("local_search_enabled", True)),
             "pair_swap_enabled": bool(working.get("pair_swap_enabled", True)),
+            "lns_enabled": bool(working.get("lns_enabled", False)),
+            "lns_iterations": int(working.get("lns_iterations", 12)),
             **complexity,
         }
     )

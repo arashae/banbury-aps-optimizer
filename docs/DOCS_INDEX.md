@@ -24,6 +24,7 @@ Read [Model and solver audit (فارسی)](AUDIT_MODEL_SOLVER_2026_09_18_FA.md) 
 | What benchmark numbers are reproducible? | `BENCHMARKS.md` |
 | How do we validate a real one-day run and distinguish feasible from optimal? | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
 | How should solvers be benchmarked and evolved? | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
+| What did the LNS comparison show? | `LNS_BENCHMARK_2026_09_20.md` |
 | How was the synthetic 42-day suite created? | `SYNTHETIC_BACKTESTING.md`, `SYNTHETIC_BACKTESTING_FA.md` |
 | What changed in optimizer v2/v2.2? | `OPTIMIZER_V2.md`, `CHANGELOG.md` |
 | What is the next simulator/agent/RL direction? | `SIMULATOR_AGENT_ROADMAP_FA.md` |

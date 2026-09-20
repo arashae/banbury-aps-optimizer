@@ -68,9 +68,13 @@ For a disruption that makes the frozen remainder impossible, retain fixed work, 
 
 ## Improvement methods
 
-### I1: large-neighborhood search (recommended next)
+### I1: large-neighborhood search (implemented)
 
-Destroy a related subset (same mixer, same product route, tardy jobs, or rows adjacent to a setup-heavy transition) and repair it with F1/F2. Accept only candidates whose hierarchical key does not worsen. Adaptive destroy selection should reward neighborhoods that improve the key per second.
+Destroy a related subset (same mixer, same product route, tardy jobs, or rows adjacent to a setup-heavy transition) and repair it with F1. The implementation fixes every row outside the destroy set at its incumbent machine/start, then uses the existing precedence-, aging-, calendar- and setup-aware gap-insertion constructor to repair the released jobs. It alternates four neighborhoods: latest/tardy jobs, setup-heavy boundaries, a product route, and a contiguous machine block.
+
+Acceptance is strictly policy-safe: a candidate is kept only if its full `hierarchical_v2` key does not worsen. Every attempted neighborhood, destroyed-job count, candidate key and accept/reject decision is emitted in `summary.json` under `large_neighborhood_search`. The method is deterministic for a recorded `lns_seed`.
+
+`lns_enabled` is deliberately **off by default**. It is an improvement-budget profile, not the first-feasible path: activate it only after benchmarking it against `hierarchical_base` on the relevant scenario family. A policy-safe LNS may tie the incumbent while adding runtime; a tie is not evidence that it should be the default.
 
 This is more suitable than a generic genetic algorithm: feasibility is preserved by the repair operator and sequence/setup structure is exploited directly.
 
@@ -152,10 +156,10 @@ For stochastic methods, use at least 20 fixed seeds and report median, IQR, best
 
 ## Delivery sequence
 
-1. Run the new benchmark runner on the frozen small/stress cases and commit raw evidence.
-2. Add regression tests for the runner's profile separation and replan acceptance fields.
+1. Run the benchmark runner with `hierarchical_base,hierarchical_lns` on frozen small/stress cases and commit raw evidence.
+2. Add regression tests for the runner's profile separation, LNS non-worsening acceptance and replan fields.
 3. Implement the deterministic F0 fallback and conflict-set diagnostics.
-4. Implement LNS destroy/repair with time budgets and policy-safe acceptance.
+4. Add adaptive neighborhood selection and a wall-clock budget to LNS.
 5. Implement MILP v5 staged objectives on the small exact instance.
 6. Add CP-SAT or MILP fix-and-optimize only after the same validator/objective adapter is shared.
 7. Calibrate master data and replay real history before production release.
