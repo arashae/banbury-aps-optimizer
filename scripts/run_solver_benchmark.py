@@ -13,7 +13,7 @@ import optimizer as aps
 PROFILES: dict[str, dict[str, Any]] = {
     "legacy_exact": {"engine": "milp", "objective_mode": "legacy_weighted",
                      "allow_legacy_exact_for_hierarchical": False},
-    "legacy_hybrid": {"engine": "heuristic", "objective_mode": "legacy_weighted"},
+    "legacy_hybrid": {"engine": "hybrid", "objective_mode": "legacy_weighted"},
     "hierarchical_auto": {"engine": "auto", "objective_mode": "hierarchical_v2",
                           "allow_legacy_exact_for_hierarchical": False},
 }
