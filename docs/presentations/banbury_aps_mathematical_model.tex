@@ -1,0 +1,373 @@
+\documentclass[10pt]{beamer}
+\usepackage{mathtools}
+\usepackage{booktabs}
+\usepackage{array}
+\usetheme{CambridgeUS}
+\usecolortheme{dolphin}
+\definecolor{myNewColorA}{RGB}{255,189,0}
+\definecolor{myNewcolorA}{RGB}{255,189,0}
+\setbeamercolor{block title}{bg=myNewColorA,fg=black}
+\setbeamercolor{block body}{bg=myNewColorA!20,fg=black}
+\setbeamercolor{block title alerted}{bg=black,fg=myNewColorA}
+\setbeamercolor{block body alerted}{bg=black!20,fg=black}
+\setbeamercolor*{block title example}{bg=myNewColorA,fg=black}
+\setbeamercolor*{block body example}{bg=myNewColorA!20,fg=black}
+\setbeamercolor*{palette primary}{bg=myNewcolorA}
+\setbeamercolor*{palette secondary}{bg=myNewcolorA,fg=white}
+\setbeamercolor*{palette tertiary}{bg=myNewColorA,fg=white}
+\setbeamercolor*{titlelike}{fg=myNewColorA}
+\setbeamercolor*{item}{fg=myNewColorA}
+\setbeamertemplate{navigation symbols}{}
+\usefonttheme{professionalfonts}
+
+\title[Banbury APS]{Banbury APS Optimizer}
+\subtitle{Mathematical model, objective functions and solution algorithms}
+\author[Arash Eslami]{Arash Eslami}
+\institute[]{Sharif University of Technology}
+\date{September 2026}
+\AtBeginSection[]{\begin{frame}\vfill\centering\begin{beamercolorbox}[sep=8pt,center,shadow=true,rounded=true]{title}\usebeamerfont{title}\insertsectionhead\par\end{beamercolorbox}\vfill\end{frame}}
+
+\begin{document}
+\frame{\titlepage}
+\begin{frame}{Contents}\tableofcontents\end{frame}
+
+\section{Problem Definition}
+\begin{frame}{Scheduling problem}
+Given daily product demand, usable intermediate inventory and a changing plant state, schedule executable Banbury priorities on mixers $M=\{A,B,C\}$.
+\begin{itemize}
+  \item A job is a production priority or lot; its quantity may be only part of a product requirement.
+  \item A route generates technology arcs between upstream and downstream lots.
+  \item The plan chooses presence, mixer, availability window, start time, end time and immediate predecessor for each scheduled job.
+  \item Replanning fixes already committed work and reschedules only the movable remainder.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Sets and indices}
+\begin{table}\small\centering
+\begin{tabular}{ll}\toprule
+Notation & Definition \\
+\midrule
+$J$ & Generated production priorities or jobs \\
+$M$ & Mixers $\{A,B,C\}$ \\
+$E_j \subseteq M$ & Mixers eligible for job $j$ \\
+$W_m$ & Effective availability windows on mixer $m$ \\
+$P \subseteq J\times J$ & Technology and lot-precedence arcs \\
+$A_m$ & Candidate immediate-predecessor arcs on mixer $m$ \\
+$F\subseteq J$ & Demand-facing Final priorities \\
+$J^{fix}$ & Fixed or frozen jobs \\
+\bottomrule\end{tabular}
+\end{table}
+Effective windows already exclude downtime and unusable portions of nominal shifts.
+\end{frame}
+
+\begin{frame}{Parameters}
+\small
+\begin{table}\centering
+\begin{tabular}{ll}\toprule
+Parameter & Meaning \\
+\midrule
+$q_j$ & Batches in priority $j$ \\
+$d_{jm}$ & Processing duration of $j$ on mixer $m$ \\
+$r_j$ & Material or weighing release time \\
+$\ell_{ij}$ & Aging or special-spacing lag on precedence arc $(i,j)$ \\
+$\delta_{ijm}$ & Setup and cleaning time when $i$ precedes $j$ on $m$ \\
+$[a_{mw},b_{mw}]$ & Start and end of effective window $w\in W_m$ \\
+$D_j$ & Due time; optional hard due bound \\
+$\bar S_j,\underline S_j$ & Tightest safe latest and earliest start bounds \\
+$H$ & Planning horizon \\
+\bottomrule\end{tabular}
+\end{table}
+The processing duration used by the implementation is $d_{jm}=q_jt_{cm}+(q_j-1)g_c+\text{embedded cleaning}_{jm}$.
+\end{frame}
+
+\begin{frame}{Job generation before optimization}
+For a route $c_1\rightarrow c_2\rightarrow\cdots\rightarrow c_K$:
+\begin{enumerate}
+  \item Propagate Final demand backward through stage coefficients.
+  \item Net only accepted and usable inventory at each stage.
+  \item Allocate shared BHLVX deterministically by product priority, due date and input order.
+  \item Split residual requirement into lots using technical limits and effective-window capacity.
+  \item Connect generated lots through $P$ using final-equivalent quantity intervals when coefficients differ from one.
+\end{enumerate}
+The optimizer never creates physically incomplete surplus routes.
+\end{frame}
+
+\section{MILP Formulation}
+\begin{frame}{Decision variables}
+\small
+\begin{table}\centering
+\begin{tabular}{lll}\toprule
+Variable & Domain & Meaning \\
+\midrule
+$p_j$ & $\{0,1\}$ & Job $j$ is produced \\
+$u_j$ & $\{0,1\}$ & Job $j$ is missed when omission is allowed \\
+$x_{jm}$ & $\{0,1\}$ & Job $j$ is assigned to mixer $m$ \\
+$z_{jmw}$ & $\{0,1\}$ & Job $j$ uses window $w$ on mixer $m$ \\
+$S_j,E_j$ & $\mathbb{R}_+$ & Start and end time \\
+$T_j$ & $\mathbb{R}_+$ & Tardiness \\
+$y_{ijm}$ & $\{0,1\}$ & Job $i$ immediately precedes $j$ on mixer $m$ \\
+$C_{max}$ & $\mathbb{R}_+$ & Makespan \\
+\bottomrule\end{tabular}
+\end{table}
+Source and sink binary variables complete a single path over the selected jobs of each mixer.
+\end{frame}
+
+\begin{frame}{Presence and assignment constraints}
+For every job $j$:
+\[
+p_j+u_j=1
+\]
+Mandatory, fixed and precedence-required jobs set $p_j=1$ and $u_j=0$.
+\[
+\sum_{m\in E_j}x_{jm}=p_j
+\]
+\[
+\sum_{w\in W_m}z_{jmw}=x_{jm}\qquad \forall j,\;m\in E_j
+\]
+Thus an unscheduled optional job has no mixer or window, and a produced job receives exactly one eligible mixer and one effective window.
+\end{frame}
+
+\begin{frame}{Time, duration and release constraints}
+For every job $j$:
+\[
+E_j-S_j=\sum_{m\in E_j}d_{jm}x_{jm}
+\]
+\[
+S_j\ge r_jp_j
+\]
+For every eligible window $(m,w)$, activated by $z_{jmw}$:
+\[
+S_j\ge a_{mw}-M_{jmw}(1-z_{jmw})
+\]
+\[
+E_j\le b_{mw}+M_{jmw}(1-z_{jmw})
+\]
+The implementation uses job-specific bounds to keep $M$ values small.
+\end{frame}
+
+\begin{frame}{Technology precedence and aging}
+For every precedence arc $(i,j)\in P$:
+\[
+p_j\le p_i
+\]
+\[
+S_j\ge E_i+\ell_{ij}-M_{ij}(1-p_j)
+\]
+\begin{itemize}
+  \item $\ell_{ij}$ is normally the aging time after job $i$.
+  \item For configured Final compounds, $\ell_{ij}$ becomes the special priority-spacing requirement.
+  \item If downstream work is present, every required upstream lot remains present.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Sequence flow on each mixer}
+For each mixer $m$, an arc $y_{ijm}$ can exist only when both endpoint jobs are assigned:
+\[
+y_{ijm}\le x_{im},\qquad y_{ijm}\le x_{jm}
+\]
+For each selected job, exactly one predecessor and one successor are chosen, allowing a source or sink at the ends of the sequence:
+\[
+\text{incoming}_{jm}+\text{source}_{jm}=x_{jm}
+\]
+\[
+\text{outgoing}_{jm}+\text{sink}_{jm}=x_{jm}
+\]
+This path formulation avoids pairwise overlap constraints for every job pair.
+\end{frame}
+
+\begin{frame}{No-overlap and sequence-dependent setup}
+For every retained arc $(i,j)\in A_m$:
+\[
+S_j\ge E_i+\delta_{ijm}-M_{ijm}(1-y_{ijm})
+\]
+The arc is removed before model construction if any condition makes it impossible:
+\begin{itemize}
+  \item it contradicts technology precedence;
+  \item it contradicts fixed-job order; or
+  \item earliest completion of $i$ plus setup exceeds latest start of $j$.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Tardiness, hard due dates and makespan}
+For due job $j$:
+\[
+T_j\ge E_j+\text{age}_j-D_j-M_j(1-p_j),\qquad T_j\ge0
+\]
+When hard due dates are active:
+\[
+E_j+\text{age}_j\le D_j+M_j(1-p_j)
+\]
+The makespan is defined by:
+\[
+C_{max}\ge E_j\qquad \forall j\in J
+\]
+\end{frame}
+
+\begin{frame}{Fixed and frozen jobs}
+For $j\in J^{fix}$ with committed mixer $m(j)$ and start $s_j^{fix}$:
+\[
+p_j=1,\qquad x_{j,m(j)}=1,\qquad S_j=s_j^{fix}
+\]
+Frozen rows may be generated from a baseline schedule using a freeze threshold. These constraints apply identically in exact solving and independent validation.
+\end{frame}
+
+\section{Objective Functions}
+\begin{frame}{Legacy weighted exact objective}
+MILP v4 solves the frozen scalar objective:
+\[
+\min\; w_u\sum_jq_ju_j+w_T\sum_jT_j+w_CC_{max}
++w_S\sum_{m,(i,j)\in A_m}\delta_{ijm}y_{ijm}
+\]
+\[
+\quad+w_H\,\text{heavy adjacency}+w_E\,\text{emergency use}+w_R\,\text{rescheduling deviation}
+\]
+\begin{alertblock}{Interpretation}
+An \texttt{OPTIMAL} result proves global optimality only for this legacy weighted formulation.
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Operational hierarchical objective}
+The operational solver compares the following lexicographic key:
+\small
+\[
+\bigl(
+\text{infeasibility},\;
+\text{Final shortage},\;
+\max_p\frac{\text{missing Final}_p}{\text{demand}_p},\;
+\text{tardiness},\;
+\text{tier cost},\;
+\text{emergency use},
+\]
+\[
+\text{heavy adjacency},\;
+\text{machine changes},\;
+\text{start deviation},\;
+\text{setup},\;C_{max}
+\bigr)
+\]
+The first unequal component decides. Efficiency gains never buy a worse service or fairness result.
+\end{frame}
+
+\begin{frame}{Why Final-only shortage is used}
+For a route $\text{Master1}\rightarrow\text{Master2}\rightarrow\text{Final}$, an unmet Final demand is one customer-service loss, not three losses.
+\begin{itemize}
+  \item Routed products therefore count shortage at Final priorities only.
+  \item Direct requirements and independent rework count directly.
+  \item Product fairness uses normalized shortage rather than raw missing batches alone.
+\end{itemize}
+This prevents double-counting and prevents a low-demand product from being ignored.
+\end{frame}
+
+\section{Solution Algorithms}
+\begin{frame}{MILP v4 preprocessing and exact solve}
+\begin{enumerate}
+  \item Generate jobs, precedence arcs and effective windows.
+  \item Propagate safe earliest and latest bounds through the technology DAG.
+  \item Prune infeasible machine-window alternatives.
+  \item Prune impossible sequence arcs.
+  \item Build sparse linear constraints and solve with SciPy/HiGHS.
+  \item Extract schedule, compute KPIs and validate independently.
+\end{enumerate}
+This route is used for small instances or frozen legacy benchmarks.
+\end{frame}
+
+\begin{frame}{Feasible construction for large instances}
+The operational heuristic uses multi-start precedence-aware gap insertion.
+\begin{enumerate}
+  \item Place fixed jobs first.
+  \item Select jobs whose predecessors are already scheduled.
+  \item Search gaps before, between and after existing rows on every eligible mixer.
+  \item Reject a gap that violates release, aging, setup, calendar, successor commitment or duration.
+  \item Use controlled seeds to create diverse feasible incumbents.
+\end{enumerate}
+The method can exploit idle time before frozen jobs instead of appending all work at the end.
+\end{frame}
+
+\begin{frame}{Hierarchical candidate selection}
+For \texttt{hierarchical\_v2}:
+\begin{enumerate}
+  \item Run each constructive restart independently.
+  \item Evaluate every candidate using the operational lexicographic key.
+  \item Keep the best service and fairness candidate before local improvement.
+  \item Accept any later candidate only if its key does not worsen.
+\end{enumerate}
+This corrects the historical failure mode where a legacy scalar score could discard a service-superior restart too early.
+\end{frame}
+
+\begin{frame}{Constraint-guided local search}
+Starting from a feasible incumbent:
+\begin{itemize}
+  \item insertion and relocation search considers alternative gaps;
+  \item cross-machine relocation is considered only for eligible mixers;
+  \item every move is rebuilt against precedence, calendars and setup constraints;
+  \item a candidate is accepted only if validation succeeds and the active objective does not worsen.
+\end{itemize}
+For the legacy benchmark, the scalar score directs search. For operations, the lexicographic key directs search.
+\end{frame}
+
+\begin{frame}{Pair-swap post-optimization}
+For two jobs on the same mixer:
+\begin{enumerate}
+  \item Swap their local sequence positions.
+  \item Reconstruct affected timings and required setups.
+  \item Check all route, calendar and freeze constraints.
+  \item Keep the move only if the objective improves or remains policy-safe.
+\end{enumerate}
+This neighborhood targets setup reduction and undesirable heavy adjacency after insertion and relocation have created a feasible schedule.
+\end{frame}
+
+\begin{frame}{Future exact and matheuristic methods}
+\begin{columns}
+\column{0.48\textwidth}\begin{block}{Staged MILP v5}\small
+Solve the operational hierarchy stage by stage. Fix the optimum of each component before minimizing the next component.
+\end{block}
+\column{0.48\textwidth}\begin{block}{Large Neighborhood Search}\small
+Remove a related congested subset, repair it with gap insertion or CP/MILP, and accept only policy-safe improvement.
+\end{block}
+\end{columns}
+\vspace{0.3cm}
+CP-SAT or MILP fix-and-optimize may solve a local disruption neighborhood while the remaining schedule stays fixed.
+\end{frame}
+
+\section{Validation and Evidence}
+\begin{frame}{Independent validation}
+The validator is separate from every solver. It checks:
+\begin{itemize}
+  \item demand accounting, lot limits and machine eligibility;
+  \item duration, effective calendar containment and machine overlap;
+  \item transition setup, release, precedence, aging and special spacing;
+  \item fixed-job and freeze-window preservation.
+\end{itemize}
+\begin{alertblock}{Acceptance rule}
+Solver status alone never releases a schedule. The validator must report zero errors.
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Established computational evidence}
+\small
+\begin{table}\centering
+\begin{tabular}{p{0.31\textwidth}p{0.56\textwidth}}\toprule
+Experiment & Result \\
+\midrule
+Small exact & 14 jobs, 238 batches, \texttt{OPTIMAL}, gap 0, zero tardiness \\
+Stress hybrid & 52 jobs, 1,739 batches, zero unscheduled and zero tardiness \\
+Local improvement & Legacy score 316,486 to 215,981, about 31.76\% improvement \\
+Pair swap & Heavy A adjacency 2 to 0; setup 6,420 s to 6,240 s \\
+Synthetic backtest & Deeper search better on 41 of 42 archived days \\
+\bottomrule\end{tabular}
+\end{table}
+Exact and hierarchical results require separate comparison because their objective semantics differ.
+\end{frame}
+
+\begin{frame}{Conclusion}
+\begin{itemize}
+  \item The MILP captures assignment, calendars, sequence-dependent setup, aging, precedence, tardiness and fixed replanning commitments.
+  \item HiGHS MILP v4 is the exact method for the frozen legacy scalar formulation.
+  \item Multi-start gap insertion, local relocation and pair swap form the operational large-instance method.
+  \item Hierarchical comparison protects demand service and shortage fairness during replanning.
+  \item Independent validation is the final feasibility certificate for every schedule.
+\end{itemize}
+\end{frame}
+
+\section*{Acknowledgement}\begin{frame}\textcolor{myNewColorA}{\Huge{\centerline{Thank you!}}}\end{frame}
+\end{document}
