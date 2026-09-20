@@ -316,17 +316,30 @@ For two jobs on the same mixer:
 This neighborhood targets setup reduction and undesirable heavy adjacency after insertion and relocation have created a feasible schedule.
 \end{frame}
 
-\begin{frame}{Future exact and matheuristic methods}
-\begin{columns}
-\column{0.48\textwidth}\begin{block}{Staged MILP v5}\small
-Solve the operational hierarchy stage by stage. Fix the optimum of each component before minimizing the next component.
-\end{block}
-\column{0.48\textwidth}\begin{block}{Large Neighborhood Search}\small
-Remove a related congested subset, repair it with gap insertion or CP/MILP, and accept only policy-safe improvement.
-\end{block}
-\end{columns}
-\vspace{0.3cm}
-CP-SAT or MILP fix-and-optimize may solve a local disruption neighborhood while the remaining schedule stays fixed.
+\begin{frame}{Large Neighborhood Search (LNS)}
+LNS is implemented as an optional improvement profile:
+\begin{enumerate}
+  \item Select a related movable neighborhood: late/latest jobs, a setup-heavy boundary, one product route, or a machine block.
+  \item Freeze every row outside that neighborhood at its incumbent machine and start time.
+  \item Reinsert only the released jobs with the same gap-insertion feasibility checks.
+  \item Accept the repaired plan only if the full operational lexicographic key does not worsen.
+\end{enumerate}
+The default profile keeps LNS off for immediate replanning; it is enabled only when the added improvement budget is justified.
+\end{frame}
+
+\begin{frame}{Computational budget and number of candidate calculations}
+\small
+\begin{table}\centering
+\begin{tabular}{p{0.33\textwidth}p{0.55\textwidth}}\toprule
+Component & Work performed \\
+\midrule
+Exact small model & 14 jobs, 238 batches; historical v3 reference: 369 variables, 235 binary variables, 777 constraints \\
+Operational multi-start & Default 12 candidate runs $\times$ 8 constructive restarts $=96$ complete feasible-schedule constructions \\
+LNS improvement profile & Up to 12 destroy--repair calculations; each keeps the schedule complement fixed and rebuilds only the selected neighborhood \\
+One-day synthetic example & 140 Final-demand batches expand to 385 route-stage batches and 14 production jobs \\
+\bottomrule\end{tabular}
+\end{table}
+The exact model-size reference and the operational candidate count describe different computations; they must not be compared as one scalar ``effort'' number.
 \end{frame}
 
 \section{Validation and Evidence}
@@ -349,8 +362,8 @@ Solver status alone never releases a schedule. The validator must report zero er
 \begin{tabular}{p{0.31\textwidth}p{0.56\textwidth}}\toprule
 Experiment & Result \\
 \midrule
-Small exact & 14 jobs, 238 batches, \texttt{OPTIMAL}, gap 0, zero tardiness \\
-Stress hybrid & 52 jobs, 1,739 batches, zero unscheduled and zero tardiness \\
+Small exact & 14 jobs, 238 batches, \texttt{OPTIMAL}, gap 0, zero tardiness; local benchmark check: 0.430 s including validation \\
+Stress hybrid & 52 jobs, 1,739 batches, zero unscheduled and zero tardiness; 6.785 s for the hierarchical base profile \\
 Local improvement & Legacy score 316,486 to 215,981, about 31.76\% improvement \\
 Pair swap & Heavy A adjacency 2 to 0; setup 6,420 s to 6,240 s \\
 Synthetic backtest & Deeper search better on 41 of 42 archived days \\
@@ -359,13 +372,32 @@ Synthetic backtest & Deeper search better on 41 of 42 archived days \\
 Exact and hierarchical results require separate comparison because their objective semantics differ.
 \end{frame}
 
+\begin{frame}{LNS benchmark and one-day synthetic calculation}
+\small
+\begin{table}\centering
+\begin{tabular}{p{0.23\textwidth}p{0.18\textwidth}p{0.18\textwidth}p{0.27\textwidth}}\toprule
+Scenario & Base profile & LNS profile & Quality result \\
+\midrule
+Small, 2 runs & 0.273 s median & 0.287 s median & Tie: 0 shortage, 0 tardiness \\
+Stress, 1 run & 6.785 s & 7.205 s & Tie: 0 shortage, 0 tardiness \\
+\bottomrule\end{tabular}
+\end{table}
+\vspace{0.15cm}
+\begin{block}{One-day synthetic schedule}
+Three 7-hour shifts on A/B/C; 14 jobs and 385 route-stage batches; all jobs scheduled, zero validator errors, zero shortage and zero tardiness in 0.10 s. The delivery due time included the required post-mix aging window.
+\end{block}
+\begin{alertblock}{Interpretation}
+LNS preserved validity but did not improve these already well-solved frozen cases; it adds 0.014 s on the small case and 0.420 s on stress. It remains an opt-in, time-budgeted method.
+\end{alertblock}
+\end{frame}
+
 \begin{frame}{Conclusion}
 \begin{itemize}
   \item The MILP captures assignment, calendars, sequence-dependent setup, aging, precedence, tardiness and fixed replanning commitments.
   \item HiGHS MILP v4 is the exact method for the frozen legacy scalar formulation.
-  \item Multi-start gap insertion, local relocation and pair swap form the operational large-instance method.
+  \item Multi-start gap insertion, local relocation, pair swap and optional LNS form the operational large-instance portfolio.
   \item Hierarchical comparison protects demand service and shortage fairness during replanning.
-  \item Independent validation is the final feasibility certificate for every schedule.
+  \item Benchmarks report candidate calculations, solve time and validator status; only an exact legacy solve may claim global optimality.
 \end{itemize}
 \end{frame}
 
