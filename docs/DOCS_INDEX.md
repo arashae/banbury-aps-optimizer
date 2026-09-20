@@ -12,6 +12,7 @@ Read [Model and solver audit (فارسی)](AUDIT_MODEL_SOLVER_2026_09_18_FA.md) 
 |---|---|
 | What correctness defects and limitations were found or fixed? | [Audit — 2026-09-18](AUDIT_MODEL_SOLVER_2026_09_18_FA.md), [remediation](AUDIT_REMEDIATION_2026_09_18_FA.md) |
 | What problem does the model solve? | `MODEL.md`, `MODEL_FA.md` |
+| Where is the mathematical formulation and solution-method presentation? | [Mathematical-model presentation](presentations/banbury_aps_mathematical_model.pdf) |
 | What is the operational objective and why? | `OBJECTIVE_POLICY_V22.md` |
 | How is the code structured? | `ARCHITECTURE.md` |
 | Which config field controls what? | `CONFIGURATION.md` |
