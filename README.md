@@ -214,6 +214,7 @@ Synthetic tests are a development gate only. Before production deployment, resol
 - [Operations runbook](docs/OPERATIONS.md)
 - [Validation strategy](docs/VALIDATION.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Real-day validation & solver protocol — فارسی](docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md)
 - [Solver portfolio & benchmark protocol](docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md)
 - [Synthetic backtesting](docs/SYNTHETIC_BACKTESTING.md)
 - [Synthetic backtesting — فارسی](docs/SYNTHETIC_BACKTESTING_FA.md)
