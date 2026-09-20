@@ -113,6 +113,18 @@ python optimizer.py \
   --mip-gap 0.02
 ```
 
+### Reproducible solver comparison
+
+```bash
+python scripts/run_solver_benchmark.py \
+  --scenario examples/scenario_small.yaml \
+  --profiles legacy_exact,legacy_hybrid,hierarchical_auto \
+  --repetitions 3 \
+  --output-dir artifacts/bench-small
+```
+
+The runner writes raw `benchmark.json` and a human-readable report. Compare engine-native objective values only within the same objective mode; use the hierarchical policy key for operational comparisons.
+
 ## Output files
 
 - `schedule.csv` — executable machine schedule.
@@ -202,6 +214,7 @@ Synthetic tests are a development gate only. Before production deployment, resol
 - [Operations runbook](docs/OPERATIONS.md)
 - [Validation strategy](docs/VALIDATION.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Solver portfolio & benchmark protocol](docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md)
 - [Synthetic backtesting](docs/SYNTHETIC_BACKTESTING.md)
 - [Synthetic backtesting — فارسی](docs/SYNTHETIC_BACKTESTING_FA.md)
 - [Plant data requirements — فارسی](docs/DATA_REQUIREMENTS_FA.md)
