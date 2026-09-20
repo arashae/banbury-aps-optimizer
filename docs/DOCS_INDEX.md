@@ -22,6 +22,7 @@ Read [Model and solver audit (فارسی)](AUDIT_MODEL_SOLVER_2026_09_18_FA.md) 
 | How is correctness tested? | `VALIDATION.md` |
 | What must be true before production deployment? | `DEPLOYMENT_CHECKLIST.md` |
 | What benchmark numbers are reproducible? | `BENCHMARKS.md` |
+| How do we validate a real one-day run and distinguish feasible from optimal? | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
 | How should solvers be benchmarked and evolved? | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
 | How was the synthetic 42-day suite created? | `SYNTHETIC_BACKTESTING.md`, `SYNTHETIC_BACKTESTING_FA.md` |
 | What changed in optimizer v2/v2.2? | `OPTIMIZER_V2.md`, `CHANGELOG.md` |
