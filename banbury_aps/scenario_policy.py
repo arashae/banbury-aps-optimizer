@@ -34,9 +34,11 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """
     out = deepcopy(dict(scenario))
     policy = out.get("production_utility_policy", {})
-    service = {str(product): int(qty) for product, qty in out.get("demand_by_product", {}).items()}
+    already_prepared = "_service_demand_by_product" in out
+    service_source = out.get("_service_demand_by_product", out.get("demand_by_product", {}))
+    service = {str(product): int(qty) for product, qty in service_source.items()}
     out["_service_demand_by_product"] = service
-    if not bool(policy.get("enabled", False)):
+    if not bool(policy.get("enabled", False)) or already_prepared:
         return out
 
     multiplier = float(policy.get("max_production_multiplier", 1.0))
