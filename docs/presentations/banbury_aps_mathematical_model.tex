@@ -1,405 +1,358 @@
 \documentclass[10pt]{beamer}
+\usepackage{graphicx}
 \usepackage{mathtools}
-\usepackage{booktabs}
-\usepackage{array}
 \usetheme{CambridgeUS}
 \usecolortheme{dolphin}
+
+% Original supplied template style
 \definecolor{myNewColorA}{RGB}{255,189,0}
-\definecolor{myNewcolorA}{RGB}{255,189,0}
 \setbeamercolor{block title}{bg=myNewColorA,fg=black}
 \setbeamercolor{block body}{bg=myNewColorA!20,fg=black}
 \setbeamercolor{block title alerted}{bg=black,fg=myNewColorA}
 \setbeamercolor{block body alerted}{bg=black!20,fg=black}
 \setbeamercolor*{block title example}{bg=myNewColorA,fg=black}
 \setbeamercolor*{block body example}{bg=myNewColorA!20,fg=black}
-\setbeamercolor*{palette primary}{bg=myNewcolorA}
-\setbeamercolor*{palette secondary}{bg=myNewcolorA,fg=white}
+\setbeamercolor*{palette primary}{bg=myNewColorA,fg=black}
+\setbeamercolor*{palette secondary}{bg=myNewColorA,fg=white}
 \setbeamercolor*{palette tertiary}{bg=myNewColorA,fg=white}
 \setbeamercolor*{titlelike}{fg=myNewColorA}
+\setbeamercolor*{title}{bg=myNewColorA}
 \setbeamercolor*{item}{fg=myNewColorA}
-\setbeamertemplate{navigation symbols}{}
+\setbeamercolor*{caption name}{fg=myNewColorA}
 \usefonttheme{professionalfonts}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{blocks}[rounded]
+\setbeamersize{text margin left=1.05cm,text margin right=1.05cm}
 
 \title[Banbury APS]{Banbury APS Optimizer}
-\subtitle{Mathematical model, objective functions and solution algorithms}
-\author[Arash Eslami]{Arash Eslami}
-\institute[]{Sharif University of Technology}
+\subtitle{Mathematical model, solution methods, and worked daily examples}
+\author{}
+\institute{}
 \date{September 2026}
-\AtBeginSection[]{\begin{frame}\vfill\centering\begin{beamercolorbox}[sep=8pt,center,shadow=true,rounded=true]{title}\usebeamerfont{title}\insertsectionhead\par\end{beamercolorbox}\vfill\end{frame}}
+
+\newcommand{\ex}[1]{\textcolor{blue!65!black}{\textbf{Example:} #1}}
 
 \begin{document}
+
 \frame{\titlepage}
-\begin{frame}{Contents}\tableofcontents\end{frame}
 
-\section{Problem Definition}
-\begin{frame}{Scheduling problem}
-Given daily product demand, usable intermediate inventory and a changing plant state, schedule executable Banbury priorities on mixers $M=\{A,B,C\}$.
-\begin{itemize}
-  \item A job is a production priority or lot; its quantity may be only part of a product requirement.
-  \item A route generates technology arcs between upstream and downstream lots.
-  \item The plan chooses presence, mixer, availability window, start time, end time and immediate predecessor for each scheduled job.
-  \item Replanning fixes already committed work and reschedules only the movable remainder.
-\end{itemize}
+\begin{frame}{Table of contents}
+\tableofcontents
 \end{frame}
 
-\begin{frame}{Sets and indices}
-\begin{table}\small\centering
-\begin{tabular}{ll}\toprule
-Notation & Definition \\
-\midrule
-$J$ & Generated production priorities or jobs \\
-$M$ & Mixers $\{A,B,C\}$ \\
-$E_j \subseteq M$ & Mixers eligible for job $j$ \\
-$W_m$ & Effective availability windows on mixer $m$ \\
-$P \subseteq J\times J$ & Technology and lot-precedence arcs \\
-$A_m$ & Candidate immediate-predecessor arcs on mixer $m$ \\
-$F\subseteq J$ & Demand-facing Final priorities \\
-$J^{fix}$ & Fixed or frozen jobs \\
-\bottomrule\end{tabular}
-\end{table}
-Effective windows already exclude downtime and unusable portions of nominal shifts.
-\end{frame}
+\section{Problem and daily inputs}
 
-\begin{frame}{Parameters}
-\small
-\begin{table}\centering
-\begin{tabular}{ll}\toprule
-Parameter & Meaning \\
-\midrule
-$q_j$ & Batches in priority $j$ \\
-$d_{jm}$ & Processing duration of $j$ on mixer $m$ \\
-$r_j$ & Material or weighing release time \\
-$\ell_{ij}$ & Aging or special-spacing lag on precedence arc $(i,j)$ \\
-$\delta_{ijm}$ & Setup and cleaning time when $i$ precedes $j$ on $m$ \\
-$[a_{mw},b_{mw}]$ & Start and end of effective window $w\in W_m$ \\
-$D_j$ & Due time; optional hard due bound \\
-$\bar S_j,\underline S_j$ & Tightest safe latest and earliest start bounds \\
-$H$ & Planning horizon \\
-\bottomrule\end{tabular}
-\end{table}
-The processing duration used by the implementation is $d_{jm}=q_jt_{cm}+(q_j-1)g_c+\text{embedded cleaning}_{jm}$.
-\end{frame}
-
-\begin{frame}{Job generation before optimization}
-For a route $c_1\rightarrow c_2\rightarrow\cdots\rightarrow c_K$:
+\begin{frame}{The problem in one sentence}
+Every day, the plant must decide:
 \begin{enumerate}
-  \item Propagate Final demand backward through stage coefficients.
-  \item Net only accepted and usable inventory at each stage.
-  \item Allocate shared BHLVX deterministically by product priority, due date and input order.
-  \item Split residual requirement into lots using technical limits and effective-window capacity.
-  \item Connect generated lots through $P$ using final-equivalent quantity intervals when coefficients differ from one.
+  \item which batches to produce;
+  \item on which mixer to produce them;
+  \item when to start each batch;
+  \item in which order to run products on each mixer.
 \end{enumerate}
-The optimizer never creates physically incomplete surplus routes.
+\begin{block}{Simple idea}
+Serve customer demand first. Then reduce lateness, unnecessary changes to the plan, cleaning/setup time, and the final completion time.
+\end{block}
 \end{frame}
 
-\section{MILP Formulation}
-\begin{frame}{Decision variables}
-\small
-\begin{table}\centering
-\begin{tabular}{lll}\toprule
-Variable & Domain & Meaning \\
-\midrule
-$p_j$ & $\{0,1\}$ & Job $j$ is produced \\
-$u_j$ & $\{0,1\}$ & Job $j$ is missed when omission is allowed \\
-$x_{jm}$ & $\{0,1\}$ & Job $j$ is assigned to mixer $m$ \\
-$z_{jmw}$ & $\{0,1\}$ & Job $j$ uses window $w$ on mixer $m$ \\
-$S_j,E_j$ & $\mathbb{R}_+$ & Start and end time \\
-$T_j$ & $\mathbb{R}_+$ & Tardiness \\
-$y_{ijm}$ & $\{0,1\}$ & Job $i$ immediately precedes $j$ on mixer $m$ \\
-$C_{max}$ & $\mathbb{R}_+$ & Makespan \\
-\bottomrule\end{tabular}
-\end{table}
-Source and sink binary variables complete a single path over the selected jobs of each mixer.
+\begin{frame}{A small one-day example}
+\begin{columns}
+\column{0.48\textwidth}
+\begin{block}{Customer request}
+HTU demand = 30 final batches\\
+Usable HTU inventory = 8 batches\\[4pt]
+Therefore, required new production = $30-8=22$ batches.
+\end{block}
+\column{0.48\textwidth}
+\begin{exampleblock}{Plant state}
+Mixer A makes intermediate material.\\
+Mixer B makes most final products.\\
+Mixer C can make selected final products.
+\end{exampleblock}
+\end{columns}
+\vspace{8pt}
+\ex{If 22 HTU batches are ready by the due time, final shortage is zero.}
 \end{frame}
 
-\begin{frame}{Presence and assignment constraints}
-For every job $j$:
-\[
-p_j+u_j=1
-\]
-Mandatory, fixed and precedence-required jobs set $p_j=1$ and $u_j=0$.
-\[
-\sum_{m\in E_j}x_{jm}=p_j
-\]
-\[
-\sum_{w\in W_m}z_{jmw}=x_{jm}\qquad \forall j,\;m\in E_j
-\]
-Thus an unscheduled optional job has no mixer or window, and a produced job receives exactly one eligible mixer and one effective window.
-\end{frame}
-
-\begin{frame}{Time, duration and release constraints}
-For every job $j$:
-\[
-E_j-S_j=\sum_{m\in E_j}d_{jm}x_{jm}
-\]
-\[
-S_j\ge r_jp_j
-\]
-For every eligible window $(m,w)$, activated by $z_{jmw}$:
-\[
-S_j\ge a_{mw}-M_{jmw}(1-z_{jmw})
-\]
-\[
-E_j\le b_{mw}+M_{jmw}(1-z_{jmw})
-\]
-The implementation uses job-specific bounds to keep $M$ values small.
-\end{frame}
-
-\begin{frame}{Technology precedence and aging}
-For every precedence arc $(i,j)\in P$:
-\[
-p_j\le p_i
-\]
-\[
-S_j\ge E_i+\ell_{ij}-M_{ij}(1-p_j)
-\]
+\begin{frame}{What enters the scheduler?}
 \begin{itemize}
-  \item $\ell_{ij}$ is normally the aging time after job $i$.
-  \item For configured Final compounds, $\ell_{ij}$ becomes the special priority-spacing requirement.
-  \item If downstream work is present, every required upstream lot remains present.
+  \item \textbf{Demand:} final product batches and due time.
+  \item \textbf{Usable inventory:} accepted stock that can really be consumed.
+  \item \textbf{Routes:} which upstream material each final product needs.
+  \item \textbf{Lot limits:} largest technically allowed batch size.
+  \item \textbf{Machines and shifts:} eligibility, available time, downtime.
+  \item \textbf{Process rules:} release time, aging, setup, special separation.
+  \item \textbf{Current plan:} rows already started or committed to operators.
 \end{itemize}
-\end{frame}
-
-\begin{frame}{Sequence flow on each mixer}
-For each mixer $m$, an arc $y_{ijm}$ can exist only when both endpoint jobs are assigned:
-\[
-y_{ijm}\le x_{im},\qquad y_{ijm}\le x_{jm}
-\]
-For each selected job, exactly one predecessor and one successor are chosen, allowing a source or sink at the ends of the sequence:
-\[
-\text{incoming}_{jm}+\text{source}_{jm}=x_{jm}
-\]
-\[
-\text{outgoing}_{jm}+\text{sink}_{jm}=x_{jm}
-\]
-This path formulation avoids pairwise overlap constraints for every job pair.
-\end{frame}
-
-\begin{frame}{No-overlap and sequence-dependent setup}
-For every retained arc $(i,j)\in A_m$:
-\[
-S_j\ge E_i+\delta_{ijm}-M_{ijm}(1-y_{ijm})
-\]
-The arc is removed before model construction if any condition makes it impossible:
-\begin{itemize}
-  \item it contradicts technology precedence;
-  \item it contradicts fixed-job order; or
-  \item earliest completion of $i$ plus setup exceeds latest start of $j$.
-\end{itemize}
-\end{frame}
-
-\begin{frame}{Tardiness, hard due dates and makespan}
-For due job $j$:
-\[
-T_j\ge E_j+\text{age}_j-D_j-M_j(1-p_j),\qquad T_j\ge0
-\]
-When hard due dates are active:
-\[
-E_j+\text{age}_j\le D_j+M_j(1-p_j)
-\]
-The makespan is defined by:
-\[
-C_{max}\ge E_j\qquad \forall j\in J
-\]
-\end{frame}
-
-\begin{frame}{Fixed and frozen jobs}
-For $j\in J^{fix}$ with committed mixer $m(j)$ and start $s_j^{fix}$:
-\[
-p_j=1,\qquad x_{j,m(j)}=1,\qquad S_j=s_j^{fix}
-\]
-Frozen rows may be generated from a baseline schedule using a freeze threshold. These constraints apply identically in exact solving and independent validation.
-\end{frame}
-
-\section{Objective Functions}
-\begin{frame}{Legacy weighted exact objective}
-MILP v4 solves the frozen scalar objective:
-\[
-\min\; w_u\sum_jq_ju_j+w_T\sum_jT_j+w_CC_{max}
-+w_S\sum_{m,(i,j)\in A_m}\delta_{ijm}y_{ijm}
-\]
-\[
-\quad+w_H\,\text{heavy adjacency}+w_E\,\text{emergency use}+w_R\,\text{rescheduling deviation}
-\]
-\begin{alertblock}{Interpretation}
-An \texttt{OPTIMAL} result proves global optimality only for this legacy weighted formulation.
+\begin{alertblock}{Important}
+Blocked, quarantined, or unavailable inventory is not treated as usable supply.
 \end{alertblock}
 \end{frame}
 
-\begin{frame}{Operational hierarchical objective}
-The operational solver compares the following lexicographic key:
-\small
+\begin{frame}{From demand to production jobs}
+\begin{block}{Route example}
+HTU final demand requires the intermediate BHLVX. If the net HTU requirement is 22 batches, the route creates BHLVX work before HTU work.
+\end{block}
+\begin{enumerate}
+  \item Net usable inventory from demand.
+  \item Propagate the remaining final need backward through the route.
+  \item Split the residual into feasible lots.
+  \item Connect upstream lots to downstream lots by precedence arcs.
+\end{enumerate}
+\ex{If one BHLVX lot can hold at most 11 batches, 22 batches become BHL-01 and BHL-02.}
+\end{frame}
+
+\section{Mathematical model}
+
+\begin{frame}{Sets and parameters}
+\begin{tabular}{ll}
+$J$ & generated production jobs or lots \\
+$M=\{A,B,C\}$ & plant mixers \\
+$E_j\subseteq M$ & mixers eligible for job $j$ \\
+$P$ & route-precedence arcs $(i,j)$ \\
+$W_m$ & usable time windows on mixer $m$ \\
+$q_j$ & batch quantity in job $j$ \\
+$d_{jm}$ & duration of job $j$ on mixer $m$ \\
+$r_j$ & material/weighing release time \\
+$\ell_{ij}$ & aging or special-spacing lag \\
+$\delta_{ijm}$ & setup/cleaning after $i$ before $j$ on $m$ \\
+$D_j$ & due time of final job $j$
+\end{tabular}
+\vspace{8pt}
+\ex{$E_{\text{BHL-01}}=\{A\}$ means BHL-01 may only run on Mixer A.}
+\end{frame}
+
+\begin{frame}{Decision variables}
+\scriptsize
+\begin{tabular}{lll}
+$p_j\in\{0,1\}$ & job $j$ is produced & \ex{$p_{\text{HTU-01}}=1$}\\
+$x_{jm}\in\{0,1\}$ & job $j$ uses mixer $m$ & \ex{$x_{\text{HTU-01},B}=1$}\\
+$S_j,E_j\geq0$ & start and end time & \ex{$S=24.75$, $E=26.22$}\\
+$y_{ijm}\in\{0,1\}$ & $i$ is directly before $j$ & \ex{$y_{\text{HTU},\text{ILU},B}=1$}\\
+$T_j\geq0$ & tardiness & \ex{$T_j=0$ if ready by due time}\\
+$C_{\max}\geq0$ & final completion time & \ex{latest plan end}
+\end{tabular}
+\vspace{12pt}
+Time is measured from the start of the planning day. Hour 0 means Day 1 at 08:00, and hour 24 means Day 2 at 08:00.
+\end{frame}
+
+\begin{frame}{Constraint 1: one eligible mixer}
 \[
-\bigl(
-\text{infeasibility},\;
-\text{Final shortage},\;
-\max_p\frac{\text{missing Final}_p}{\text{demand}_p},\;
-\text{tardiness},\;
-\text{tier cost},\;
-\text{emergency use},
+\sum_{m\in E_j}x_{jm}=p_j \qquad \forall j\in J.
 \]
+\begin{block}{Meaning}
+If the job is selected, the model gives it exactly one mixer from its allowed mixer set. If it is omitted, it gets no mixer.
+\end{block}
+\ex{A BHLVX job cannot be placed on Mixer B merely because B has spare time if only A is technically eligible.}
+\end{frame}
+
+\begin{frame}{Constraint 2: duration and release time}
 \[
-\text{heavy adjacency},\;
-\text{machine changes},\;
-\text{start deviation},\;
-\text{setup},\;C_{max}
-\bigr)
+E_j-S_j=\sum_{m\in E_j}d_{jm}x_{jm},
+\qquad S_j\geq r_jp_j.
 \]
-The first unequal component decides. Efficiency gains never buy a worse service or fairness result.
+\begin{block}{Meaning}
+The job must occupy its machine for its full processing duration and cannot start before required materials are released.
+\end{block}
+\ex{If an HTU lot needs 80 minutes and materials release at 09:00, the model rejects an 08:30 start even when Mixer B is free.}
 \end{frame}
 
-\begin{frame}{Why Final-only shortage is used}
-For a route $\text{Master1}\rightarrow\text{Master2}\rightarrow\text{Final}$, an unmet Final demand is one customer-service loss, not three losses.
+\begin{frame}{Constraint 3: effective shifts and downtime}
+For each selected machine window $w\in W_m$:
+\[
+S_j\geq a_{mw}-M(1-z_{jmw}),
+\qquad
+E_j\leq b_{mw}+M(1-z_{jmw}).
+\]
+\begin{block}{Meaning}
+Every job must fit completely in a usable time window. Downtime is removed before the solver sees the windows.
+\end{block}
+\ex{If Mixer B is down from 10:45 to 12:45, an 80-minute job cannot begin at 10:20.}
+\end{frame}
+
+\begin{frame}{Constraint 4: route precedence and aging}
+For each route arc $(i,j)\in P$:
+\[
+S_j\geq E_i+\ell_{ij}-M(1-p_j),
+\qquad p_j\leq p_i.
+\]
+\begin{block}{Meaning}
+The downstream job needs its upstream job. It begins only after the upstream job finishes and the required aging or special gap passes.
+\end{block}
+\ex{If BHL-01 ends at 11:00 and aging is 8 hours, its dependent HTU work cannot start before 19:00.}
+\end{frame}
+
+\begin{frame}{Constraint 5: no overlap and setup}
+If $i$ is directly before $j$ on mixer $m$:
+\[
+S_j\geq E_i+\delta_{ijm}-M(1-y_{ijm}).
+\]
+\begin{block}{Meaning}
+One mixer cannot run two jobs at the same time. The model also leaves enough time for cleaning or product changeover.
+\end{block}
+\ex{If HTU ends at 09:20 and the HTU-to-ILU setup is 15 minutes, ILU cannot start before 09:35.}
+\end{frame}
+
+\begin{frame}{Constraint 6: due dates and makespan}
+\[
+T_j\geq E_j+\text{age}_j-D_j,
+\qquad T_j\geq0,
+\qquad C_{\max}\geq E_j.
+\]
+\begin{block}{Meaning}
+$T_j$ measures how late a final product becomes ready. $C_{\max}$ is the end time of the whole plan.
+\end{block}
+\ex{If HTU is ready at hour 31 and its due time is hour 32, then $T_{\text{HTU}}=0$.}
+\end{frame}
+
+\begin{frame}{Constraint 7: frozen work during replanning}
+For a committed job $j$ with original mixer $m(j)$ and start $S_j^{\rm fix}$:
+\[
+p_j=1,\qquad x_{j,m(j)}=1,\qquad S_j=S_j^{\rm fix}.
+\]
+\begin{block}{Meaning}
+The replanner preserves work that already happened, already started, or has been committed to the shop floor.
+\end{block}
+\ex{If MSL and HTU finish before a Mixer B failure, they stay unchanged. ILU and CQR, which have not started, remain movable.}
+\end{frame}
+
+\section{Objectives and methods}
+
+\begin{frame}{Service is the first objective}
+\[
+\begin{aligned}
+\text{Final shortage}_p=\max\{0,\;&\text{Final demand}_p-\text{usable stock}_p\\
+&-\text{ready production}_p\}.
+\end{aligned}
+\]
+\begin{block}{Why only final shortage?}
+A missing final order is one customer-service loss. Counting the same missing material in every upstream stage would double-count the loss.
+\end{block}
+\ex{HTU demand $=30$, usable stock $=8$, ready production $=22$. Shortage $=30-8-22=0$.}
+\end{frame}
+
+\begin{frame}{Hierarchical operational objective}
+The solver compares plans in this order:
+\begin{enumerate}
+  \item final shortage;
+  \item worst normalized shortage across products (fairness);
+  \item tardiness;
+  \item shift-extension tier and emergency use;
+  \item changes to the existing plan;
+  \item setup and makespan.
+\end{enumerate}
+\begin{alertblock}{Policy rule}
+A plan with lower setup never replaces a plan with worse customer service.
+\end{alertblock}
+\ex{A zero-shortage plan with 90 minutes of setup beats a one-shortage plan with 40 minutes of setup.}
+\end{frame}
+
+\begin{frame}{Method 1: exact MILP}
+\begin{enumerate}
+  \item Generate jobs, routes, and effective machine windows.
+  \item Remove impossible machine-window assignments and impossible sequence arcs.
+  \item Send the sparse MILP to HiGHS.
+  \item Extract the schedule and validate it independently.
+\end{enumerate}
+\begin{block}{When it is useful}
+Small instances, regression tests, and frozen benchmarks. HiGHS can prove optimality for the stated legacy weighted objective.
+\end{block}
+\ex{A 14-job small instance reached OPTIMAL with zero tardiness.}
+\end{frame}
+
+\begin{frame}{Method 2: fast constructive heuristic}
+\begin{enumerate}
+  \item Put frozen jobs on the schedule first.
+  \item Select a job whose predecessors are already ready.
+  \item Search gaps on every eligible mixer.
+  \item Insert the job in a gap only if all hard constraints remain satisfied.
+  \item Repeat from several controlled starting orders and keep the best policy-safe plan.
+\end{enumerate}
+\begin{block}{What is a gap?}
+An empty time interval before, between, or after scheduled rows on a mixer.
+\end{block}
+\ex{A 13:00--14:30 gap can hold a 70-minute ILU job if release, setup, aging, and due time permit it.}
+\end{frame}
+
+\begin{frame}{Improvement: relocation and pair swap}
+\begin{columns}
+\column{0.48\textwidth}
+\begin{block}{Relocation}
+Move one job to another feasible gap or an eligible machine.
+\end{block}
+\ex{Move CQR after an outage to free an earlier slot for a more urgent ILU lot.}
+\column{0.48\textwidth}
+\begin{exampleblock}{Pair swap}
+Swap two nearby jobs if the new order reduces setup or lateness.
+\end{exampleblock}
+\ex{Place two similar compounds together to reduce cleaning.}
+\end{columns}
+\vspace{10pt}
+Every proposed change is rebuilt and checked. The algorithm keeps it only when it improves, or at least does not worsen, the active hierarchical objective.
+\end{frame}
+
+\section{Replanning and validation}
+
+\begin{frame}{Replanning after a disruption}
+\begin{block}{Scenario}
+Mixer B fails at 10:45 and returns at 12:45.
+\end{block}
+\begin{enumerate}
+  \item Freeze rows completed or already committed before the event.
+  \item Remove the outage interval from Mixer B availability.
+  \item Reschedule only the remaining movable jobs.
+  \item First protect service and due dates, then minimize disturbance.
+\end{enumerate}
+\ex{MSL and HTU stay frozen. ILU and CQR move to the next feasible slots after 12:45.}
+\end{frame}
+
+\begin{frame}{Worked baseline and replanning result}
+\begin{tabular}{lcc}
+\textbf{KPI} & \textbf{Baseline} & \textbf{After B downtime}\\
+\hline
+Net final requirement & 84 & 84\\
+Final shortage & 0 & 0\\
+Tardiness & 0 & 0\\
+Moved non-frozen jobs & 0 & 2\\
+Mixer B extension tier & 420 min & 460 min\\
+Makespan & 29.42 h & 31.42 h
+\end{tabular}
+\vspace{12pt}
+\begin{block}{Interpretation}
+The outage does not lose customer demand in this example. The cost is a higher B shift tier and a completion time about two hours later.
+\end{block}
+\end{frame}
+
+\begin{frame}{Independent validation is mandatory}
+The validator is separate from both the MILP and the heuristic. It checks:
 \begin{itemize}
-  \item Routed products therefore count shortage at Final priorities only.
-  \item Direct requirements and independent rework count directly.
-  \item Product fairness uses normalized shortage rather than raw missing batches alone.
-\end{itemize}
-This prevents double-counting and prevents a low-demand product from being ignored.
-\end{frame}
-
-\section{Solution Algorithms}
-\begin{frame}{MILP v4 preprocessing and exact solve}
-\begin{enumerate}
-  \item Generate jobs, precedence arcs and effective windows.
-  \item Propagate safe earliest and latest bounds through the technology DAG.
-  \item Prune infeasible machine-window alternatives.
-  \item Prune impossible sequence arcs.
-  \item Build sparse linear constraints and solve with SciPy/HiGHS.
-  \item Extract schedule, compute KPIs and validate independently.
-\end{enumerate}
-This route is used for small instances or frozen legacy benchmarks.
-\end{frame}
-
-\begin{frame}{Feasible construction for large instances}
-The operational heuristic uses multi-start precedence-aware gap insertion.
-\begin{enumerate}
-  \item Place fixed jobs first.
-  \item Select jobs whose predecessors are already scheduled.
-  \item Search gaps before, between and after existing rows on every eligible mixer.
-  \item Reject a gap that violates release, aging, setup, calendar, successor commitment or duration.
-  \item Use controlled seeds to create diverse feasible incumbents.
-\end{enumerate}
-The method can exploit idle time before frozen jobs instead of appending all work at the end.
-\end{frame}
-
-\begin{frame}{Hierarchical candidate selection}
-For \texttt{hierarchical\_v2}:
-\begin{enumerate}
-  \item Run each constructive restart independently.
-  \item Evaluate every candidate using the operational lexicographic key.
-  \item Keep the best service and fairness candidate before local improvement.
-  \item Accept any later candidate only if its key does not worsen.
-\end{enumerate}
-This corrects the historical failure mode where a legacy scalar score could discard a service-superior restart too early.
-\end{frame}
-
-\begin{frame}{Constraint-guided local search}
-Starting from a feasible incumbent:
-\begin{itemize}
-  \item insertion and relocation search considers alternative gaps;
-  \item cross-machine relocation is considered only for eligible mixers;
-  \item every move is rebuilt against precedence, calendars and setup constraints;
-  \item a candidate is accepted only if validation succeeds and the active objective does not worsen.
-\end{itemize}
-For the legacy benchmark, the scalar score directs search. For operations, the lexicographic key directs search.
-\end{frame}
-
-\begin{frame}{Pair-swap post-optimization}
-For two jobs on the same mixer:
-\begin{enumerate}
-  \item Swap their local sequence positions.
-  \item Reconstruct affected timings and required setups.
-  \item Check all route, calendar and freeze constraints.
-  \item Keep the move only if the objective improves or remains policy-safe.
-\end{enumerate}
-This neighborhood targets setup reduction and undesirable heavy adjacency after insertion and relocation have created a feasible schedule.
-\end{frame}
-
-\begin{frame}{Large Neighborhood Search (LNS)}
-LNS is implemented as an optional improvement profile:
-\begin{enumerate}
-  \item Select a related movable neighborhood: late/latest jobs, a setup-heavy boundary, one product route, or a machine block.
-  \item Freeze every row outside that neighborhood at its incumbent machine and start time.
-  \item Reinsert only the released jobs with the same gap-insertion feasibility checks.
-  \item Accept the repaired plan only if the full operational lexicographic key does not worsen.
-\end{enumerate}
-The default profile keeps LNS off for immediate replanning; it is enabled only when the added improvement budget is justified.
-\end{frame}
-
-\begin{frame}{Computational budget and number of candidate calculations}
-\small
-\begin{table}\centering
-\begin{tabular}{p{0.33\textwidth}p{0.55\textwidth}}\toprule
-Component & Work performed \\
-\midrule
-Exact small model & 14 jobs, 238 batches; historical v3 reference: 369 variables, 235 binary variables, 777 constraints \\
-Operational multi-start & Default 12 candidate runs $\times$ 8 constructive restarts $=96$ complete feasible-schedule constructions \\
-LNS improvement profile & Up to 12 destroy--repair calculations; each keeps the schedule complement fixed and rebuilds only the selected neighborhood \\
-One-day synthetic example & 140 Final-demand batches expand to 385 route-stage batches and 14 production jobs \\
-\bottomrule\end{tabular}
-\end{table}
-The exact model-size reference and the operational candidate count describe different computations; they must not be compared as one scalar ``effort'' number.
-\end{frame}
-
-\section{Validation and Evidence}
-\begin{frame}{Independent validation}
-The validator is separate from every solver. It checks:
-\begin{itemize}
-  \item demand accounting, lot limits and machine eligibility;
-  \item duration, effective calendar containment and machine overlap;
-  \item transition setup, release, precedence, aging and special spacing;
-  \item fixed-job and freeze-window preservation.
+  \item demand accounting, usable inventory, lot caps, and eligibility;
+  \item duration, calendar containment, machine overlap, and setup;
+  \item release time, route precedence, aging, special spacing, and freeze rules.
 \end{itemize}
 \begin{alertblock}{Acceptance rule}
-Solver status alone never releases a schedule. The validator must report zero errors.
+A schedule is released only when the validator reports zero hard-constraint errors.
 \end{alertblock}
 \end{frame}
 
-\begin{frame}{Established computational evidence}
-\small
-\begin{table}\centering
-\begin{tabular}{p{0.31\textwidth}p{0.56\textwidth}}\toprule
-Experiment & Result \\
-\midrule
-Small exact & 14 jobs, 238 batches, \texttt{OPTIMAL}, gap 0, zero tardiness; local benchmark check: 0.430 s including validation \\
-Stress hybrid & 52 jobs, 1,739 batches, zero unscheduled and zero tardiness; 6.785 s for the hierarchical base profile \\
-Local improvement & Legacy score 316,486 to 215,981, about 31.76\% improvement \\
-Pair swap & Heavy A adjacency 2 to 0; setup 6,420 s to 6,240 s \\
-Synthetic backtest & Deeper search better on 41 of 42 archived days \\
-\bottomrule\end{tabular}
-\end{table}
-Exact and hierarchical results require separate comparison because their objective semantics differ.
-\end{frame}
+\section{Takeaways}
 
-\begin{frame}{LNS benchmark and one-day synthetic calculation}
-\small
-\begin{table}\centering
-\begin{tabular}{p{0.23\textwidth}p{0.18\textwidth}p{0.18\textwidth}p{0.27\textwidth}}\toprule
-Scenario & Base profile & LNS profile & Quality result \\
-\midrule
-Small, 2 runs & 0.273 s median & 0.287 s median & Tie: 0 shortage, 0 tardiness \\
-Stress, 1 run & 6.785 s & 7.205 s & Tie: 0 shortage, 0 tardiness \\
-\bottomrule\end{tabular}
-\end{table}
-\vspace{0.15cm}
-\begin{block}{One-day synthetic schedule}
-Three 7-hour shifts on A/B/C; 14 jobs and 385 route-stage batches; all jobs scheduled, zero validator errors, zero shortage and zero tardiness in 0.10 s. The delivery due time included the required post-mix aging window.
+\begin{frame}{Takeaways}
+\begin{enumerate}
+  \item The model starts from a real daily plant state: demand, stock, batches, mixers, shifts, and downtime.
+  \item Hard constraints keep the generated schedule physically executable.
+  \item The hierarchical objective protects customer service before efficiency metrics.
+  \item Exact MILP supports small benchmark cases; the heuristic supports rapid daily planning and replanning.
+  \item Freeze rules and independent validation make replanning operationally safe.
+\end{enumerate}
+\begin{block}{One simple rule}
+Make the correct final products ready for customers first. Improve delay, stability, setup, and finishing time afterwards.
 \end{block}
-\begin{alertblock}{Interpretation}
-LNS preserved validity but did not improve these already well-solved frozen cases; it adds 0.014 s on the small case and 0.420 s on stress. It remains an opt-in, time-budgeted method.
-\end{alertblock}
 \end{frame}
 
-\begin{frame}{Conclusion}
-\begin{itemize}
-  \item The MILP captures assignment, calendars, sequence-dependent setup, aging, precedence, tardiness and fixed replanning commitments.
-  \item HiGHS MILP v4 is the exact method for the frozen legacy scalar formulation.
-  \item Multi-start gap insertion, local relocation, pair swap and optional LNS form the operational large-instance portfolio.
-  \item Hierarchical comparison protects demand service and shortage fairness during replanning.
-  \item Benchmarks report candidate calculations, solve time and validator status; only an exact legacy solve may claim global optimality.
-\end{itemize}
+\section*{Acknowledgement}
+\begin{frame}
+\textcolor{myNewColorA}{\Huge\centerline{Thank you!}}
 \end{frame}
 
-\section*{Acknowledgement}\begin{frame}\textcolor{myNewColorA}{\Huge{\centerline{Thank you!}}}\end{frame}
 \end{document}
