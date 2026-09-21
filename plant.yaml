@@ -38,8 +38,16 @@ rules:
     ZJKUW: {C: 180}
     ZJKVW: {C: 180}
 
-  # Soft sequencing rule on A: avoid putting these material-heavy recipes consecutively.
+  # Soft weighing policy. Heavy Masters should not follow one another without
+  # a Master-2 job in between; semi-heavy recipes do not count as that relief.
+  weighing_heavy_masters: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX]
+  weighing_semi_heavy_masters: [BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
+  # Backward-compatible alias used by the legacy scalar benchmark.
   avoid_consecutive_on_A: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX, BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
+
+  # Use on C is technically allowed only as an emergency for these compounds;
+  # it is a soft contamination penalty, never a hard infeasibility.
+  c_contamination_penalty_compounds: [BINVX]
 
   # C cleanup after AHSUW/AHTUW. No C-specific ZFLAP time was supplied; 180s is explicit fallback.
   c_zflap_clean_sec: 180
