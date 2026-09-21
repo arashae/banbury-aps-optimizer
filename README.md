@@ -2,7 +2,7 @@
 
 A parameter-driven Advanced Planning & Scheduling (APS) engine for Banbury compound mixing on three mixers (A/B/C), built from supplied plant constraints, process routes, timing tables, objective discussions, and Banbury scheduling literature.
 
-> **Status:** v2.2 research/industrial prototype. Operational `auto` mode uses a strict hierarchical demand-service policy. The current HiGHS MILP v4 is an exact benchmark for the legacy scalar objective. Large-instance results are validated operational heuristics and do **not** claim global optimality.
+> **Status:** v2.3 research/industrial prototype. Operational `auto` mode uses a strict hierarchical demand-service policy. The current HiGHS MILP v4 is an exact benchmark for the legacy scalar objective. Large-instance results are validated operational heuristics and do **not** claim global optimality.
 
 ## Why this repository exists
 
@@ -27,7 +27,7 @@ The repository turns those rules into a reproducible Python model where assumpti
 - Material/weighing release times and blocked compounds.
 - Daily demand, due dates and tardiness accounting.
 - Baseline schedules, fixed jobs, freeze windows and rolling-horizon replanning.
-- Strict operational objective hierarchy: Final service shortage → shortage balance → tardiness → capacity/soft-policy/stability/setup terms.
+- Strict operational objective hierarchy: Final service shortage → shortage balance → route-safe production utility → time/soft-policy/stability/setup terms.
 - Optional 420/440/460/480-minute shift-extension policy with downtime-safe nominal-shift tier accounting.
 - Exact MILP mode with SciPy/HiGHS v4 for the legacy scalar objective.
 - Gap-insertion scheduling for large/operational cases.
@@ -46,7 +46,7 @@ The repository turns those rules into a reproducible Python model where assumpti
 
 The historical weighted scalar objective remains available for frozen exact benchmarks, but it is not the default operational policy.
 
-`objective_mode: hierarchical_v2` compares candidate schedules lexicographically:
+`objective_mode: hierarchical_v3` compares candidate schedules lexicographically:
 
 1. hard feasibility;
 2. total demand-facing shortage (routed Final only, so upstream stages are not double-counted);
@@ -80,7 +80,7 @@ Current scope is **daily/end-of-day demand**, not per-shift demand.
 
 The 440/460/480-minute options increase available capacity and carry policy cost; they do not create shift-level demand checkpoints. When downtime splits one nominal shift into multiple effective solver windows, overtime accounting maps scheduled work back to the nominal shift by clock time before charging a tier.
 
-The supplied discussion also considers rewarding production above demand up to a coverage target. That is not enabled yet. `coverage_policy.enabled: true` deliberately fails fast because physically correct surplus requires the complete upstream route, aging, inventory/material and storage/expiry logic.
+Optional route-safe surplus production is available through `production_utility_policy`. It expands a finite production target before normal route generation, so any surplus includes its upstream route, aging and precedence requirements. Customer demand stays separate from this optional capacity-filling target.
 
 ## Quick start
 
