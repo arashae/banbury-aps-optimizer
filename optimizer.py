@@ -188,6 +188,13 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     complexity = estimate_exact_complexity(plant, working)
     selected_engine = engine
 
+    if bool(working.get("production_utility_policy", {}).get("enabled", False)) and engine == "milp":
+        raise ValueError(
+            "engine=milp is not compatible with production_utility_policy: "
+            "MILP v4 optimizes the frozen legacy scalar objective. Use engine=auto "
+            "or engine=hybrid with objective_mode=hierarchical_v3."
+        )
+
     hierarchical = objective_mode in {
         "hierarchical",
         "hierarchical_v2",
