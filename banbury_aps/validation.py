@@ -20,10 +20,22 @@ def validate_result(
     """Independently validate a candidate schedule against operational constraints."""
     jobs, precedence, _, generation_warnings = generate_jobs(plant, scenario)
     job_map = {job.id: job for job in jobs}
-    scheduled = {row["job_id"]: row for row in result.schedule}
-    unscheduled = {row["job_id"] for row in result.unscheduled}
     errors: List[Dict[str, Any]] = []
     warnings: List[str] = list(generation_warnings)
+    scheduled = {}
+    for index, row in enumerate(result.schedule):
+        job_id = row.get("job_id")
+        if not job_id:
+            errors.append({"rule": "scheduled_job_id_missing", "row_index": index})
+            continue
+        scheduled[str(job_id)] = row
+    unscheduled = set()
+    for index, row in enumerate(result.unscheduled):
+        job_id = row.get("job_id")
+        if not job_id:
+            errors.append({"rule": "unscheduled_job_id_missing", "row_index": index})
+            continue
+        unscheduled.add(str(job_id))
 
     if len(scheduled) != len(result.schedule):
         errors.append({"rule": "duplicate_scheduled_job_id"})
@@ -70,6 +82,11 @@ def validate_result(
         if int(row.get("qty_batches", row.get("qty", 0)) or 0) != job.qty:
             errors.append({"rule": "row_quantity", "job_id": job_id,
                            "actual": row.get("qty_batches", row.get("qty")), "expected": job.qty})
+        required_fields = ("machine", "start_sec", "end_sec")
+        missing_fields = [field for field in required_fields if field not in row]
+        if missing_fields:
+            errors.append({"rule": "scheduled_row_fields", "job_id": job_id, "missing": missing_fields})
+            continue
         machine = row["machine"]
         start = float(row["start_sec"])
         end = float(row["end_sec"])
@@ -143,7 +160,10 @@ def validate_result(
 
     for machine in plant["machines"]:
         rows = sorted(
-            [row for row in result.schedule if row["machine"] == machine],
+            [
+                row for row in result.schedule
+                if row.get("machine") == machine and str(row.get("job_id", "")) in job_map
+            ],
             key=lambda row: float(row["start_sec"]),
         )
         for left, right in zip(rows, rows[1:]):
