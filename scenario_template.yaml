@@ -5,11 +5,12 @@ allow_unmet: true
 engine: auto
 
 # Operational objective policy ---------------------------------------------------
-# hierarchical_v2 uses a strict lexicographic comparison:
-# 1) service shortage, 2) worst normalized shortage, 3) tardiness,
-# 4) shift-extension cost, 5) emergency/soft-policy use,
-# 6) sequence/stability terms. Later terms cannot compensate earlier ones.
-objective_mode: hierarchical_v2
+# hierarchical_v3 uses a strict lexicographic comparison:
+# 1) service shortage, 2) worst normalized shortage, 3) production utility,
+# 4) tardiness, 5) shift-extension cost, 6) emergency/C-contamination/weighing
+# soft-policy use, then stability, setup and makespan. Later terms cannot
+# compensate an earlier service, fairness or production-utility component.
+objective_mode: hierarchical_v3
 hierarchical_candidate_runs: 10
 hierarchical_restarts_per_candidate: 8
 # Exact MILP v4 still optimizes the legacy weighted scalar objective.
@@ -119,13 +120,18 @@ usable_inventory: {}
 due_by_product_sec: {}
 # Example: {JKU: 50000}
 
-# Coverage / surplus production --------------------------------------------------
-# Deliberately disabled in v2.2. Turning this on currently fails fast because a
-# route-safe surplus decision must create upstream Master stages + aging/inventory
-# consistently; simply producing extra Final batches would be physically wrong.
-coverage_policy:
+# Production utility / route-safe surplus ----------------------------------------
+# Optional capacity-filling production. When enabled, the model expands each
+# product into complete Master->Final routes up to a finite cap; it never creates
+# Final-only surplus. First surplus band has higher marginal utility, then a lower
+# but still positive utility after its target.
+production_utility_policy:
   enabled: false
-  target_days: 2.0
+  max_production_multiplier: 1.50
+  max_production_by_product: {}
+  target_surplus_by_product: {}
+  surplus_to_target_value: 0.25
+  surplus_beyond_target_value: 0.05
 
 # Material/weighing readiness abstraction.
 release_by_compound_sec: {}
