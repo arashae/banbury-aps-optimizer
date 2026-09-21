@@ -170,7 +170,7 @@ def _hierarchical_hybrid(
         "restarts_per_candidate": per_candidate,
         "evaluated_candidates": total_candidates,
         "selection_semantics": (
-            "Every constructive restart is independently evaluated by hierarchical_v2; "
+            "Every constructive restart is independently evaluated by hierarchical_v2/v3; "
             "no restart is pre-eliminated by the legacy scalar objective."
         ),
         "selected_key": list(selected_key),
@@ -191,6 +191,7 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     hierarchical = objective_mode in {
         "hierarchical",
         "hierarchical_v2",
+        "hierarchical_v3",
         "lexicographic",
         "lexicographic_v2",
     }
