@@ -25,6 +25,7 @@ def service_shortage(
     scenario: Mapping[str, Any],
     schedule: Sequence[Mapping[str, Any]] | None = None,
     jobs_by_id: Mapping[str, Any] | None = None,
+    plant: Mapping[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """Measure customer shortage at the Final stage, without double counting routes.
 
@@ -33,7 +34,17 @@ def service_shortage(
     optional lot unscheduled must not look like missing customer demand.
     """
     demand = _service_demand(scenario)
-    produced = {product: 0 for product in demand}
+    # Accepted Final inventory was netted during route generation. It is already
+    # available to customer service and must be credited in the same KPI.
+    final_inventory = {product: 0 for product in demand}
+    if plant is not None:
+        routes = plant.get("routes", {}) if isinstance(plant, Mapping) else {}
+        usable = scenario.get("usable_inventory", {})
+        for product in demand:
+            route = routes.get(product, [])
+            if route:
+                final_inventory[product] = max(0, int(usable.get(route[-1], 0) or 0))
+    produced = dict(final_inventory)
     direct_short = 0
     rework_short = 0
 
@@ -97,7 +108,12 @@ def service_shortage(
         "direct_shortage_batches": direct_short,
         "rework_shortage_batches": rework_short,
         "total_service_shortage_batches": total_shortage,
-        "scheduled_final_by_product": produced,
+        "scheduled_final_by_product": {
+            product: max(0, produced.get(product, 0) - final_inventory.get(product, 0))
+            for product in demand
+        },
+        "usable_final_inventory_by_product": final_inventory,
+        "service_available_by_product": produced,
         "shortage_by_product": shortage_by_product,
         "surplus_by_product": surplus_by_product,
         "total_surplus_batches": sum(surplus_by_product.values()),
@@ -267,7 +283,7 @@ def hierarchical_objective(
     demand service, fairness, or production utility.
     """
     marked = mark_service_jobs(unscheduled, jobs_by_id)
-    shortage = service_shortage(marked, scenario, schedule, jobs_by_id)
+    shortage = service_shortage(marked, scenario, schedule, jobs_by_id, plant)
     utility = _production_utility(shortage, scenario)
     seq = _sequence_and_emergency_metrics(schedule, jobs_by_id, plant)
     stability = _stability_metrics(schedule, scenario)
