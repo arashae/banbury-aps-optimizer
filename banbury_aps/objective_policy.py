@@ -37,9 +37,24 @@ def service_shortage(
     direct_short = 0
     rework_short = 0
 
+    # Direct and rework requirements are demand-facing independently of whether
+    # routed Final output is measured from the completed schedule.
+    for row in unscheduled:
+        product = str(row.get("product", ""))
+        job_id = str(row.get("job_id", ""))
+        qty = _row_qty(row)
+        if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
+            direct_short += qty
+        elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
+            rework_short += qty
+
     if schedule is not None and jobs_by_id is not None:
+        seen_final_jobs = set()
         for row in schedule:
-            job = jobs_by_id.get(str(row.get("job_id", "")))
+            job_id = str(row.get("job_id", ""))
+            if job_id in seen_final_jobs:
+                continue
+            job = jobs_by_id.get(job_id)
             if job is None or str(getattr(job, "source", "")) != "route":
                 continue
             if int(getattr(job, "stage_index", 0)) != int(getattr(job, "stage_count", 1)) - 1:
@@ -47,6 +62,7 @@ def service_shortage(
             product = str(getattr(job, "product", row.get("product", "")))
             if product in produced:
                 produced[product] += int(getattr(job, "qty", _row_qty(row)))
+                seen_final_jobs.add(job_id)
     else:
         # Compatibility path for callers that only have unscheduled rows.
         produced = dict(demand)
@@ -57,9 +73,9 @@ def service_shortage(
             if qty <= 0:
                 continue
             if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
-                direct_short += qty
+                continue
             elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
-                rework_short += qty
+                continue
             elif bool(row.get("is_service_job", False)) and product in produced:
                 produced[product] -= qty
 
@@ -192,13 +208,13 @@ def _sequence_and_emergency_metrics(
             compound = str(getattr(job, "compound", ""))
             if str(getattr(job, "compound_type", "")) == "Master 2":
                 seen_heavy_since_master2 = False
-            if compound in heavy:
+            elif compound in heavy:
+                # The rule concerns a *second heavy* Master. Semi-heavy or other
+                # work neither satisfies the required Master-2 relief nor creates
+                # a violation on its own.
                 if seen_heavy_since_master2:
                     relief_violations += 1
                 seen_heavy_since_master2 = True
-            elif compound in semi_heavy and seen_heavy_since_master2:
-                # Semi-heavy does not provide the requested Master-2 weighing relief.
-                relief_violations += 1
 
     return {
         "emergency_batches": float(emergency),
