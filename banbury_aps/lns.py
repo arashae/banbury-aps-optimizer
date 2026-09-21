@@ -49,9 +49,10 @@ def _destroy_set(
     rng: random.Random,
     iteration: int,
     plant: Mapping[str, Any],
+    scenario: Mapping[str, Any],
 ) -> Tuple[str, List[str]]:
     """Select a related neighborhood; alternate urgency, setup and diversification."""
-    mutable = set(_mutable_ids(base, {}))
+    mutable = set(_mutable_ids(base, scenario))
     if not mutable:
         return "none", []
 
@@ -142,7 +143,9 @@ def improve_large_neighborhood(
     original_fixed = frozen_job_specs(scenario)
 
     for iteration in range(iterations):
-        mode, destroy = _destroy_set(incumbent, jobs_by_id, destroy_count, rng, iteration, plant)
+        mode, destroy = _destroy_set(
+            incumbent, jobs_by_id, destroy_count, rng, iteration, plant, scenario
+        )
         if not destroy:
             break
         destroy_ids = set(destroy)
