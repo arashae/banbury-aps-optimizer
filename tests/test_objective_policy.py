@@ -117,3 +117,50 @@ def test_shared_inventory_order_is_priority_then_due_then_original_order():
         "product_priority": {"HTU": 100, "ILU": 0, "IRU": 0},
     }
     assert list(order_shared_inventory_consumers(scenario)["demand_by_product"]) == ["HTU", "ILU", "IRU"]
+
+
+def test_usable_final_inventory_counts_toward_customer_service():
+    jobs = {"P__S1": _job("P__S1", "P", 15, 0, 1, compound="FINAL")}
+    scenario = {"demand_by_product": {"P": 20}, "usable_inventory": {"FINAL": 5}}
+    audit = hierarchical_objective(
+        [{"job_id": "P__S1", "machine": "A", "end_sec": 10}],
+        [], jobs, {"rules": {}, "routes": {"P": ["MASTER", "FINAL"]}}, scenario,
+    )
+    assert audit.metrics["total_service_shortage_batches"] == 0
+    assert audit.metrics["usable_final_inventory_by_product"] == {"P": 5}
+    assert audit.metrics["scheduled_final_by_product"] == {"P": 15}
+
+
+def test_unscheduled_direct_requirement_is_not_hidden_by_routed_schedule():
+    jobs = {"P__S1": _job("P__S1", "P", 20, 0, 1)}
+    audit = hierarchical_objective(
+        [{"job_id": "P__S1", "machine": "A", "end_sec": 10}],
+        [{"job_id": "DIRECT__X", "product": "DIRECT:X", "qty": 3}],
+        jobs, {"rules": {}}, {"demand_by_product": {"P": 20}},
+    )
+    assert audit.metrics["direct_shortage_batches"] == 3
+    assert audit.metrics["total_service_shortage_batches"] == 3
+
+
+def test_master2_relief_is_required_only_between_two_heavy_masters():
+    jobs = {
+        "H1": _job("H1", "P", 1, 0, 1, compound="H1", compound_type="Master 1"),
+        "S": _job("S", "P", 1, 0, 1, compound="S", compound_type="Master 1"),
+        "H2": _job("H2", "P", 1, 0, 1, compound="H2", compound_type="Master 1"),
+        "M2": _job("M2", "P", 1, 0, 1, compound="M2", compound_type="Master 2"),
+    }
+    plant = {"rules": {"weighing_heavy_masters": ["H1", "H2"], "weighing_semi_heavy_masters": ["S"]}}
+    without_relief = hierarchical_objective(
+        [{"job_id": "H1", "machine": "A", "start_sec": 0, "end_sec": 1},
+         {"job_id": "S", "machine": "A", "start_sec": 2, "end_sec": 3},
+         {"job_id": "H2", "machine": "A", "start_sec": 4, "end_sec": 5}],
+        [], jobs, plant, {"demand_by_product": {"P": 0}},
+    )
+    with_relief = hierarchical_objective(
+        [{"job_id": "H1", "machine": "A", "start_sec": 0, "end_sec": 1},
+         {"job_id": "M2", "machine": "A", "start_sec": 2, "end_sec": 3},
+         {"job_id": "H2", "machine": "A", "start_sec": 4, "end_sec": 5}],
+        [], jobs, plant, {"demand_by_product": {"P": 0}},
+    )
+    assert without_relief.metrics["weighing_relief_violations"] == 1
+    assert with_relief.metrics["weighing_relief_violations"] == 0
