@@ -3,7 +3,12 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 
-def _add(errors: List[Dict[str, Any]], rule: str, detail: str, **context: Any) -> None:
+def _add(
+    errors: List[Dict[str, Any]],
+    rule: str,
+    detail: str,
+    **context: Any,
+) -> None:
     errors.append({"rule": rule, "detail": detail, **context})
 
 
@@ -25,6 +30,61 @@ def validate_inputs(
 
     if horizon <= 0:
         _add(errors, "horizon", "horizon_sec must be positive", value=horizon)
+
+    # Basic temporal/solver controls. Soft due dates may lie beyond the horizon,
+    # but negative clock values are not meaningful in the scenario time axis.
+    for field in ("default_due_sec", "direct_due_sec"):
+        if field in scenario and scenario[field] is not None:
+            value = float(scenario[field])
+            if value < 0:
+                _add(
+                    errors,
+                    "due_time",
+                    f"{field} cannot be negative",
+                    field=field,
+                    value=value,
+                )
+
+    if scenario.get("solver_time_limit_sec") is not None:
+        value = float(scenario["solver_time_limit_sec"])
+        if value <= 0:
+            _add(
+                errors,
+                "solver_time_limit",
+                "solver_time_limit_sec must be positive",
+                value=value,
+            )
+
+    if scenario.get("mip_rel_gap") is not None:
+        value = float(scenario["mip_rel_gap"])
+        if value < 0:
+            _add(
+                errors,
+                "mip_rel_gap",
+                "mip_rel_gap cannot be negative",
+                value=value,
+            )
+
+    for field in ("exact_job_threshold", "exact_arc_threshold"):
+        if scenario.get(field) is not None:
+            value = int(scenario[field])
+            if value < 0:
+                _add(
+                    errors,
+                    "solver_threshold",
+                    f"{field} cannot be negative",
+                    field=field,
+                    value=value,
+                )
+
+    freeze = scenario.get("freeze_until_sec")
+    if freeze is not None and float(freeze) < 0:
+        _add(
+            errors,
+            "freeze_boundary",
+            "freeze_until_sec cannot be negative",
+            value=freeze,
+        )
 
     # Plant master-data integrity.
     if not machines:
@@ -65,7 +125,12 @@ def validate_inputs(
 
     for product, route in routes.items():
         if not isinstance(route, list) or not route:
-            _add(errors, "route", "route must be a non-empty list", product=product)
+            _add(
+                errors,
+                "route",
+                "route must be a non-empty list",
+                product=product,
+            )
             continue
         for compound in route:
             if compound not in compounds:
@@ -137,7 +202,10 @@ def validate_inputs(
     for machine in machines:
         windows = sorted(
             scenario.get("shifts", {}).get(machine, []),
-            key=lambda row: (float(row.get("start_sec", 0)), float(row.get("end_sec", 0))),
+            key=lambda row: (
+                float(row.get("start_sec", 0)),
+                float(row.get("end_sec", 0)),
+            ),
         )
         previous_end = None
         for index, row in enumerate(windows):
@@ -174,7 +242,9 @@ def validate_inputs(
                 )
             previous_end = max(previous_end or end, end)
 
-        for index, block in enumerate(scenario.get("machine_downtime", {}).get(machine, [])):
+        for index, block in enumerate(
+            scenario.get("machine_downtime", {}).get(machine, [])
+        ):
             if isinstance(block, dict):
                 start = float(block.get("start_sec", 0))
                 end = float(block.get("end_sec", 0))
@@ -234,7 +304,9 @@ def validate_inputs(
         "direct_requirements": scenario.get("direct_requirements", {}),
         "release_by_compound_sec": scenario.get("release_by_compound_sec", {}),
         "line_rework_requested": scenario.get("line_rework_requested", {}),
-        "main_compound_planned_batches": scenario.get("main_compound_planned_batches", {}),
+        "main_compound_planned_batches": scenario.get(
+            "main_compound_planned_batches", {}
+        ),
     }
     for field, mapping in compound_maps.items():
         for compound, value in mapping.items():
@@ -282,6 +354,66 @@ def validate_inputs(
                 value=due,
             )
 
+    # Surplus expansion currently happens before route generation. Shared usable
+    # intermediate inventory is consumed deterministically during route generation,
+    # not jointly allocated inside the optimizer. If a surplus-expanded product and
+    # another service product share positive usable stock, optional surplus could
+    # otherwise reserve stock that should remain available to customer service.
+    # Until shared-stock allocation becomes an endogenous exact decision, reject
+    # that unsafe combination rather than silently violating service-first policy.
+    if bool(scenario.get("production_utility_policy", {}).get("enabled", False)):
+        service = {
+            str(product): int(quantity)
+            for product, quantity in scenario.get(
+                "_service_demand_by_product",
+                scenario.get("demand_by_product", {}),
+            ).items()
+        }
+        production_target = {
+            str(product): int(quantity)
+            for product, quantity in scenario.get("demand_by_product", {}).items()
+        }
+        surplus_products = {
+            product
+            for product, demand in service.items()
+            if production_target.get(product, demand) > demand
+        }
+        usable = scenario.get("usable_inventory", {})
+        if surplus_products:
+            demanded_products = {
+                product
+                for product, demand in service.items()
+                if demand > 0 and product in routes
+            }
+            for compound, raw_quantity in usable.items():
+                quantity = float(raw_quantity)
+                if quantity <= 0:
+                    continue
+                consumers = sorted(
+                    product
+                    for product in demanded_products
+                    if compound in routes.get(product, [])
+                )
+                if len(consumers) < 2:
+                    continue
+                if not any(
+                    product in surplus_products for product in consumers
+                ):
+                    continue
+                _add(
+                    errors,
+                    "surplus_shared_inventory",
+                    "route-safe surplus with positive shared usable intermediate "
+                    "inventory is not yet safe: shared allocation is preprocessing, "
+                    "so optional surplus could reserve stock needed for service",
+                    compound=compound,
+                    usable_quantity=quantity,
+                    consumers=consumers,
+                    surplus_products=sorted(
+                        set(consumers) & surplus_products
+                    ),
+                )
+
     return {
         "valid": not errors,
         "error_count": len(errors),
@@ -300,4 +432,6 @@ def assert_valid_inputs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> None
     )
     if report["error_count"] > 5:
         preview += f"; +{report['error_count'] - 5} more"
-    raise ValueError(f"Invalid Banbury APS input ({report['error_count']} error(s)): {preview}")
+    raise ValueError(
+        f"Invalid Banbury APS input ({report['error_count']} error(s)): {preview}"
+    )
