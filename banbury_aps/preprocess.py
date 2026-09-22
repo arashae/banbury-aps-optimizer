@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
@@ -18,6 +19,16 @@ def _strict_bool(value: Any, field: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{field} must be a boolean")
     return value
+
+
+def _finite_float(value: Any, field: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field} must be a finite number")
+    return parsed
 
 
 def _mapping_field(scenario: Mapping[str, Any], field: str) -> Mapping[str, Any]:
@@ -122,15 +133,28 @@ def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, i
 
 def baseline_job_map(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     raw = scenario.get("baseline_schedule", scenario.get("baseline_jobs", {}))
-    if not raw:
-        return {}
     if isinstance(raw, dict):
-        return {str(key): dict(value) for key, value in raw.items()}
-    if isinstance(raw, list):
         out: Dict[str, Dict[str, Any]] = {}
-        for row in raw:
-            if isinstance(row, dict) and "job_id" in row:
-                out[str(row["job_id"])] = dict(row)
+        for key, value in raw.items():
+            if not isinstance(value, Mapping):
+                raise ValueError(
+                    f"baseline_schedule[{key!r}] must be a mapping"
+                )
+            out[str(key)] = dict(value)
+        return out
+    if isinstance(raw, list):
+        out = {}
+        for index, row in enumerate(raw):
+            if not isinstance(row, Mapping):
+                raise ValueError(
+                    f"baseline_schedule[{index}] must be a job-row mapping"
+                )
+            job_id = str(row.get("job_id", ""))
+            if not job_id:
+                raise ValueError(
+                    f"baseline_schedule[{index}] is missing job_id"
+                )
+            out[job_id] = dict(row)
         return out
     raise ValueError("baseline_schedule must be a mapping or list of job rows")
 
@@ -140,16 +164,31 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     fixed_raw = scenario.get("fixed_jobs", {})
     if not isinstance(fixed_raw, Mapping):
         raise ValueError("fixed_jobs must be a mapping")
-    fixed = {
-        str(key): dict(value) for key, value in fixed_raw.items()
-    }
+    fixed: Dict[str, Dict[str, Any]] = {}
+    for key, value in fixed_raw.items():
+        if not isinstance(value, Mapping):
+            raise ValueError(f"fixed_jobs[{key!r}] must be a mapping")
+        fixed[str(key)] = dict(value)
+
     freeze = scenario.get("freeze_until_sec")
     if freeze is None:
         return fixed
 
-    freeze = float(freeze)
+    freeze_value = _finite_float(freeze, "freeze_until_sec")
+    if freeze_value < 0:
+        raise ValueError("freeze_until_sec cannot be negative")
+    if "horizon_sec" in scenario:
+        horizon = _finite_float(scenario.get("horizon_sec"), "horizon_sec")
+        if horizon > 0 and freeze_value > horizon:
+            raise ValueError("freeze_until_sec cannot exceed horizon_sec")
+
     for job_id, spec in baseline_job_map(scenario).items():
-        if "start_sec" not in spec or float(spec["start_sec"]) >= freeze:
+        if "start_sec" not in spec:
+            continue
+        baseline_start = _finite_float(
+            spec["start_sec"], f"baseline_schedule[{job_id!r}].start_sec"
+        )
+        if baseline_start >= freeze_value:
             continue
         # Preserve the full operational identity of a frozen baseline job. A
         # start/machine-only copy allowed a changed lot with the same generated
@@ -157,7 +196,9 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         target = fixed.setdefault(job_id, {})
         for field, value in spec.items():
             target.setdefault(field, value)
-        target["start_sec"] = float(target["start_sec"])
+        target["start_sec"] = _finite_float(
+            target["start_sec"], f"fixed_jobs[{job_id!r}].start_sec"
+        )
     return fixed
 
 
@@ -179,8 +220,10 @@ def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
     backward compatible with the previous scenario order.
     """
     raw = scenario.get("demand_by_product", {})
-    if not isinstance(raw, dict) or len(raw) <= 1:
-        return dict(raw) if isinstance(raw, dict) else raw
+    if not isinstance(raw, dict):
+        raise ValueError("demand_by_product must be a mapping")
+    if len(raw) <= 1:
+        return dict(raw)
 
     priorities = scenario.get("product_priority", {})
     if not isinstance(priorities, dict):
@@ -195,20 +238,30 @@ def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
     def _priority(product: str) -> float:
         value = priorities.get(product, 0)
         try:
-            return float(value)
+            parsed = float(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"product_priority[{product!r}] must be numeric, got {value!r}"
             ) from exc
+        if not math.isfinite(parsed):
+            raise ValueError(
+                f"product_priority[{product!r}] must be finite, got {value!r}"
+            )
+        return parsed
 
     def _due(product: str) -> int:
         value = due_by_product.get(product, default_due)
         try:
-            return int(value)
+            parsed = float(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 f"due_by_product_sec[{product!r}] must be an integer-like value, got {value!r}"
             ) from exc
+        if not math.isfinite(parsed) or abs(parsed - round(parsed)) > 1e-9:
+            raise ValueError(
+                f"due_by_product_sec[{product!r}] must be a finite integer-like value, got {value!r}"
+            )
+        return int(round(parsed))
 
     ordered_products = sorted(
         raw,
