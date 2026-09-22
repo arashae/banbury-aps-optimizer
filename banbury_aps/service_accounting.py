@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict
 
@@ -39,6 +40,53 @@ def final_stage_coefficient(
             f"Invalid final-stage coefficient for {product}/{final_compound}: {value!r}"
         )
     return value
+
+
+def assert_solver_service_accounting_supported(
+    plant: Mapping[str, Any], scenario: Mapping[str, Any]
+) -> None:
+    """Fail fast on service cases not yet modeled identically by every solver path.
+
+    The independent audit already supports these cases, but staged MILP v5 and the
+    service-first constructive heuristic are being migrated to the same
+    final-equivalent accounting. Until that migration is complete, silently solving
+    an unsupported edge case would be worse than rejecting it explicitly.
+    """
+    demand = service_demand(scenario)
+    routes = plant.get("routes", {}) if isinstance(plant, Mapping) else {}
+    usable = scenario.get("usable_inventory", {})
+
+    finals_to_products: Dict[str, list[str]] = defaultdict(list)
+    for product in demand:
+        route = routes.get(product, []) if isinstance(routes, Mapping) else []
+        if not route:
+            continue
+        coefficient = final_stage_coefficient(product, plant)
+        if abs(coefficient - 1.0) > 1e-12:
+            raise ValueError(
+                "Current exact/heuristic solver service balance requires a unit "
+                "Final-stage route coefficient. The independent audit supports "
+                f"final-equivalent conversion, but solver-native support is not "
+                f"yet complete for {product}: coefficient={coefficient}."
+            )
+        finals_to_products[str(route[-1])].append(product)
+
+    for final_compound, products in finals_to_products.items():
+        if len(products) < 2:
+            continue
+        try:
+            quantity = float(usable.get(final_compound, 0) or 0)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"usable_inventory[{final_compound!r}] must be numeric"
+            ) from exc
+        if quantity > 0:
+            raise ValueError(
+                "Positive usable Final inventory shared by multiple demanded "
+                "products is not yet solver-native and could be double-counted by "
+                "the exact/heuristic service balance. Final compound "
+                f"{final_compound} is shared by: {', '.join(sorted(products))}."
+            )
 
 
 def _is_route_final(job: Any) -> bool:
