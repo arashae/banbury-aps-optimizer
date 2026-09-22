@@ -105,3 +105,47 @@ This separation preserves the current route-overlap/aging/precedence proof struc
 ## 4. Replanning / frozen jobs
 
 Generated job IDs remain deterministic for a fixed input state and lot-sizing policy. Changing min/max lot-size rules can change the number or identity of generated lots. Therefore a replan with frozen baseline jobs must use the same active lot-sizing policy unless operations intentionally accepts a new plan identity outside the freeze horizon.
+
+## 5. Implementation map
+
+The behavior is intentionally centralized:
+
+- `banbury_aps/preprocess.py`
+  - `merge_contiguous_windows(...)` merges only touching/overlapping availability;
+  - `effective_shifts(...)` subtracts downtime first, then applies continuous merging when compatible with extension-tier accounting.
+- `banbury_aps/lot_sizing.py`
+  - `lot_size_bounds(...)` resolves global/per-compound minimum and maximum quantities while preserving plant/calendar hard maxima;
+  - `adaptive_split_qty(...)` computes the minimum-job exact bounded integer partition.
+- `banbury_aps/core.py`
+  - route jobs, direct requirements and line-rework jobs all call the same adaptive lot-sizing layer.
+- `scenario_template.yaml`
+  - documents the supported configuration contract.
+
+No change is made to the 13-level `hierarchical_v3` ordering. The generated job universe is changed before the existing scheduling model is built.
+
+## 6. Regression coverage and evidence
+
+Focused regressions live in:
+
+```text
+tests/test_continuous_windows_and_lot_sizing.py
+```
+
+They cover:
+
+1. a job crossing a touching bookkeeping boundary;
+2. a real downtime interval remaining a hard gap;
+3. remainder rebalancing (`22 -> 10,7,5` under bounds `5..10`);
+4. compound-specific bounds;
+5. explicit failure for an impossible bounded partition;
+6. legacy max-only splitting when the policy is disabled.
+
+The tests are part of the repository, but test presence is not equivalent to executed CI evidence. The feature merge did not produce a usable hosted Actions run/status, so no hosted full-suite pass is claimed for that commit. Production/release evidence still requires an actually executed trusted regression run.
+
+## 7. Persian reference
+
+The Persian companion specification is:
+
+```text
+docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md
+```
