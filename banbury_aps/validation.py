@@ -56,6 +56,7 @@ def _identity_errors(
     row: Mapping[str, Any],
     job: Any,
     prefix: str,
+    require_stage: bool = True,
 ) -> None:
     expected_text = {
         "compound": str(job.compound),
@@ -73,17 +74,18 @@ def _identity_errors(
                 }
             )
 
-    expected_stage = int(job.stage_index) + 1
-    actual_stage = _integer_like(row.get("stage"))
-    if actual_stage != expected_stage:
-        errors.append(
-            {
-                "rule": f"{prefix}_stage",
-                "job_id": job_id,
-                "actual": row.get("stage"),
-                "expected": expected_stage,
-            }
-        )
+    if require_stage or "stage" in row:
+        expected_stage = int(job.stage_index) + 1
+        actual_stage = _integer_like(row.get("stage"))
+        if actual_stage != expected_stage:
+            errors.append(
+                {
+                    "rule": f"{prefix}_stage",
+                    "job_id": job_id,
+                    "actual": row.get("stage"),
+                    "expected": expected_stage,
+                }
+            )
 
     quantity_value = row.get("qty_batches", row.get("qty"))
     actual_quantity = _integer_like(quantity_value)
@@ -220,6 +222,7 @@ def validate_result(
             row=row,
             job=job,
             prefix="unscheduled_row",
+            require_stage=False,
         )
         if bool(job.mandatory):
             errors.append(
@@ -230,9 +233,6 @@ def validate_result(
                 }
             )
 
-    # Only numerically sane scheduled rows are allowed into sequence/precedence
-    # checks. Invalid rows have already been rejected above/below and must not make
-    # the validator itself crash while sorting or doing arithmetic.
     numeric_rows: Dict[str, Dict[str, Any]] = {}
 
     for job_id, row in scheduled.items():
