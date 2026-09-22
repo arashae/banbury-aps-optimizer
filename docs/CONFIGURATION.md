@@ -1,4 +1,4 @@
-# Configuration Reference — v2.2
+# Configuration Reference — v2.4
 
 This document describes the public configuration contract. `plant.yaml` contains slow-changing plant/process truth; scenario YAML contains run-specific state and operational/solver policy.
 
@@ -27,14 +27,15 @@ This document describes the public configuration contract. `plant.yaml` contains
 - `c_normal_compounds`, `c_line_rework_compounds` — C-line policy.
 - `duration_fallback_sec` — explicitly provisional processing-time fallbacks.
 - `eligibility_overrides` — highest-priority manual machine eligibility override.
-- `avoid_consecutive_on_A` — soft sequence preference.
+- `weighing_heavy_masters` / `weighing_semi_heavy_masters` — soft weighing classifications.
+- `c_contamination_penalty_compounds` — C contamination metric set.
 - `line_rework_daily_fraction` — line-rework cap fraction.
 
 ## Legacy objective weights
 
-`objective_weights` are still used by the legacy weighted exact/heuristic internals and historical benchmarks.
+`objective_weights` remain relevant to `legacy_weighted`, the fast constructive heuristic's internal placement signals, and historical benchmark diagnostics.
 
-They are **not** the ordering mechanism for the operational `hierarchical_v2` policy.
+They are **not** the ordering mechanism for the operational `hierarchical_v3` policy. Exact v5 and policy-native improvement use the explicit lexicographic stages instead.
 
 ---
 
@@ -52,31 +53,111 @@ All times are seconds from scenario start.
 ### Recommended operational mode
 
 ```yaml
-objective_mode: hierarchical_v2
+objective_mode: hierarchical_v3
 ```
 
-Strict lexicographic service-first comparison.
+Strict lexicographic comparison in this order:
 
-### Historical/exact benchmark mode
+1. total service shortage;
+2. maximum normalized shortage;
+3. negative production utility;
+4. tardiness;
+5. extension cost;
+6. emergency assignment;
+7. C contamination;
+8. weighing-relief violation;
+9. heavy adjacency;
+10. baseline machine changes;
+11. baseline start deviation;
+12. setup;
+13. makespan.
+
+### Historical benchmark mode
 
 ```yaml
 objective_mode: legacy_weighted
 ```
 
-Required when reproducing old scalar objective numbers.
+Use only when reproducing historical scalar objective behavior.
 
-## Solver controls
+## Solver engine
 
-- `engine`: `auto`, `milp`, `heuristic`, `hybrid`/aliases.
-- `exact_job_threshold`
-- `exact_arc_threshold`
-- `solver_time_limit_sec`
-- `mip_rel_gap`
+```yaml
+engine: auto
+```
+
+Supported values:
+
+- `auto` — complexity-aware routing;
+- `milp` — explicit exact backend selected by objective mode;
+- `heuristic` — direct gap-insertion constructor;
+- `hybrid` / `matheuristic` / `local` — large-instance improvement portfolio.
+
+Exact dispatch semantics:
+
+- hierarchical/lexicographic mode + `milp` → staged MILP v5;
+- `legacy_weighted` + `milp` → frozen MILP v4;
+- `auto` uses the same distinction but applies size thresholds first.
+
+## Auto exact-size controls
+
+- `exact_job_threshold` — maximum generated jobs for auto exact routing.
+- `exact_arc_threshold` — maximum estimated directed sequence arcs for auto exact routing.
+
+Both thresholds must pass before `auto` uses an exact backend.
+
+## Shared solve budget
+
+- `solver_time_limit_sec` — wall-clock budget for one solve request.
+
+For v5 the budget is shared across all lexicographic stages; it is not reset per stage.
+
+## Legacy MILP control
+
+- `mip_rel_gap` — v4 legacy MIP gap target.
+
+## Exact v5 proof controls
+
+```yaml
+lexicographic_mip_rel_gap: 0.0
+lexicographic_proof_gap: 1.0e-9
+lexicographic_fix_tolerance: 1.0e-7
+allow_approximate_lexicographic_proof: false
+```
+
+Meaning:
+
+- `lexicographic_mip_rel_gap` — gap requested from HiGHS at each v5 stage;
+- `lexicographic_proof_gap` — maximum reported gap accepted by the APS layer as a proved stage;
+- `lexicographic_fix_tolerance` — numerical tolerance used when fixing an achieved stage optimum before solving the next stage;
+- `allow_approximate_lexicographic_proof` — when false, v5 defaults to a zero requested relative gap even if the legacy `mip_rel_gap` is nonzero.
+
+Operational default should remain proof-oriented. If approximate stage closure is deliberately enabled, report that configuration alongside the result.
+
+## Exact status semantics
+
+- `OPTIMAL_LEXICOGRAPHIC` — all policy stages reached and proved under the configured criterion.
+- `LEXICOGRAPHIC_LIMIT_REACHED` — feasible incumbent/partial proof only; lower-priority stages after the unproved stage are not optimized.
+- `lexicographic_stages` in result KPIs records per-stage value/status/gap/time/proof.
+
+## Heuristic construction controls
+
 - `heuristic_restarts`
 - `heuristic_lookahead_sec`
 - `heuristic_seed`
 - `hierarchical_candidate_runs`
 - `hierarchical_restarts_per_candidate`
+
+For hierarchical hybrid search:
+
+```text
+evaluated_candidates = hierarchical_candidate_runs * hierarchical_restarts_per_candidate
+```
+
+Every completed restart is evaluated by the operational v3 key.
+
+## Policy-native local-search controls
+
 - `local_search_enabled`
 - `local_search_radius`
 - `local_search_passes`
@@ -85,31 +166,60 @@ Required when reproducing old scalar objective numbers.
 - `pair_swap_passes`
 - `pair_swap_max_distance`
 
-### Hierarchical candidate semantics
+In hierarchical mode, relocation/cross-machine and pair-swap candidates are selected directly by `hierarchical_v3`. In `legacy_weighted` mode, the frozen legacy scalar search is retained for reproducibility.
 
-For `hierarchical_v2`, the two hierarchical sampling parameters define the total number of independently ranked constructive candidates:
+## LNS controls
 
-`evaluated_candidates = hierarchical_candidate_runs * hierarchical_restarts_per_candidate`
+- `lns_enabled`
+- `lns_iterations`
+- `lns_destroy_fraction`
+- `lns_seed`
 
-Each restart is evaluated directly by the operational lexicographic objective; it is not pre-filtered by the legacy scalar score.
+LNS is off by default for immediate replanning. Every repair candidate must preserve or improve the full hierarchical key before acceptance.
 
-## Demand
+---
 
-- `demand_by_product` — current daily/end-of-day demand.
+# 3. Demand, inventory and production target
+
+## Customer demand
+
+- `demand_by_product` — current daily/end-of-day customer demand.
 - `due_by_product_sec` — optional product-specific ready-by time.
-- `product_priority` — business priority for shared-inventory allocation; larger value first.
+- `product_priority` — business priority used when several routes compete for shared usable inventory; larger value first.
 
-Current model scope is daily demand, not explicit demand-per-shift checkpoints.
+Current scope is daily/end-of-day demand, not explicit demand-per-shift checkpoints.
 
 ## Inventory
 
-- `usable_inventory` — only accepted/aged/available inventory.
+- `usable_inventory` — only accepted, aged and available inventory.
 
-Shared inventory is consumed according to:
+Shared inventory is allocated deterministically by:
 
-1. higher product priority;
-2. earlier due time;
-3. original demand order.
+1. higher `product_priority`;
+2. earlier product due time;
+3. original input order.
+
+This is an explicit preprocessing policy, not a claim of globally optimized shared-stock allocation.
+
+## Route-safe surplus / production utility
+
+```yaml
+production_utility_policy:
+  enabled: false
+  max_production_multiplier: 1.50
+  max_production_by_product: {}
+  target_surplus_by_product: {}
+  surplus_to_target_value: 0.25
+  surplus_beyond_target_value: 0.05
+```
+
+When enabled, original customer demand is preserved separately and the production target is expanded to a finite cap before normal route generation. Optional surplus therefore carries the same upstream route/aging/precedence structure as normal production.
+
+Exact v5 maximizes the configured piecewise-linear surplus utility only after shortage and shortage fairness have been fixed.
+
+---
+
+# 4. Materials and special requirements
 
 ## Materials/readiness
 
@@ -125,9 +235,13 @@ These are the current abstractions for weighing/material readiness.
 - `line_rework_requested`
 - `main_compound_planned_batches`
 
-## Machine availability
+Missed direct/rework work contributes to total service shortage but not to the routed-product fairness denominator.
 
-### Nominal shifts
+---
+
+# 5. Machine availability
+
+## Nominal shifts
 
 ```yaml
 shifts:
@@ -135,7 +249,7 @@ shifts:
     - {start_sec: 0, end_sec: 25200}
 ```
 
-### Downtime
+## Downtime
 
 ```yaml
 machine_downtime:
@@ -144,11 +258,9 @@ machine_downtime:
   C: []
 ```
 
-Downtime is subtracted from the capacity calendar before solving and may split one nominal shift into several effective windows.
+Downtime is subtracted before solving and may split one nominal shift into several effective windows.
 
 ## Shift-extension policy
-
-Optional 420/440/460/480-minute capacity tiers:
 
 ```yaml
 shift_extension_policy:
@@ -160,9 +272,9 @@ shift_extension_policy:
     - {extra_sec: 3600, cost: 3, label: overlap_plus_cooperation_480}
 ```
 
-The example costs are relative placeholders unless the plant provides calibrated values.
+The example costs are relative placeholders unless the plant supplies calibrated values.
 
-Important implementation detail: when downtime splits a nominal shift, overtime usage is mapped back to the nominal shift **by clock time**, not by the effective solver-facing shift index.
+When downtime splits a nominal shift, both the policy audit and exact v5 map effective windows back to the nominal shift by clock time. Exact v5 internalizes tier choice/cost at the extension-cost stage.
 
 ## Emergency switches
 
@@ -171,7 +283,9 @@ Important implementation detail: when downtime splits a nominal shift, overtime 
 
 Keep false unless emergency routing is operationally authorized.
 
-## Replanning / schedule stability
+---
+
+# 6. Replanning / schedule stability
 
 - `baseline_schedule`
 - `freeze_until_sec`
@@ -179,41 +293,47 @@ Keep false unless emergency routing is operationally authorized.
 
 `baseline_schedule` can be either a mapping keyed by job ID or a list of schedule rows.
 
-Jobs beginning before `freeze_until_sec` are materialized as fixed jobs.
+Jobs beginning before `freeze_until_sec` are materialized as fixed jobs. Exact v5 and the hierarchical hybrid use the same prepared fixed/frozen state.
 
-## Coverage policy
+Baseline machine changes and start deviations are lower-priority lexicographic components; frozen commitments remain hard constraints.
 
-```yaml
-coverage_policy:
-  enabled: false
-```
+---
 
-This must remain false in v2.2. Enabling it intentionally fails fast until route-safe optional surplus generation exists.
-
-## Exact compatibility override
+# 7. Deprecated compatibility key
 
 ```yaml
 allow_legacy_exact_for_hierarchical: false
 ```
 
-Keep false operationally. If true, `auto` may use MILP v4 under a hierarchical scenario even though MILP v4 optimizes the legacy scalar objective. This option is for controlled research/diagnostic use, not an exact hierarchical-optimality claim.
+Pre-v5 releases used this switch to allow a hierarchical scenario to be routed to the mismatched v4 scalar exact solver. Auto mode no longer needs or uses that mismatch permission because hierarchical exact solving is implemented in v5.
+
+The key remains in the template only for backward-compatible scenario parsing.
 
 ---
 
-# 3. Example operational skeleton
+# 8. Example operational skeleton
 
 ```yaml
 horizon_sec: 86400
 default_due_sec: 86400
 allow_unmet: true
 engine: auto
-objective_mode: hierarchical_v2
+objective_mode: hierarchical_v3
+
+exact_job_threshold: 40
+exact_arc_threshold: 1800
+solver_time_limit_sec: 120
+lexicographic_mip_rel_gap: 0.0
+lexicographic_proof_gap: 1.0e-9
+lexicographic_fix_tolerance: 1.0e-7
+allow_approximate_lexicographic_proof: false
 
 heuristic_seed: 1405
-hierarchical_candidate_runs: 12
+hierarchical_candidate_runs: 10
 hierarchical_restarts_per_candidate: 8
 local_search_enabled: true
 pair_swap_enabled: true
+lns_enabled: false
 
 shift_extension_policy:
   enabled: false
@@ -223,8 +343,13 @@ shift_extension_policy:
     - {extra_sec: 2400, cost: 2, label: cooperation_460}
     - {extra_sec: 3600, cost: 3, label: overlap_plus_cooperation_480}
 
-coverage_policy:
+production_utility_policy:
   enabled: false
+  max_production_multiplier: 1.50
+  max_production_by_product: {}
+  target_surplus_by_product: {}
+  surplus_to_target_value: 0.25
+  surplus_beyond_target_value: 0.05
 
 machine_downtime:
   A: []
@@ -241,16 +366,16 @@ fixed_jobs: {}
 
 ---
 
-# 4. Benchmark configuration rule
+# 9. Benchmark configuration rule
 
-The included small/stress benchmark scenarios explicitly use `legacy_weighted` so historical scalar results remain comparable.
+The included `scenario_small.yaml` and `scenario_stress.yaml` remain explicitly `legacy_weighted` so historical scalar regression results stay comparable.
 
-Do not remove that setting merely because `hierarchical_v2` is now the operational default.
+Do not edit those frozen fixtures merely to exercise v5. Use benchmark profile `hierarchical_exact` or override `objective_mode` in a copied scenario.
 
 ---
 
-# 5. Data-quality rule
+# 10. Data-quality rule
 
-Configuration can only encode values that are known or deliberately provisional. Every unresolved plant value must remain documented in `DATA_ISSUES.md` and should have an owner/source before production deployment.
+Configuration can encode only values that are known or deliberately provisional. Every unresolved plant value must remain documented in `DATA_ISSUES.md` and should have an owner/source before production deployment.
 
 For the authoritative field-level acquisition plan, see `DATA_REQUIREMENTS_FA.md`.
