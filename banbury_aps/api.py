@@ -9,7 +9,6 @@ from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
 from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
-from .service_accounting import assert_solver_service_accounting_supported
 from .validation import validate_result as _validate_result
 
 
@@ -41,7 +40,6 @@ def heuristic_solve(
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
-    assert_solver_service_accounting_supported(plant, prepared)
     _reject_hard_due_heuristic(prepared, "heuristic_solve")
     return _heuristic_solve(
         plant, normalized_scenario(prepared), restarts=restarts
@@ -78,7 +76,6 @@ def improve_schedule(
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
-    assert_solver_service_accounting_supported(plant, prepared)
     _reject_hard_due_heuristic(prepared, "improve_schedule")
     result = _improve_schedule(plant, prepared, base)
     _refresh_machine_kpis(result, plant, prepared)
