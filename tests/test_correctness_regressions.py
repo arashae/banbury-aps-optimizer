@@ -91,7 +91,7 @@ def test_freeze_rejects_changed_lot_identity_and_unknown_job():
     assert any(error["rule"] == "frozen_job_unknown" for error in validation["errors"])
 
 
-def test_exact_hard_due_rejects_late_machine_assignment():
+def test_exact_hard_due_preserves_solver_infeasible_status():
     plant = deepcopy(o.load_yaml(ROOT / "plant.yaml"))
     plant["compounds"]["GHSUW"]["mix_sec"] = {"A": 100, "B": 200}
     plant["compounds"]["GHSUW"]["age_after_sec"] = 0
@@ -114,4 +114,8 @@ def test_exact_hard_due_rejects_late_machine_assignment():
     }
     result = o.solve_auto(plant, scenario)
     assert not result.success
-    assert result.status in {"INFEASIBLE", "VALIDATION_FAILED"}
+    assert result.status != "VALIDATION_FAILED"
+    assert "INFEASIBLE" in result.status
+    assert result.kpis["validation"]["diagnostic_only"] is True
+    assert result.kpis["validation"]["release_eligible"] is False
+    assert result.kpis["policy_objective"]["available"] is False
