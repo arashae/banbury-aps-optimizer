@@ -6,6 +6,10 @@ from .core import SolveResult, generate_jobs as _generate_jobs
 from .heuristic import heuristic_solve as _heuristic_solve
 from .local_search import improve_schedule as _improve_schedule
 from .preflight import assert_valid_inputs
+from .lot_policy_validation import (
+    assert_valid_lot_sizing_policy,
+    augment_validation_with_lot_bounds,
+)
 from .preprocess import normalized_scenario
 from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
@@ -14,6 +18,12 @@ from .validation import validate_result as _validate_result
 
 def _working(scenario: Dict[str, Any]) -> Dict[str, Any]:
     return normalized_scenario(prepare_operational_scenario(scenario))
+
+
+def _assert_public_inputs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> None:
+    """Run legacy structural preflight plus the v2.5 lot-sizing contract."""
+    assert_valid_inputs(plant, scenario)
+    assert_valid_lot_sizing_policy(plant, scenario)
 
 
 def _reject_hard_due_heuristic(scenario: Dict[str, Any], operation: str) -> None:
@@ -29,7 +39,7 @@ def _reject_hard_due_heuristic(scenario: Dict[str, Any], operation: str) -> None
 def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
     """Generate lots under the same operational policy/calendar used by solvers."""
     prepared = prepare_operational_scenario(scenario)
-    assert_valid_inputs(plant, prepared)
+    _assert_public_inputs(plant, prepared)
     return _generate_jobs(plant, normalized_scenario(prepared))
 
 
@@ -38,7 +48,7 @@ def heuristic_solve(
 ) -> SolveResult:
     """Public heuristic entry point with policy, downtime and freeze normalization."""
     prepared = prepare_operational_scenario(scenario)
-    assert_valid_inputs(plant, prepared)
+    _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     _reject_hard_due_heuristic(prepared, "heuristic_solve")
     return _heuristic_solve(
@@ -74,7 +84,7 @@ def improve_schedule(
 ) -> SolveResult:
     """Public local-search entry point with shared operational policy semantics."""
     prepared = prepare_operational_scenario(scenario)
-    assert_valid_inputs(plant, prepared)
+    _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     _reject_hard_due_heuristic(prepared, "improve_schedule")
     result = _improve_schedule(plant, prepared, base)
@@ -89,5 +99,9 @@ def validate_result(
 ) -> Dict[str, Any]:
     """Validate against the same prepared/normalized scenario seen by the solver."""
     prepared = prepare_operational_scenario(scenario)
-    assert_valid_inputs(plant, prepared)
-    return _validate_result(result, plant, normalized_scenario(prepared))
+    _assert_public_inputs(plant, prepared)
+    working = normalized_scenario(prepared)
+    report = _validate_result(result, plant, working)
+    return augment_validation_with_lot_bounds(
+        report, result, plant, working
+    )

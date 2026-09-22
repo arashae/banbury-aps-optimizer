@@ -4,8 +4,38 @@ from .core import Job, SolveResult, load_yaml, eligible_machines, lot_limit
 from .exact import solve
 from .api import generate_jobs, heuristic_solve, improve_schedule, validate_result
 from .swap_search import improve_pair_swaps
-from .preflight import validate_inputs, assert_valid_inputs
+from .preflight import validate_inputs as _validate_inputs
+from .lot_policy_validation import validate_lot_sizing_policy
 from .preprocess import effective_shifts, frozen_job_specs, normalized_scenario
+
+
+def validate_inputs(plant, scenario):
+    """Public preflight including the v2.5 lot-sizing policy contract."""
+    report = _validate_inputs(plant, scenario)
+    extra = validate_lot_sizing_policy(plant, scenario)
+    if not extra:
+        return report
+    out = dict(report)
+    errors = list(out.get("errors", [])) + list(extra)
+    out["errors"] = errors
+    out["error_count"] = len(errors)
+    out["valid"] = not errors
+    return out
+
+
+def assert_valid_inputs(plant, scenario):
+    report = validate_inputs(plant, scenario)
+    if report["valid"]:
+        return
+    preview = "; ".join(
+        f"{item['rule']}: {item['detail']}" for item in report["errors"][:5]
+    )
+    if report["error_count"] > 5:
+        preview += f"; +{report['error_count'] - 5} more"
+    raise ValueError(
+        f"Invalid Banbury APS input ({report['error_count']} error(s)): {preview}"
+    )
+
 
 __all__ = [
     "Job",
