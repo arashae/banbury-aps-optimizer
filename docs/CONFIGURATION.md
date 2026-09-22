@@ -1,6 +1,8 @@
-# Configuration Reference — v2.4
+# Configuration Reference — v2.4.1-dev
 
 This document describes the public configuration contract. `plant.yaml` contains slow-changing plant/process truth; scenario YAML contains run-specific state and operational/solver policy.
+
+Current audit/remediation status is tracked in `AUDIT_PROGRESS_2026_09_22_FA.md`.
 
 ---
 
@@ -11,7 +13,7 @@ This document describes the public configuration contract. `plant.yaml` contains
 - `machines` — logical mixer identifiers.
 - `compounds` — type, per-machine processing times, aging and optional inter-batch settings.
 - `routes` — ordered compound stages for each product.
-- `route_stage_coefficients` — non-1:1 stage consumption coefficients.
+- `route_stage_coefficients` — stage consumption coefficients expressed as compound batches per one final-equivalent product batch.
 - `line_rework_to_main` — rework-to-main mapping.
 
 ## Rule blocks
@@ -28,14 +30,19 @@ This document describes the public configuration contract. `plant.yaml` contains
 - `duration_fallback_sec` — explicitly provisional processing-time fallbacks.
 - `eligibility_overrides` — highest-priority manual machine eligibility override.
 - `weighing_heavy_masters` / `weighing_semi_heavy_masters` — soft weighing classifications.
+- `avoid_consecutive_on_A` — backward-compatible historical A-specific alias used by legacy behavior.
 - `c_contamination_penalty_compounds` — C contamination metric set.
 - `line_rework_daily_fraction` — line-rework cap fraction.
 
+### Heavy/Master-2 scope warning
+
+Do not infer from the current configuration alone that the newer Heavy/Master-2 state is a confirmed all-mixer plant rule. Supplied traceability describes the original consecutive heavy/semi-heavy preference as mixer-A-specific, while parts of v3 implementation currently apply a broader state. Exact machine scope and semi-heavy participation are unresolved in `DATA_ISSUES.md`.
+
 ## Legacy objective weights
 
-`objective_weights` remain relevant to `legacy_weighted`, the fast constructive heuristic's internal placement signals, and historical benchmark diagnostics.
+`objective_weights` remain relevant to `legacy_weighted`, fast constructive placement signals and historical benchmark diagnostics.
 
-They are **not** the ordering mechanism for the operational `hierarchical_v3` policy. Exact v5 and policy-native improvement use the explicit lexicographic stages instead.
+They are **not** the ordering mechanism for operational `hierarchical_v3`. Exact v5 and policy-native improvement use the explicit lexicographic stages.
 
 ---
 
@@ -46,7 +53,7 @@ They are **not** the ordering mechanism for the operational `hierarchical_v3` po
 - `horizon_sec`
 - `default_due_sec`
 
-All times are seconds from scenario start.
+All times are seconds from scenario start. Public parsing rejects non-finite values such as `NaN`/`Inf` and invalid ranges.
 
 ## Objective mode
 
@@ -78,7 +85,7 @@ Strict lexicographic comparison in this order:
 objective_mode: legacy_weighted
 ```
 
-Use only when reproducing historical scalar objective behavior.
+Use only when reproducing historical scalar-objective behavior.
 
 ## Solver engine
 
@@ -88,7 +95,7 @@ engine: auto
 
 Supported values:
 
-- `auto` — complexity-aware routing;
+- `auto` — complexity-aware routing plus contract overrides;
 - `milp` — explicit exact backend selected by objective mode;
 - `heuristic` — direct gap-insertion constructor;
 - `hybrid` / `matheuristic` / `local` — large-instance improvement portfolio.
@@ -97,20 +104,37 @@ Exact dispatch semantics:
 
 - hierarchical/lexicographic mode + `milp` → staged MILP v5;
 - `legacy_weighted` + `milp` → frozen MILP v4;
-- `auto` uses the same distinction but applies size thresholds first.
+- `auto` normally applies exact-size thresholds but may be overridden by a stronger feasibility contract such as hard due dates.
 
 ## Auto exact-size controls
 
-- `exact_job_threshold` — maximum generated jobs for auto exact routing.
-- `exact_arc_threshold` — maximum estimated directed sequence arcs for auto exact routing.
+- `exact_job_threshold` — maximum generated jobs for ordinary auto exact routing.
+- `exact_arc_threshold` — maximum estimated directed sequence arcs for ordinary auto exact routing.
 
-Both thresholds must pass before `auto` uses an exact backend.
+Both thresholds normally must pass before `auto` uses an exact backend. **Exception:** `hard_due_dates: true` currently forces exact MILP even when the thresholds would otherwise select the hybrid, because the heuristic does not yet natively enforce hard due bounds in every move.
 
 ## Shared solve budget
 
 - `solver_time_limit_sec` — wall-clock budget for one solve request.
 
-For v5 the budget is shared across all lexicographic stages; it is not reset per stage.
+Its semantics depend on backend:
+
+### Exact v5
+
+One shared wall-clock budget across all lexicographic stages. It is not reset per stage.
+
+### Hierarchical hybrid
+
+One shared **phase-admission** wall budget across multi-start candidates and optional local/pair/LNS phases:
+
+- candidate zero is always attempted;
+- before later candidates/phases, elapsed wall time is checked;
+- after exhaustion, no new phase starts;
+- a phase already admitted finishes atomically;
+- final-phase overrun is reported explicitly;
+- `SolveResult.solve_seconds` reports the whole portfolio wall time.
+
+This is not yet a preemptive deadline inside one running neighborhood. Do not treat `solver_time_limit_sec` as a strict hard-stop SLA for the hybrid until deadline-aware inner loops are implemented.
 
 ## Legacy MILP control
 
@@ -128,22 +152,41 @@ allow_approximate_lexicographic_proof: false
 Meaning:
 
 - `lexicographic_mip_rel_gap` — gap requested from HiGHS at each v5 stage;
-- `lexicographic_proof_gap` — maximum reported gap accepted by the APS layer as a closed/proved stage under the selected proof contract;
-- `lexicographic_fix_tolerance` — numerical tolerance used when fixing an achieved stage optimum before solving the next stage;
-- `allow_approximate_lexicographic_proof` — explicit opt-in to approximate stage closure.
+- `lexicographic_proof_gap` — maximum reported gap accepted by the APS layer as closed under the configured proof contract;
+- `lexicographic_fix_tolerance` — absolute numerical tolerance used when fixing an achieved stage before solving the next stage;
+- `allow_approximate_lexicographic_proof` — explicit permission to close stages approximately.
 
-The default contract is strict. With `allow_approximate_lexicographic_proof: false`, a nonzero `lexicographic_mip_rel_gap` is rejected instead of being silently treated as exact, and a loose `lexicographic_proof_gap` is also rejected. In strict mode v5 requests a zero relative MIP gap and uses only the small numerical proof tolerance.
+The default contract is strict. With `allow_approximate_lexicographic_proof: false`, a nonzero requested lexicographic MIP gap or a loose proof threshold is rejected rather than silently called exact.
 
-If approximate closure is deliberately enabled and `lexicographic_proof_gap` is omitted, the requested `lexicographic_mip_rel_gap` becomes the closure threshold. That configuration is recorded in `kpis.lexicographic_proof_contract` and must be reported with results; it is not the same claim as strict exact closure.
+If approximate closure is enabled and `lexicographic_proof_gap` is omitted, the requested `lexicographic_mip_rel_gap` becomes the closure threshold.
 
-All three numerical proof controls must be nonnegative.
+Approximate permission does **not** force approximate labeling: if every stage actually reaches the exact numerical criterion, the public result remains exact.
+
+All numerical proof controls must be finite and nonnegative.
 
 ## Exact status semantics
 
-- `OPTIMAL_LEXICOGRAPHIC` — all policy stages reached and closed under the configured proof contract.
-- `LEXICOGRAPHIC_LIMIT_REACHED` — feasible incumbent/partial proof only; lower-priority stages after the unproved stage are not optimized.
-- `lexicographic_stages` in result KPIs records per-stage value/status/gap/time/proof.
-- A structurally zero objective component is recorded as `TRIVIAL_ZERO` without consuming another MILP solve.
+- `OPTIMAL_LEXICOGRAPHIC` — all policy stages actually satisfy the exact proof criterion.
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` — all stages closed under an explicitly permitted approximate criterion, but exact global lexicographic optimality is not claimed.
+- `LEXICOGRAPHIC_LIMIT_REACHED` — feasible incumbent/partial proof; lower-priority stages after the unclosed stage are not optimized.
+- `lexicographic_stages` records the stage ledger.
+- a structurally zero objective component may be recorded as `TRIVIAL_ZERO` without another MILP solve.
+
+## Hard due dates
+
+```yaml
+hard_due_dates: false
+```
+
+When `true`, due dates become hard feasibility constraints rather than soft tardiness preferences.
+
+Current public contract:
+
+- exact MILP supports hard due feasibility;
+- explicit `heuristic`, `hybrid`, `matheuristic` and `local` hard-due use fails fast;
+- `engine: auto` forces exact MILP regardless of ordinary exact-size thresholds.
+
+Do not configure hard due with a forced heuristic engine unless/until native heuristic due-bound support is implemented.
 
 ## Heuristic construction controls
 
@@ -153,13 +196,15 @@ All three numerical proof controls must be nonnegative.
 - `hierarchical_candidate_runs`
 - `hierarchical_restarts_per_candidate`
 
-For hierarchical hybrid search:
+The product
 
 ```text
-evaluated_candidates = hierarchical_candidate_runs * hierarchical_restarts_per_candidate
+hierarchical_candidate_runs * hierarchical_restarts_per_candidate
 ```
 
-Every completed restart is evaluated by the operational v3 key.
+is the **requested maximum candidate count**, not a guaranteed evaluated count. The shared phase-admission wall budget may stop candidate admission early. Runtime KPIs report requested and actually evaluated candidates.
+
+Every completed successful candidate is evaluated by the operational v3 key. Failed candidate attempts do not receive a fabricated policy key.
 
 ## Policy-native local-search controls
 
@@ -173,6 +218,8 @@ Every completed restart is evaluated by the operational v3 key.
 
 In hierarchical mode, relocation/cross-machine and pair-swap candidates are selected directly by `hierarchical_v3`. In `legacy_weighted` mode, the frozen legacy scalar search is retained for reproducibility.
 
+A local/pair phase starts only if it is enabled, the incumbent is successful and the shared hierarchical admission budget still permits another phase.
+
 ## LNS controls
 
 - `lns_enabled`
@@ -180,7 +227,9 @@ In hierarchical mode, relocation/cross-machine and pair-swap candidates are sele
 - `lns_destroy_fraction`
 - `lns_seed`
 
-LNS is off by default for immediate replanning. Every repair candidate must preserve or improve the full hierarchical key before acceptance. Its repair path uses the same downtime-normalized effective windows and frozen-job state as the incumbent; it does not regenerate a second, inconsistent calendar.
+LNS is off by default for immediate replanning. Every completed repair candidate must preserve or improve the full hierarchical key before acceptance. Its repair path uses the same normalized effective windows and frozen-job state as the incumbent.
+
+Like local/pair search, LNS admission obeys the shared hierarchical wall budget; a started LNS phase is not yet preemptively interrupted.
 
 ---
 
@@ -188,15 +237,18 @@ LNS is off by default for immediate replanning. Every repair candidate must pres
 
 ## Customer demand
 
-- `demand_by_product` — current daily/end-of-day customer demand.
+- `demand_by_product` — current daily/end-of-day customer demand or, after preparation, finite production target.
+- `_service_demand_by_product` — internal prepared copy of promised customer demand before optional production expansion; callers should not mutate it independently.
 - `due_by_product_sec` — optional product-specific ready-by time.
 - `product_priority` — business priority used when several routes compete for shared usable inventory; larger value first.
 
 Current scope is daily/end-of-day demand, not explicit demand-per-shift checkpoints.
 
+Batch quantities are integer counts. Fractional quantities are rejected rather than silently truncated.
+
 ## Inventory
 
-- `usable_inventory` — only accepted, aged and available inventory.
+- `usable_inventory` — only accepted, aged and available inventory in compound-batch units.
 
 Shared inventory is allocated deterministically by:
 
@@ -204,7 +256,19 @@ Shared inventory is allocated deterministically by:
 2. earlier product due time;
 3. original input order.
 
-This is an explicit preprocessing policy, not a claim of globally optimized shared-stock allocation.
+This is explicit preprocessing, not a claim of globally optimized shared-stock allocation.
+
+### Current solver-domain guard for Final inventory
+
+The independent service audit reconstructs the Final stock actually allocated per product and converts it to customer-equivalent units. Native exact-v5/heuristic service construction is not yet parity-safe when **positive usable Final inventory is shared by more than one demanded product**. Public solve paths currently fail fast for that edge domain.
+
+Shared **intermediate** inventory with the existing deterministic allocation policy remains part of the modeled domain, subject to the documented surplus/shared-stock guard in preflight.
+
+## Route-stage coefficients
+
+`plant.yaml: route_stage_coefficients` expresses compound-batch requirement per one final-equivalent product batch.
+
+The independent service audit correctly converts Final-stage output using this coefficient. Native exact/heuristic service logic is currently guarded when a **Final-stage coefficient differs from `1.0`**. Intermediate non-unit coefficients such as the existing BHLVX ratios remain supported by route generation.
 
 ## Route-safe surplus / production utility
 
@@ -220,20 +284,21 @@ production_utility_policy:
 
 When enabled, original customer demand is preserved separately and the production target is expanded before normal route generation. Optional surplus therefore carries the same upstream route, lot-splitting, aging and precedence structure as normal production.
 
-The production-target contract is intentionally strict:
+The production-target contract is strict:
 
 - `max_production_multiplier >= 1` defines the default finite cap `ceil(demand × multiplier)`;
-- `max_production_by_product[p]`, when supplied, **replaces** that default cap for product `p`; it is a hard maximum, not a hint;
+- `max_production_by_product[p]`, when supplied, replaces that default cap for product `p`;
 - an explicit maximum may not be below promised demand;
-- `target_surplus_by_product[p]` is the high-value surplus band and must satisfy `target_surplus <= max_production - demand`; it never enlarges the maximum production cap;
-- unknown product keys fail fast instead of being ignored;
+- `target_surplus_by_product[p] <= max_production - demand` and never expands the hard cap;
+- unknown product keys fail fast;
 - `surplus_to_target_value >= surplus_beyond_target_value >= 0`;
-- the current route-generator representation requires `allow_unmet: true` when this policy is enabled, because optional capacity-filling lots must remain optional rather than being converted into hard customer demand;
-- positive stock-building for a product whose customer demand is zero is currently rejected. v3's surplus utility is demand-relative; a separate zero-demand inventory-building utility has not yet been modeled.
+- values must be finite;
+- `allow_unmet: true` is required while this policy is enabled so optional capacity-fill work remains optional;
+- positive zero-demand stock building is currently rejected because v3 utility is demand-relative.
 
-Prepared scenarios retain `_service_demand_by_product` and are idempotently revalidated. Mutating the expanded `demand_by_product` independently of service demand/policy is rejected, rather than silently changing the optimization contract.
+Prepared scenarios are idempotently revalidated. Mutating expanded `demand_by_product` independently of service demand/policy is rejected.
 
-Exact v5 maximizes the configured piecewise-linear surplus utility only after total shortage and shortage fairness have been fixed. The independent policy audit uses the same service-demand/surplus semantics.
+Exact v5 maximizes piecewise-linear surplus utility only after shortage/fairness are fixed, for supported service-accounting domains.
 
 ---
 
@@ -244,7 +309,7 @@ Exact v5 maximizes the configured piecewise-linear surplus utility only after to
 - `release_by_compound_sec`
 - `blocked_compounds`
 
-These are the current abstractions for weighing/material readiness.
+These are current abstractions for weighing/material readiness.
 
 ## Direct/rework requirements
 
@@ -255,7 +320,7 @@ These are the current abstractions for weighing/material readiness.
 
 Missed direct/rework work contributes to total service shortage but not to the routed-product fairness denominator.
 
-Soft due dates remain soft even when lateness is larger than the planning-horizon length; v5 sizes tardiness variables from the actual latest completion plus aging and due time, rather than clipping tardiness to `horizon_sec`.
+Soft due dates may lie beyond the planning horizon; tardiness is based on actual ready-after-aging time rather than clipped to `horizon_sec`.
 
 ---
 
@@ -269,6 +334,8 @@ shifts:
     - {start_sec: 0, end_sec: 25200}
 ```
 
+Intervals must be finite, nonnegative, ordered and inside the planning horizon. Overlapping nominal windows on one machine are rejected.
+
 ## Downtime
 
 ```yaml
@@ -278,7 +345,7 @@ machine_downtime:
   C: []
 ```
 
-Downtime is subtracted before solving and may split one nominal shift into several effective windows.
+Downtime is subtracted before solving and may split one nominal shift into several effective windows. Unknown machine references or malformed intervals fail preflight.
 
 ## Shift-extension policy
 
@@ -292,11 +359,11 @@ shift_extension_policy:
     - {extra_sec: 3600, cost: 3, label: overlap_plus_cooperation_480}
 ```
 
-The example costs are relative placeholders unless the plant supplies calibrated values.
+Example costs are relative placeholders unless the plant supplies calibrated values.
 
-Enabled tier definitions are validated centrally: the regular tier must have `extra_sec=0` and zero cost; extension sizes must be unique/increasing; costs must be nonnegative and nondecreasing. This keeps exact tier selection and post-solve accounting semantically identical.
+Enabled tier definitions are validated centrally: the regular tier must be zero extension/zero cost; values must be finite/nonnegative; extension sizes must be unique/increasing; costs nondecreasing.
 
-When downtime splits a nominal shift, both the policy audit and exact v5 map effective windows back to the nominal shift by clock time. Exact v5 internalizes tier choice/cost at the extension-cost stage.
+When downtime splits a nominal shift, policy audit and exact v5 map effective windows back to the nominal shift by clock time.
 
 ## Emergency switches
 
@@ -315,25 +382,41 @@ Keep false unless emergency routing is operationally authorized.
 
 `baseline_schedule` can be either a mapping keyed by job ID or a list of schedule rows.
 
-Jobs beginning before `freeze_until_sec` are materialized as fixed jobs. Exact v5 and the hierarchical hybrid use the same prepared fixed/frozen state.
+Jobs beginning before `freeze_until_sec` are materialized as fixed jobs. Exact v5 and hierarchical hybrid use the same prepared fixed/frozen state.
 
 Baseline machine changes and start deviations are lower-priority lexicographic components; frozen commitments remain hard constraints.
 
+The independent validator also rechecks frozen identity/machine/start and selected canonical timing fields after solve.
+
 ---
 
-# 7. Deprecated compatibility key
+# 7. Output/release semantics
+
+`solve_auto(...)` embeds validation under `result.kpis.validation`.
+
+- solver success + valid validation → release-eligible candidate;
+- solver success + validator rejection → `VALIDATION_FAILED`;
+- solver failure/infeasibility preserves its original solver status; validation is diagnostic only.
+
+A failed/empty solver result is not assigned a fabricated hierarchical policy key.
+
+Do not treat `success: true` without valid independent validation as releasable.
+
+---
+
+# 8. Deprecated compatibility key
 
 ```yaml
 allow_legacy_exact_for_hierarchical: false
 ```
 
-Pre-v5 releases used this switch to allow a hierarchical scenario to be routed to the mismatched v4 scalar exact solver. Auto mode no longer needs or uses that mismatch permission because hierarchical exact solving is implemented in v5.
+Pre-v5 releases used this switch to allow a hierarchical scenario to route to the mismatched v4 scalar exact solver. Auto mode no longer needs that mismatch permission because hierarchical exact solving is implemented in v5.
 
-The key remains in the template only for backward-compatible scenario parsing.
+The key remains only for backward-compatible scenario parsing.
 
 ---
 
-# 8. Example operational skeleton
+# 9. Example operational skeleton
 
 ```yaml
 horizon_sec: 86400
@@ -341,6 +424,7 @@ default_due_sec: 86400
 allow_unmet: true
 engine: auto
 objective_mode: hierarchical_v3
+hard_due_dates: false
 
 exact_job_threshold: 40
 exact_arc_threshold: 1800
@@ -388,16 +472,20 @@ fixed_jobs: {}
 
 ---
 
-# 9. Benchmark configuration rule
+# 10. Benchmark configuration rule
 
-The included `scenario_small.yaml` and `scenario_stress.yaml` remain explicitly `legacy_weighted` so historical scalar regression results stay comparable.
+Included frozen benchmark fixtures may intentionally stay `legacy_weighted` so historical scalar regression results remain comparable.
 
-Do not edit those frozen fixtures merely to exercise v5. Use benchmark profile `hierarchical_exact` or override `objective_mode` in a copied scenario.
+Do not edit frozen fixtures merely to exercise v5. Use benchmark profiles such as `hierarchical_exact`, `hierarchical_auto`, `hierarchical_base` or `hierarchical_lns` on copied scenarios.
+
+The benchmark runner reuses validation already embedded by `solve_auto`; it does not run the full validator a second time.
 
 ---
 
-# 10. Data-quality rule
+# 11. Data-quality and audit rule
 
-Configuration can encode only values that are known or deliberately provisional. Every unresolved plant value must remain documented in `DATA_ISSUES.md` and should have an owner/source before production deployment.
+Configuration can encode only values that are known or deliberately provisional. Every unresolved plant value/scope must remain documented in `DATA_ISSUES.md` and should have an owner/source before production deployment.
+
+Current P0 implementation/validation limitations are recorded in `AUDIT_PROGRESS_2026_09_22_FA.md`.
 
 For the authoritative field-level acquisition plan, see `DATA_REQUIREMENTS_FA.md`.
