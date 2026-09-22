@@ -1,7 +1,26 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from typing import Any, Dict, Mapping, Sequence, Tuple
+
+
+def _finite_float(value: Any, field: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be numeric, got {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field} must be finite, got {value!r}")
+    return parsed
+
+
+def _integer_seconds(value: Any, field: str) -> int:
+    parsed = _finite_float(value, field)
+    rounded = round(parsed)
+    if abs(parsed - rounded) > 1e-9:
+        raise ValueError(f"{field} must be integer seconds, got {value!r}")
+    return int(rounded)
 
 
 def normalized_extension_tiers(policy: Mapping[str, Any]):
@@ -12,6 +31,8 @@ def normalized_extension_tiers(policy: Mapping[str, Any]):
     costs prevents the exact model from preferring a larger tier purely because
     it was configured with a cheaper cost than a smaller tier.
     """
+    if not isinstance(policy, Mapping):
+        raise ValueError("shift_extension_policy must be a mapping")
     raw = list(policy.get("tiers", []))
     if not raw:
         raw = [
@@ -25,15 +46,21 @@ def normalized_extension_tiers(policy: Mapping[str, Any]):
             },
         ]
 
-    tiers = [dict(row) for row in raw]
-    for index, row in enumerate(tiers):
-        try:
-            extra = int(row.get("extra_sec", 0))
-            cost = float(row.get("cost", 0.0))
-        except (TypeError, ValueError) as exc:
+    tiers = []
+    for index, raw_row in enumerate(raw):
+        if not isinstance(raw_row, Mapping):
             raise ValueError(
-                f"Invalid shift-extension tier at index {index}: {row!r}"
-            ) from exc
+                f"Invalid shift-extension tier at index {index}: {raw_row!r}"
+            )
+        row = dict(raw_row)
+        extra = _integer_seconds(
+            row.get("extra_sec", 0),
+            f"shift_extension_policy.tiers[{index}].extra_sec",
+        )
+        cost = _finite_float(
+            row.get("cost", 0.0),
+            f"shift_extension_policy.tiers[{index}].cost",
+        )
         if extra < 0:
             raise ValueError(
                 "shift_extension_policy tier extra_sec cannot be negative"
@@ -45,6 +72,7 @@ def normalized_extension_tiers(policy: Mapping[str, Any]):
         row["extra_sec"] = extra
         row["cost"] = cost
         row["label"] = str(row.get("label", f"tier_{extra}"))
+        tiers.append(row)
 
     tiers.sort(key=lambda row: int(row["extra_sec"]))
     if not tiers or int(tiers[0]["extra_sec"]) != 0:
@@ -86,17 +114,24 @@ def _nominal_capacity_windows(
     policy = scenario.get("shift_extension_policy", {})
     tiers = normalized_extension_tiers(policy)
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
-    horizon = int(scenario.get("horizon_sec", 0))
+    horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
     regular_by_machine = scenario.get("_regular_shifts") or scenario.get(
         "shifts", {}
     )
     shifts = list(regular_by_machine.get(machine, []))
     out = []
     for idx, sh in enumerate(shifts):
-        start = int(sh["start_sec"])
-        regular_end = int(sh["end_sec"])
+        start = _integer_seconds(
+            sh["start_sec"], f"shifts[{machine!r}][{idx}].start_sec"
+        )
+        regular_end = _integer_seconds(
+            sh["end_sec"], f"shifts[{machine!r}][{idx}].end_sec"
+        )
         next_start = (
-            int(shifts[idx + 1]["start_sec"])
+            _integer_seconds(
+                shifts[idx + 1]["start_sec"],
+                f"shifts[{machine!r}][{idx + 1}].start_sec",
+            )
             if idx + 1 < len(shifts)
             else horizon
         )
@@ -119,27 +154,35 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     is capped at the next nominal shift start and at the planning horizon.
     """
     out = deepcopy(dict(scenario))
-    policy = out.get("shift_extension_policy", {})
+    policy = out.get("shift_extension_policy", {}) or {}
+    if not isinstance(policy, Mapping):
+        raise ValueError("shift_extension_policy must be a mapping")
     if not bool(policy.get("enabled", False)):
         return out
 
-    # Validate every enabled policy, including already-prepared/idempotent calls.
     tiers = normalized_extension_tiers(policy)
     if "_regular_shifts" in out:
         return out
 
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
-    horizon = int(out.get("horizon_sec", 0))
+    horizon = _integer_seconds(out.get("horizon_sec", 0), "horizon_sec")
     regular = deepcopy(out.get("shifts", {}))
     out["_regular_shifts"] = regular
     expanded = {}
     for machine, shifts in regular.items():
         machine_out = []
         for idx, sh in enumerate(shifts):
-            start = int(sh["start_sec"])
-            regular_end = int(sh["end_sec"])
+            start = _integer_seconds(
+                sh["start_sec"], f"shifts[{machine!r}][{idx}].start_sec"
+            )
+            regular_end = _integer_seconds(
+                sh["end_sec"], f"shifts[{machine!r}][{idx}].end_sec"
+            )
             next_start = (
-                int(shifts[idx + 1]["start_sec"])
+                _integer_seconds(
+                    shifts[idx + 1]["start_sec"],
+                    f"shifts[{machine!r}][{idx + 1}].start_sec",
+                )
                 if idx + 1 < len(shifts)
                 else horizon
             )
@@ -161,7 +204,9 @@ def overtime_tier_usage(
     to nominal shifts by clock time; otherwise a post-downtime segment could be
     charged against the wrong 420/440/460/480 tier.
     """
-    policy = scenario.get("shift_extension_policy", {})
+    policy = scenario.get("shift_extension_policy", {}) or {}
+    if not isinstance(policy, Mapping):
+        raise ValueError("shift_extension_policy must be a mapping")
     if not bool(policy.get("enabled", False)):
         return 0.0, {
             "enabled": False,
@@ -176,8 +221,14 @@ def overtime_tier_usage(
 
     for row in schedule:
         machine = str(row.get("machine", ""))
-        start = float(row.get("start_sec", 0) or 0)
-        end = float(row.get("end_sec", 0) or 0)
+        start = _finite_float(
+            row.get("start_sec", 0),
+            f"schedule[{row.get('job_id', '<unknown>')}].start_sec",
+        )
+        end = _finite_float(
+            row.get("end_sec", 0),
+            f"schedule[{row.get('job_id', '<unknown>')}].end_sec",
+        )
         candidates = [
             window
             for window in _nominal_capacity_windows(scenario, machine)
@@ -204,7 +255,13 @@ def overtime_tier_usage(
     for (machine, idx), item in sorted(rows_by_nominal.items()):
         window = item["window"]
         rows = item["rows"]
-        last_end = max(float(row.get("end_sec", 0) or 0) for row in rows)
+        last_end = max(
+            _finite_float(
+                row.get("end_sec", 0),
+                f"schedule[{row.get('job_id', '<unknown>')}].end_sec",
+            )
+            for row in rows
+        )
         extra = max(0.0, last_end - float(window["regular_end_sec"]))
         chosen = None
         for tier in tiers:
@@ -218,17 +275,22 @@ def overtime_tier_usage(
             )
         cost = float(chosen.get("cost", 0.0))
         total_cost += cost
+        effective_indices = set()
+        for row in rows:
+            if row.get("shift_index") is None:
+                continue
+            try:
+                effective_indices.add(int(row["shift_index"]))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(
+                    f"Invalid shift_index for scheduled row "
+                    f"{row.get('job_id', '<unknown>')}: {row.get('shift_index')!r}"
+                ) from exc
         used.append(
             {
                 "machine": machine,
                 "nominal_shift_index": idx,
-                "effective_shift_indices": sorted(
-                    {
-                        int(row.get("shift_index", -1))
-                        for row in rows
-                        if row.get("shift_index") is not None
-                    }
-                ),
+                "effective_shift_indices": sorted(effective_indices),
                 "extra_sec_used": round(extra, 3),
                 "tier_extra_sec": int(chosen.get("extra_sec", 0)),
                 "tier_label": str(chosen.get("label", "")),
