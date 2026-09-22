@@ -14,6 +14,33 @@ def _interval_pair(raw: Any) -> Tuple[int, int]:
     raise ValueError(f"Invalid interval specification: {raw!r}")
 
 
+def merge_contiguous_windows(
+    windows: Iterable[Dict[str, int]],
+) -> List[Dict[str, int]]:
+    """Merge touching/overlapping availability into maximal continuous blocks.
+
+    This is a capacity operation, not a downtime relaxation: any real positive gap
+    remains a hard gap. Consequently one job may span a former *touching* nominal
+    boundary, but it can never run through a maintenance/breakdown interval or any
+    other interval where capacity is actually unavailable.
+    """
+    pairs = sorted(
+        (int(window["start_sec"]), int(window["end_sec"]))
+        for window in windows
+        if int(window["end_sec"]) > int(window["start_sec"])
+    )
+    merged: List[List[int]] = []
+    for start, end in pairs:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+            continue
+        merged[-1][1] = max(merged[-1][1], end)
+    return [
+        {"start_sec": start, "end_sec": end}
+        for start, end in merged
+    ]
+
+
 def subtract_intervals(
     windows: Iterable[Dict[str, int]], blocks: Iterable[Any]
 ) -> List[Dict[str, int]]:
@@ -46,10 +73,21 @@ def subtract_intervals(
 
 
 def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, int]]:
-    return subtract_intervals(
+    windows = subtract_intervals(
         scenario.get("shifts", {}).get(machine, []),
         scenario.get("machine_downtime", {}).get(machine, []),
     )
+    continuous = bool(scenario.get("continuous_capacity_windows", True))
+    extension_enabled = bool(
+        (scenario.get("shift_extension_policy", {}) or {}).get("enabled", False)
+    )
+    # Exact extension-tier accounting is intentionally tied to nominal shifts.
+    # Preserve those boundaries whenever tier selection is active; otherwise a
+    # merged block could belong to more than one priced nominal tier. With tiers
+    # disabled, touching/overlapping capacity is safely one continuous block.
+    if continuous and not extension_enabled:
+        return merge_contiguous_windows(windows)
+    return windows
 
 
 def baseline_job_map(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -153,6 +191,8 @@ def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
 
     Normalization currently:
     - subtracts downtime from nominal machine calendars;
+    - merges touching/overlapping availability into continuous capacity blocks when
+      ``continuous_capacity_windows`` is enabled and priced extension tiers are off;
     - materializes baseline jobs inside the freeze window as fixed jobs;
     - orders route demand for deterministic priority/due-aware allocation of shared
       usable intermediate inventory.
@@ -170,7 +210,7 @@ def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
 def feasible_machines(
     job: Job, plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> List[str]:
-    """Prune eligible machines on which this lot cannot fit any effective shift."""
+    """Prune machines on which this lot cannot fit a continuous capacity block."""
     feasible: List[str] = []
     for machine in eligible_machines(job.compound, plant, scenario):
         duration = machine_duration(job, machine, plant)
