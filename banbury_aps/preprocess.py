@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
 from .core import Job, eligible_machines, machine_duration
 
@@ -12,6 +12,19 @@ def _interval_pair(raw: Any) -> Tuple[int, int]:
     if isinstance(raw, (list, tuple)) and len(raw) == 2:
         return int(raw[0]), int(raw[1])
     raise ValueError(f"Invalid interval specification: {raw!r}")
+
+
+def _strict_bool(value: Any, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be a boolean")
+    return value
+
+
+def _mapping_field(scenario: Mapping[str, Any], field: str) -> Mapping[str, Any]:
+    value = scenario.get(field, {})
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field} must be a mapping")
+    return value
 
 
 def merge_contiguous_windows(
@@ -73,13 +86,30 @@ def subtract_intervals(
 
 
 def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, int]]:
-    windows = subtract_intervals(
-        scenario.get("shifts", {}).get(machine, []),
-        scenario.get("machine_downtime", {}).get(machine, []),
+    """Return effective capacity under the same strict policy contract as preparation.
+
+    This helper is exported publicly, so it must not rely on callers having already
+    passed through ``prepare_operational_scenario``. In particular, string values
+    such as ``"false"`` must never be interpreted through Python truthiness.
+    """
+    shifts = _mapping_field(scenario, "shifts")
+    downtime = _mapping_field(scenario, "machine_downtime")
+    windows_raw = shifts.get(machine, [])
+    blocks_raw = downtime.get(machine, [])
+    if not isinstance(windows_raw, list):
+        raise ValueError(f"shifts[{machine!r}] must be a list")
+    if not isinstance(blocks_raw, list):
+        raise ValueError(f"machine_downtime[{machine!r}] must be a list")
+
+    windows = subtract_intervals(windows_raw, blocks_raw)
+    continuous = _strict_bool(
+        scenario.get("continuous_capacity_windows", True),
+        "continuous_capacity_windows",
     )
-    continuous = bool(scenario.get("continuous_capacity_windows", True))
-    extension_enabled = bool(
-        (scenario.get("shift_extension_policy", {}) or {}).get("enabled", False)
+    extension_policy = _mapping_field(scenario, "shift_extension_policy")
+    extension_enabled = _strict_bool(
+        extension_policy.get("enabled", False),
+        "shift_extension_policy.enabled",
     )
     # Exact extension-tier accounting is intentionally tied to nominal shifts.
     # Preserve those boundaries whenever tier selection is active; otherwise a
@@ -107,8 +137,11 @@ def baseline_job_map(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Merge explicit fixed jobs with baseline jobs inside the freeze window."""
+    fixed_raw = scenario.get("fixed_jobs", {})
+    if not isinstance(fixed_raw, Mapping):
+        raise ValueError("fixed_jobs must be a mapping")
     fixed = {
-        str(key): dict(value) for key, value in scenario.get("fixed_jobs", {}).items()
+        str(key): dict(value) for key, value in fixed_raw.items()
     }
     freeze = scenario.get("freeze_until_sec")
     if freeze is None:
@@ -118,7 +151,7 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     for job_id, spec in baseline_job_map(scenario).items():
         if "start_sec" not in spec or float(spec["start_sec"]) >= freeze:
             continue
-        # Preserve the full operational identity of a frozen baseline job.  A
+        # Preserve the full operational identity of a frozen baseline job. A
         # start/machine-only copy allowed a changed lot with the same generated
         # ID to masquerade as the committed job after replanning.
         target = fixed.setdefault(job_id, {})
@@ -131,9 +164,9 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
     """Return route demand in the order used to consume shared usable inventory.
 
-    Some intermediate compounds are shared across several final-product routes.  The
+    Some intermediate compounds are shared across several final-product routes. The
     core lot generator consumes ``usable_inventory`` sequentially while it walks the
-    product routes.  Relying on the YAML/dict insertion order therefore makes scarce
+    product routes. Relying on the YAML/dict insertion order therefore makes scarce
     shared inventory allocation arbitrary.
 
     v2 makes the policy explicit:
@@ -149,11 +182,13 @@ def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(raw, dict) or len(raw) <= 1:
         return dict(raw) if isinstance(raw, dict) else raw
 
-    priorities = scenario.get("product_priority", {}) or {}
+    priorities = scenario.get("product_priority", {})
     if not isinstance(priorities, dict):
         raise ValueError("product_priority must be a mapping product -> numeric priority")
 
-    due_by_product = scenario.get("due_by_product_sec", {}) or {}
+    due_by_product = scenario.get("due_by_product_sec", {})
+    if not isinstance(due_by_product, dict):
+        raise ValueError("due_by_product_sec must be a mapping product -> due time")
     default_due = int(scenario.get("default_due_sec", scenario.get("horizon_sec", 10**12)))
     original_index = {product: idx for idx, product in enumerate(raw)}
 
@@ -197,12 +232,16 @@ def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
     - orders route demand for deterministic priority/due-aware allocation of shared
       usable intermediate inventory.
     """
-    out = deepcopy(scenario)
-    machines = set(out.get("shifts", {})) | set(out.get("machine_downtime", {}))
+    if not isinstance(scenario, Mapping):
+        raise ValueError("scenario must be a mapping")
+    out = deepcopy(dict(scenario))
+    shifts = _mapping_field(out, "shifts")
+    downtime = _mapping_field(out, "machine_downtime")
+    machines = set(shifts) | set(downtime)
     out["shifts"] = {
-        machine: effective_shifts(scenario, machine) for machine in machines
+        machine: effective_shifts(out, machine) for machine in machines
     }
-    out["fixed_jobs"] = frozen_job_specs(scenario)
+    out["fixed_jobs"] = frozen_job_specs(out)
     out["demand_by_product"] = ordered_product_demand(out)
     return out
 
