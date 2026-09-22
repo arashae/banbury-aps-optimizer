@@ -7,6 +7,7 @@ from .heuristic import heuristic_solve as _heuristic_solve
 from .local_search import improve_schedule as _improve_schedule
 from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
+from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
 from .service_accounting import assert_solver_service_accounting_supported
 from .validation import validate_result as _validate_result
@@ -39,6 +40,7 @@ def heuristic_solve(
     """Public heuristic entry point with policy, downtime and freeze normalization."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
+    assert_solver_rule_scope_supported(plant)
     assert_solver_service_accounting_supported(plant, prepared)
     _reject_hard_due_heuristic(prepared, "heuristic_solve")
     return _heuristic_solve(
@@ -75,6 +77,7 @@ def improve_schedule(
     """Public local-search entry point with shared operational policy semantics."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
+    assert_solver_rule_scope_supported(plant)
     assert_solver_service_accounting_supported(plant, prepared)
     _reject_hard_due_heuristic(prepared, "improve_schedule")
     result = _improve_schedule(plant, prepared, base)
