@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.5.0-dev — Continuous capacity windows + adaptive bounded lot sizing
+
+- Added `continuous_capacity_windows` semantics: touching/overlapping available intervals are merged after downtime subtraction so a job may cross a bookkeeping boundary with no physical capacity gap.
+- Preserved all positive gaps and machine downtime as hard unavailable intervals.
+- Preserved nominal shift boundaries while priced `420/440/460/480` extension tiers are enabled so exact-v5 tier accounting remains unambiguous.
+- Added `lot_sizing_policy` with global and per-compound minimum/maximum batches per generated job.
+- Added exact bounded integer lot partitioning before scheduling; the primary objective is the minimum feasible number of jobs with a deterministic front-loading tie-break.
+- Existing technical/type/calendar lot maxima remain hard upper bounds; scenario configuration can tighten but never relax them.
+- Route jobs, direct requirements and line-rework jobs now use the same adaptive lot-sizing layer.
+- Explicitly fail model construction when a required quantity cannot be partitioned inside configured bounds instead of creating an undersized remainder job.
+- `lot_sizing_policy.enabled: false` preserves legacy max-only splitting.
+- Added focused regressions for crossing touching windows, preserving downtime gaps, remainder rebalancing, per-compound bounds, impossible partitions and legacy compatibility.
+- Added English and Persian specifications: `docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING.md` and `docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md`.
+- This is a two-layer exact lot-sizing + scheduling formulation; generated quantities are model-driven before MILP v5/hybrid scheduling, not yet joint `q_j` decision variables inside MILP v5.
+- No hosted full-suite pass is claimed for the feature merge because GitHub Actions produced no usable run/status for that head.
+
 ## 2.4.2-dev — Native final-equivalent service parity
 
 - Exact MILP v5 now models customer shortage/surplus in final-equivalent product units.
