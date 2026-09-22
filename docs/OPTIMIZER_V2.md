@@ -1,166 +1,90 @@
-# Optimizer v2.2 — industrial replanning, objective policy and fast post-optimization
+# Optimizer v2.2 — HISTORICAL / SUPERSEDED DOCUMENT
 
-## Why v2.2 exists
+> این فایل برای traceability تاریخی نگه داشته شده است. **وضعیت current مدل نیست.** برای semantics جاری از `README.md`, `docs/OPERATIONS.md`, `docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md`, `docs/MODEL_FOUNDATION_DRAFT_FA.md` و `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` استفاده کنید.
 
-v1 proved that Banbury routes, aging, machine eligibility, priority-size limits, cleaning/setup and inventory netting can be represented in Python. v2/v2.2 focuses on the operational problem: **produce a valid plan quickly, replan when reality changes, and make objective semantics explicit enough that a low-priority KPI cannot improve by sacrificing demand service.**
+## چرا این سند هنوز نگه داشته شده؟
 
-## Current architecture
+v2.2 مرحله‌ای بود که repository از یک scheduler اولیه به architecture صنعتی‌تر با این ویژگی‌ها رسید:
 
-The repository has four distinct layers:
+- gap insertion و multi-start؛
+- downtime-aware calendars؛
+- baseline/freeze replanning؛
+- deterministic shared inventory allocation؛
+- hierarchical service-first objective اولیه؛
+- local search / pair swap؛
+- independent validation؛
+- synthetic backtesting.
 
-1. **Plant/process truth** — routes, processing times, machine eligibility, aging, batch limits and cleaning rules.
-2. **Operational scenario policy** — daily demand, shared-stock allocation order, shift/downtime calendar, optional 420/440/460/480 capacity extension, baseline/freeze state and material releases.
-3. **Solver engines** — exact HiGHS MILP v4 and large-instance gap-insertion + local-search/pair-swap paths.
-4. **Independent validation and policy audit** — hard-constraint validation plus demand/fairness/overtime/stability KPIs.
+این مسیر پایه بسیاری از قابلیت‌های current v2.5 شد، اما چند ادعای این فایل دیگر current نیستند.
 
-## Replanning semantics
+## چیزهایی که از v2.2 superseded شده‌اند
 
-`baseline_schedule` and `freeze_until_sec` convert already-committed work into hard fixed jobs. Downtime is subtracted from effective calendars before placement. The large-instance heuristic can insert work before, between and after existing/frozen jobs instead of appending everything to the tail.
+### Objective
 
-A breakdown or material delay therefore changes scenario state/calendar and the same planning pipeline is rerun while frozen work stays fixed.
+v2.2 از `hierarchical_v2` صحبت می‌کرد. Current software contract `hierarchical_v3` است.
 
-## Shared intermediate inventory
+### Exact solver
 
-Usable shared inventory such as `BHLVX` must not depend on YAML/Python iteration order. Operational preprocessing orders competing product routes by:
+v2.2 می‌گفت exact hierarchical هنوز وجود ندارد و v4 فقط legacy scalar را دقیق حل می‌کند. اکنون:
 
-1. larger `product_priority`;
-2. earlier due date;
-3. original input order as the last tie-break.
+- MILP v4 همچنان فقط `legacy_weighted` است؛
+- MILP v5 staged exact hierarchical وجود دارد.
 
-This policy is deterministic and regression-tested.
+### Coverage/surplus
 
-## Objective policy v2.2
+v2.2 route-safe surplus را future work می‌دانست. اکنون `production_utility_policy` route-safe optional route expansion را پیاده می‌کند، هرچند joint variable-lot sizing و joint inventory allocation هنوز باقی مانده‌اند.
 
-A simple weighted score has two important failure modes:
+### Shared Final accounting
 
-- surplus/setup/makespan improvements can theoretically compensate a shortage elsewhere;
-- missing upstream lots can double-count one downstream service failure across multiple route stages.
+Shared positive Final inventory و non-unit Final-stage coefficient اکنون native final-equivalent accounting دارند.
 
-Operational `objective_mode: hierarchical_v2` therefore uses the strict lexicographic key:
+### Continuous windows / min-max lot sizing
 
-1. hard feasibility;
-2. total demand-facing shortage batches — routed products count only their Final stage;
-3. maximum normalized product shortage `missing_i / demand_i`;
-4. total tardiness;
-5. shift-extension tier cost;
-6. emergency-machine usage;
-7. heavy/semi-heavy adjacency;
-8. baseline machine changes;
-9. baseline start-time deviation;
-10. setup/cleaning time;
-11. makespan.
+v2.5 اضافه کرده است:
 
-Later terms can never compensate a worse earlier term. Full rationale: `OBJECTIVE_POLICY_V22.md`.
+- merging touching capacity windows وقتی priced extension خاموش است؛
+- bounded adaptive min/max lot partition قبل از scheduling.
 
-## Hierarchical multi-start correction
+### Explicit hierarchical heuristic
 
-The low-level heuristic historically selected the best schedule among several restarts using its legacy scalar score. If that batching were reused unchanged, a restart with better demand/fairness could be discarded before the hierarchical policy ever saw it.
+در v2.5، explicit `engine: heuristic` restartها را با full v3 policy key مقایسه می‌کند؛ weighted scalar legacy دیگر winner نهایی hierarchical restartها را انتخاب نمی‌کند.
 
-v2.2 therefore evaluates **every constructive restart independently** at the operational policy layer:
+## Historical benchmark anchors
 
-1. run one constructive restart per seed;
-2. annotate it with the hierarchical objective key;
-3. compare all restart candidates lexicographically;
-4. choose the best service/fairness candidate;
-5. run local search and pair swap only if the strict key does not worsen.
+اعداد زیر فقط frozen development evidence هستند:
 
-This preserves the intended objective semantics throughout candidate selection instead of only auditing the final legacy-selected result.
+- small legacy exact: حدود 14 jobs / 238 batches؛
+- stress legacy/hybrid: حدود 52 jobs / 1,739 batches؛
+- synthetic 42-day suite؛
+- archived legacy-compatible objective/runtime outputs.
 
-## Daily demand vs per-shift demand
+این اعداد نباید به current v5 SLA یا factory savings تبدیل شوند.
 
-Current scope remains daily/end-of-day demand. The 420/440/460/480 choices are capacity choices only. A future per-shift demand model requires explicit product quantities/due checkpoints at shift boundaries; it is not implied by overtime/shift extension.
+## چیزهایی که هنوز از v2.2 معتبر مانده‌اند
 
-## Shift-extension policy
+فلسفه‌های زیر همچنان معتبرند:
 
-The supplied plant note lists:
+1. plant/process truth باید از scenario policy جدا باشد؛
+2. solver success جای independent validation را نمی‌گیرد؛
+3. shortage/service باید بر KPIهای پایین‌تر غالب باشد؛
+4. replanning باید همان model را با state جدید اجرا کند؛
+5. synthetic evidence جای historical/factory evidence نیست؛
+6. hard rules نباید برای رسیدن به feasibility بی‌صدا soft شوند.
 
-- 420 min regular;
-- 440 min overlap;
-- 460 min cooperation;
-- 480 min overlap + cooperation.
+## Current migration map
 
-`shift_extension_policy` can expand each nominal 420-minute window to the largest allowed tier, capped at the next shift start/horizon. The policy audit charges the smallest tier actually reached by work. Numerical tier costs are not supplied by the plant, so the feature is disabled by default and template values are explicitly placeholders.
+| موضوع v2.2 | current reference |
+|---|---|
+| objective hierarchy | `docs/OBJECTIVE_POLICY_V22.md` + current README/model docs |
+| exact hierarchical | `banbury_aps/milp_v5.py` |
+| solver routing | `optimizer.py` |
+| service accounting | `banbury_aps/service_accounting.py` |
+| continuous windows | `banbury_aps/preprocess.py` |
+| min/max lot sizing | `banbury_aps/lot_sizing.py` |
+| model redesign proposal | `docs/MODEL_FOUNDATION_DRAFT_FA.md` |
+| complete issue list | `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
+| real-day protocol | `docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
 
-### Downtime-safe tier accounting
+## Production-readiness boundary
 
-Downtime can split one nominal shift into several effective solver windows. v2.2 maps scheduled rows back to the **nominal shift by clock time** before overtime tier costing, rather than assuming solver-facing `shift_index` remains identical. This prevents a post-downtime segment from being charged against the wrong 420/440/460/480 tier.
-
-## Coverage / surplus production
-
-The project discussion considers giving a small benefit to production above demand, especially up to roughly two coverage periods. v2.2 deliberately does **not** fake this by adding extra Final jobs.
-
-A physically correct surplus decision must generate all required upstream stages, aging, inventory flows and material usage. Until that route-aware layer exists, `coverage_policy.enabled: true` fails fast.
-
-The intended future hierarchy is: first satisfy demand and balance shortages; then, only as a lower-level objective, use genuinely spare capacity to improve coverage up to a calibrated target.
-
-## Exact MILP v4
-
-MILP v4 keeps the structural improvements introduced during v2 development:
-
-- only feasible machine/shift alternatives are created;
-- start/end bounds are tightened by release/calendar windows;
-- safe earliest/latest bounds are propagated through the technology DAG;
-- sequence arcs contradicting precedence/fixed order/time windows are removed;
-- Big-M values are smaller and job-specific where possible.
-
-The frozen small benchmark previously produced `OPTIMAL` objective **108,603**, gap **0.0**, with roughly **369 variables / 235 binaries / 777 constraints** under the legacy scalar objective.
-
-### Important exact-objective limitation
-
-MILP v4 still optimizes the legacy weighted scalar objective. Therefore `OPTIMAL` means optimal for the legacy formulation, not for `hierarchical_v2`.
-
-Operational `engine: auto` does not silently route `hierarchical_v2` to MILP v4 unless `allow_legacy_exact_for_hierarchical: true` is explicitly enabled. The correct exact follow-up is MILP v5 with staged lexicographic solves.
-
-## Large-instance path
-
-For the frozen stress benchmark, the large-instance pipeline is:
-
-1. precedence-aware gap-insertion construction;
-2. insertion/relocation local search;
-3. same-machine pair-swap neighborhood;
-4. independent validation.
-
-On the frozen 52-job / 1,739-batch legacy stress case, development work reduced the legacy score from **316,486 → 215,981**, removed heavy A adjacencies **2 → 0**, reduced setup **6,420 → 6,240 s**, and retained zero unscheduled/tardiness with zero validation errors. These numbers remain regression evidence for the frozen legacy objective and are not production savings.
-
-Under `hierarchical_v2`, every constructive restart is directly compared using the strict operational key. Local-search or pair-swap output is accepted only if it does not worsen that key.
-
-## Synthetic backtesting
-
-The repository contains a deterministic 42-day suite (seed `1405`) covering:
-
-- normal load;
-- peak demand;
-- downtime;
-- tight due dates;
-- shared intermediate inventory;
-- material-release delays.
-
-Archived `legacy_compat` results remain explicitly labeled as old-runner regression evidence. Current-v2.2 acceptance requires full validation, frozen-job preservation during replan, no downtime overlap and no silent relaxation of mandatory/fixed work.
-
-## Regression gate
-
-The branch/main merge candidate contains **29 tests** across:
-
-- core optimizer/replanning/preflight;
-- shared-inventory policy;
-- pair-swap quality;
-- precedence time-bound propagation;
-- synthetic generation/solve cases;
-- objective hierarchy / service-shortage accounting;
-- shift-tier policy including downtime-split nominal-shift mapping;
-- hierarchical candidate-search semantics.
-
-GitHub Actions on the private repository has intermittently failed before any hosted step is allocated (`steps=null`). A CI failure with no steps is not evidence of a Python test failure, but it still means a hosted `29/29` pass has not been established.
-
-## Next technical work
-
-1. implement staged exact MILP v5 for the same hierarchical objective used operationally;
-2. build route-aware optional coverage lots after service shortage reaches its approved threshold;
-3. calibrate 440/460/480 tier costs from operations;
-4. decide whether shortage balance should remain `max shortage ratio` or use downstream-starvation/service-class weights;
-5. replay 4–8 weeks of real demand/inventory/WIP/downtime/planner overrides;
-6. build the event-driven simulator and compare greedy/look-ahead/beam/MCTS/RL policies against the existing solver oracle.
-
-## Production-readiness gate
-
-Do not call v2.2 production-ready until `DATA_ISSUES.md` P0 items are resolved, P0 feeds in `DATA_REQUIREMENTS_FA.md` exist, real historical days are replayed, objective/tier coefficients are calibrated, breakdown/replanning is tested with real WIP, the full regression suite runs on a trusted runner, and planner acceptance criteria are defined on target hardware.
+این سند تاریخی نباید برای production sign-off استفاده شود. Current release gates شامل trusted regression execution، authoritative plant data، P0 ambiguity resolution، current runtime benchmark، 4–8 weeks historical replay، real WIP/replanning و planner/process sign-off هستند.
