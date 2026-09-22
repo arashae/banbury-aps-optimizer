@@ -17,15 +17,20 @@ hierarchical_candidate_runs: 10
 hierarchical_restarts_per_candidate: 8
 
 # Auto solver portfolio -----------------------------------------------------------
-# Small/medium hierarchical cases now use staged exact HiGHS MILP v5. Legacy
-# weighted cases remain on frozen MILP v4. Larger cases use hierarchical hybrid.
+# Small/medium hierarchical cases use staged exact HiGHS MILP v5. Legacy weighted
+# cases remain on frozen MILP v4. Larger cases use the hierarchical hybrid.
 exact_job_threshold: 40
 exact_arc_threshold: 1800
 solver_time_limit_sec: 120
 
-# Legacy v4 MIP gap. v5 defaults to zero relative gap for proof stages, regardless
-# of this value, unless allow_approximate_lexicographic_proof is explicitly true.
+# Legacy v4 MIP gap only.
 mip_rel_gap: 0.02
+
+# Exact-v5 proof contract. Strict mode is the default: with
+# allow_approximate_lexicographic_proof=false, lexicographic_mip_rel_gap must be 0
+# and a loose proof gap is rejected rather than silently weakening an exact claim.
+# To deliberately permit approximate stage closure, set the opt-in to true and set
+# the requested/proof gaps explicitly (or omit proof_gap to reuse requested gap).
 lexicographic_mip_rel_gap: 0.0
 lexicographic_proof_gap: 1.0e-9
 lexicographic_fix_tolerance: 1.0e-7
@@ -53,10 +58,10 @@ pair_swap_passes: 3
 pair_swap_max_distance: 0
 
 # Large-neighborhood search (LNS): remove a related small set of movable jobs,
-# keep every other row fixed, then repair it with the calendar/aging-aware gap
-# insertion constructor. It never accepts a worse hierarchical policy key.
-# Keep false for immediate replanning. Enable explicitly for a larger improvement
-# budget and benchmark it against hierarchical_base.
+# keep every other row fixed, then repair it with the same downtime-normalized,
+# calendar/aging-aware gap-insertion state. It never accepts a worse hierarchical
+# policy key. Keep false for immediate replanning; enable explicitly for a larger
+# improvement budget and benchmark it against hierarchical_base.
 lns_enabled: false
 lns_iterations: 12
 lns_destroy_fraction: 0.20
@@ -86,6 +91,8 @@ shifts:
 # 420 regular / 440 overlap / 460 cooperation / 480 overlap+cooperation.
 # Costs below are RELATIVE PLACEHOLDERS only; keep disabled until operations
 # confirms the actual economic/operational trade-off between tiers.
+# Enabled tiers are validated centrally: regular must be {extra=0,cost=0}, extra
+# sizes must be unique/increasing, and costs nonnegative/nondecreasing.
 # In exact v5 these tier costs are part of stage 5 of the MILP itself.
 shift_extension_policy:
   enabled: false
@@ -137,11 +144,17 @@ due_by_product_sec: {}
 # Example: {JKU: 50000}
 
 # Production utility / route-safe surplus ----------------------------------------
-# Optional capacity-filling production. When enabled, the model expands each
-# product into complete Master->Final routes up to a finite cap; it never creates
-# Final-only surplus. First surplus band has higher marginal utility, then a lower
-# but still positive utility after its target. Exact v5 maximizes this utility only
-# after shortage and shortage fairness have been proved optimal.
+# Optional capacity-filling production. When enabled, the production target expands
+# into complete Master->Final routes; it never creates Final-only surplus.
+# IMPORTANT CONTRACT:
+# - allow_unmet must remain true so surplus lots stay optional;
+# - max_production_multiplier>=1 defines the default hard cap ceil(demand*multiplier);
+# - max_production_by_product overrides that cap per product and may not be < demand;
+# - target_surplus_by_product is a utility-band target INSIDE the cap; it does not
+#   enlarge the cap and must be <= max_production-demand;
+# - positive zero-demand stock building is intentionally unsupported for now;
+# - surplus_to_target_value >= surplus_beyond_target_value >= 0.
+# Exact v5 maximizes utility only after shortage and fairness are fixed.
 production_utility_policy:
   enabled: false
   max_production_multiplier: 1.50
