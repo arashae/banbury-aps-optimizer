@@ -1,72 +1,129 @@
-# مشخصات مدل و روش حل Banbury APS — نسخه v2.4
+# مشخصات مدل و روش حل Banbury APS — نسخه v2.4.1-dev
 
-این سند مرجع فارسی مدل فعلی است. در نسخه جدید، تفاوت مهم این است که تابع هدف عملیاتی `hierarchical_v3` دیگر فقط در لایه انتخاب heuristic استفاده نمی‌شود: برای نمونه‌های قابل‌حل، **MILP v5 دقیقِ چندمرحله‌ای** همان ترتیب سلسله‌مراتبی را به‌صورت exact حل می‌کند؛ برای نمونه‌های بزرگ نیز Local Search و Pair Swap مستقیماً با همان کلید v3 حرکت را انتخاب می‌کنند.
+این سند مرجع فارسی مدل فعلی است و باید با `MODEL.md` هم‌معنا باشد. وضعیت ممیزی و کارهای باز branch در `AUDIT_PROGRESS_2026_09_22_FA.md` ثبت می‌شود.
 
-MILP v4 فقط برای بازتولید benchmark قدیمی `legacy_weighted` نگه داشته شده است.
+مدل فعلی چهار لایه اصلی دارد:
+
+1. **Policy عملیاتی `hierarchical_v3`** با ترتیب Lexicographic سخت؛
+2. **Exact MILP v5** برای نمونه‌های قابل‌حل و domainهای پشتیبانی‌شده؛
+3. **Hierarchical Hybrid** شامل Multi-start، Local Search، Pair Swap و LNS برای نمونه‌های بزرگ پشتیبانی‌شده؛
+4. **MILP v4 / legacy hybrid** فقط برای بازتولید `legacy_weighted` قدیمی.
+
+هیچ Solver Status به‌تنهایی مجوز انتشار برنامه نیست؛ هر Candidate موفق باید از `validate_result(...)` مستقل عبور کند.
 
 ---
 
 ## 1. مسئله برنامه‌ریزی
 
-در هر Planning Event، سیستم باید تقاضا، موجودی قابل‌استفاده و وضعیت جاری کارخانه را به یک برنامه اجرایی روی Banburyهای `A/B/C` تبدیل کند.
+در هر Planning Event، سیستم Demand، Inventory قابل‌استفاده و State جاری کارخانه را به مجموعه‌ای از Priority/Lotهای اجرایی روی Banburyهای `A/B/C` تبدیل می‌کند.
 
 تصمیم‌های اصلی:
 
-- کدام lot/priority تولید شود؛
-- روی کدام mixer؛
-- در کدام availability window؛
-- زمان شروع و پایان؛
-- ترتیب jobها روی هر ماشین؛
-- رعایت Route، Aging، Release، Setup، Downtime و Freeze؛
-- در صورت کمبود ظرفیت، نحوه توزیع کمبود؛
-- استفاده یا عدم استفاده از ظرفیت اضافه و مسیرهای اضطراری.
+- کدام Job اختیاری تولید شود؛
+- روی کدام Mixer؛
+- داخل کدام Effective Window؛
+- Start/End؛
+- ترتیب Jobها روی ماشین؛
+- رعایت Route، Precedence، Aging و Release؛
+- Setup/Cleaning و فاصله‌های خاص؛
+- Downtime و Shift Extension؛
+- Emergency Routing و Soft Policyها؛
+- حفظ Frozen Commitments هنگام Replanning.
 
-واحد مدل یک Job/Lot اجرایی است، نه الزاماً کل تقاضای یک محصول.
+واحد مدل یک Job/Lot اجرایی است، نه الزاماً کل Demand روزانه یک Product.
 
 ---
 
-## 2. آماده‌سازی Scenario
+## 2. لایه‌های ورودی
 
-تمام Solverها از یک preprocessing مشترک استفاده می‌کنند.
+### 2.1 `plant.yaml`
 
-### 2.1 تولید اضافه Route-safe
+اطلاعات کم‌تغییر کارخانه:
+
+- Mixerها؛
+- Compound Typeها؛
+- Processing Time روی هر Mixer؛
+- Aging؛
+- Routeها؛
+- `route_stage_coefficients`؛
+- Lot Limitها؛
+- Eligibility و Overrideها؛
+- Setup/Cleaning Ruleها؛
+- Rework Mapping/Cap؛
+- Heavy/Semi-heavy Classification؛
+- Legacy objective weights.
+
+### 2.2 Scenario
+
+State هر Run:
+
+- Horizon و Due؛
+- Customer Demand؛
+- Usable Inventory؛
+- Product Priority؛
+- Release/Block مواد؛
+- Shift، Extension Tier و Downtime؛
+- Baseline/Freeze/Fixed Jobs؛
+- Emergency Switchها؛
+- Production Utility Policy؛
+- Solver/Proof/Search Budget Controls.
+
+### 2.3 Input Integrity
+
+Preflight/Scenario Preparation قبل از ساخت Solver موارد malformed را Fail Fast می‌کند؛ از جمله:
+
+- Product/Compound/Machine ناشناخته؛
+- Calendar نامعتبر؛
+- Reference اشتباه؛
+- Batch Fractional جایی که Batch باید integer باشد؛
+- مقدار `NaN` یا `Inf`؛
+- Coefficient/Limit/Policy Range نامعتبر.
+
+---
+
+## 3. آماده‌سازی Scenario
+
+### 3.1 Route-safe Surplus
 
 اگر `production_utility_policy.enabled=false` باشد، Production Target همان Demand است.
 
 اگر فعال باشد:
 
-- Demand واقعی مشتری در `_service_demand_by_product` نگه داشته می‌شود؛
-- Target تولید تا یک سقف محدود افزایش پیدا می‌کند؛
-- سپس Job Generation عادی انجام می‌شود؛
-- بنابراین تولید اضافه Final بدون Master/Aging/Precedence لازم ایجاد نمی‌شود.
+- Demand اصلی مشتری در `_service_demand_by_product` نگه داشته می‌شود؛
+- `demand_by_product` فقط تا یک Production Cap محدود expand می‌شود؛
+- سپس Route Generation عادی اجرا می‌شود؛
+- بنابراین Surplus Final بدون Master/Aging/Precedence لازم ساخته نمی‌شود.
 
-در پیاده‌سازی فعلی، برای فعال‌کردن این policy باید `allow_unmet: true` باشد. اگر `allow_unmet:false` همراه Production Utility داده شود، سیستم **Fail Fast** می‌کند؛ چون در Generator فعلی، در غیر این صورت lotهای surplus هم اشتباهاً Mandatory می‌شدند. این Guard عمداً اضافه شده تا Target نرم به Demand سخت تبدیل نشود.
+در پیاده‌سازی فعلی باید `allow_unmet: true` باشد؛ در غیر این صورت lotهای surplus به‌اشتباه Hard Mandatory می‌شدند و سیستم عمداً Fail Fast می‌کند.
 
-### 2.2 موجودی مشترک
+### 3.2 Shared Inventory
 
-اگر چند Product از یک Intermediate مشترک استفاده کنند، ترتیب مصرف Inventory به‌شکل deterministic است:
+اگر چند Product یک Intermediate مشترک داشته باشند، ترتیب مصرف Inventory deterministic است:
 
-1. `product_priority` بیشتر؛
+1. `product_priority` بالاتر؛
 2. Due زودتر؛
-3. ترتیب اصلی ورودی.
+3. ترتیب ورودی.
 
-این یک Policy صریح است، نه ادعای Joint Global Optimization موجودی.
+این Policy Allocation صریح است، نه Joint Global Inventory Optimization.
 
-### 2.3 Shift Extension و Downtime
+### 3.3 Shift Extension + Downtime
 
-در صورت فعال بودن Tierها، Shift nominal تا بیشترین Tier مجاز expand می‌شود، سپس Downtime از آن کم می‌شود. ممکن است یک Shift nominal به چند Window مؤثر تقسیم شود.
+ابتدا Nominal Shift در صورت فعال بودن Policy تا بیشترین Tier مجاز expand می‌شود؛ سپس Downtime کم می‌شود و ممکن است یک Shift به چند Effective Window تقسیم شود.
 
-تعریف Tierها validate می‌شود:
+Tierها باید:
 
-- Tier پایه باید `extra_sec=0` و `cost=0` داشته باشد؛
-- `extra_sec`ها یکتا و صعودی باشند؛
-- Costها منفی نباشند و با Tier بزرگ‌تر کاهش پیدا نکنند.
+- Base Tier با `extra_sec=0,cost=0` داشته باشند؛
+- finite و nonnegative باشند؛
+- `extra_sec` یکتا و صعودی باشد؛
+- Cost با Tier بزرگ‌تر کاهش پیدا نکند.
 
-این باعث می‌شود Exact v5 و KPI audit یک تعریف واحد از 420/440/460/480 داشته باشند.
+### 3.4 Freeze
+
+`fixed_jobs` صریح با Jobهای Baseline که قبل از `freeze_until_sec` شروع می‌شوند merge می‌شود. Job Frozen باید Identity، Machine و Start خود را حفظ کند.
 
 ---
 
-## 3. ساخت Jobها از Route
+## 4. Route-aware Job Generation
 
 برای Route محصول `p`:
 
@@ -74,34 +131,38 @@ MILP v4 فقط برای بازتولید benchmark قدیمی `legacy_weighted` 
 c1 -> c2 -> ... -> cK
 ```
 
-نیاز Final به عقب در Route propagate می‌شود.
+ضریب `gamma_pk` تعداد Batch Compound مرحله `k` به‌ازای یک Final-equivalent Product Batch است.
 
-در هر Stage:
+در هر Stage از پایین به بالا:
 
 ```text
-gross_k = ceil(downstream_equivalent * gamma_pk)
-net_k   = max(0, gross_k - usable_inventory_ck)
+gross_k = ceil(downstream_final_equivalent * gamma_pk)
+inv_k   = min(inventory_remaining_ck, gross_k)
+net_k   = gross_k - inv_k
+next_equivalent = net_k / gamma_pk
 ```
 
 سپس:
 
-1. Inventory قابل‌استفاده کسر می‌شود؛
-2. نیاز باقیمانده upstream محاسبه می‌شود؛
-3. مقدار با Lot Limit تقسیم می‌شود؛
-4. بین Lotهای دو Stage، بر اساس overlap در Final-equivalent range، Precedence Arc ساخته می‌شود.
+1. Inventory کسر می‌شود؛
+2. Residual Requirement upstream می‌رود؛
+3. Quantity با Lot Limit تقسیم می‌شود؛
+4. بین Lotهای Stageهای مجاور بر اساس overlap در Final-equivalent range، Precedence Arc ساخته می‌شود.
 
-این روش برای Routeهایی که نسبت Stageها 1:1 نیستند از matchکردن ساده L1 با L1 دقیق‌تر است.
+این کار در Routeهای non-1:1 از match ساده `L1 -> L1` صحیح‌تر است.
 
 ---
 
-## 4. Lot Size و Duration
+## 5. Lot Limit و Duration
 
-Lot Limit نهایی از حداقل این دو به دست می‌آید:
+Lot Limit اجرایی حداقلِ:
 
-- محدودیت فنی تعریف‌شده؛
-- بیشترین مقداری که واقعاً داخل یک Window قابل‌اجرا جا می‌شود.
+- Technical Priority Cap؛
+- بیشترین مقدار قابل‌جاگیری در حداقل یک Effective Window واجدشرایط
 
-زمان Job `j` روی ماشین `m`:
+است.
+
+برای Job `j` روی Mixer `m`:
 
 ```text
 d_jm = q_j * t_cm
@@ -109,61 +170,61 @@ d_jm = q_j * t_cm
        + embedded_cleaning_jm
 ```
 
-Job عمداً بین دو Window شکسته نمی‌شود.
+Job عمداً بین دو Availability Window شکسته نمی‌شود.
 
 ---
 
-## 5. Eligibility ماشین
+## 6. Machine Eligibility
 
-Eligibility جدا از Solver نگهداری می‌شود.
+Eligibility بیرون Solver و به‌صورت Policy مرکزی تعریف می‌شود.
 
-نمونه Rules فعلی:
+نمونه Ruleهای فعلی:
 
-- A: Final تولید نمی‌کند؛
-- Process Rework روی A؛
+- A: Final ندارد؛
+- Process Rework فقط A؛
 - BHLVX فقط A؛
-- B: Finals و گروه‌های مجاز؛
-- C: Compounds مشخص‌شده؛
+- B: Finals/Special Types و Masterهای مجاز؛
+- C: Compoundهای تعریف‌شده؛
 - BINVX روی C فقط با Emergency Switch؛
 - Line Rework روی B فقط با Emergency Switch؛
 - `eligibility_overrides` در صورت تعریف، Policy پیش‌فرض را override می‌کند.
 
-بعد از Eligibility فنی، `feasible_machines` ماشین‌هایی را که Job در هیچ Windowشان جا نمی‌شود حذف می‌کند.
+`feasible_machines(...)` علاوه بر Eligibility فنی، fit شدن داخل Effective Window را هم در نظر می‌گیرد.
 
 ---
 
-## 6. Precedence، Aging و فاصله ویژه
+## 7. Precedence، Aging و Special Spacing
 
-برای Arc فرایندی `(i,j)`:
+برای Arc `(i,j)`:
 
 ```text
 p_j <= p_i
 S_j >= E_i + l_ij - M_ij(1-p_j)
 ```
 
-`l_ij` معمولاً Aging upstream است. برای بعضی Finalها فاصله ویژه می‌تواند جایگزین شود.
+`l_ij` معمولاً Aging upstream است و در موارد خاص فاصله ویژه Final نیز وارد می‌شود.
 
-قبل از ساخت MILP، Earliest/Latest Boundهای امن در DAG propagate می‌شوند تا Assignment و Arcهای غیرممکن حذف و Big-Mها کوچک‌تر شوند.
+قبل از ساخت Exact Model، Earliest/Latest Boundها روی DAG propagate می‌شوند تا Window/Assignment/Sequence Arc غیرممکن حذف و Big-Mها tighter شوند.
 
 ---
 
-# بخش A — قیود سخت MILP
+# بخش A — Hard Feasibility
 
-## 7. متغیرهای اصلی
+## 8. متغیرهای اصلی Exact
 
-- `p_j`: Job تولید می‌شود یا نه؛
-- `u_j`: Job اختیاری تولید نمی‌شود؛
-- `x_jm`: Assignment به Mixer؛
-- `z_jmw`: انتخاب Window؛
-- `S_j`, `E_j`: Start/End؛
+- `p_j`: Presence؛
+- `u_j`: Missing Optional Job؛
+- `x_jm`: Machine Assignment؛
+- `z_jmw`: Window Choice؛
+- `S_j,E_j`: Start/End؛
 - `T_j`: Tardiness؛
-- `y_ijm`: Arc ترتیب مستقیم روی Mixer؛
-- Source/Sink variables؛
+- `y_ijm`: Immediate Sequence Arc؛
+- Source/Sink؛
 - `Cmax`: Makespan.
 
-در v5 متغیرهای Shortage، Surplus، Fairness، Tier، Weighing State، Stability و ... نیز اضافه شده‌اند.
+MILP v5 علاوه بر این‌ها Shortage/Surplus/Fairness/Tier/Weighing/Stability variables دارد.
 
-## 8. Presence و Assignment
+## 9. Presence، Assignment و Window
 
 ```text
 p_j + u_j = 1
@@ -171,47 +232,55 @@ sum_m x_jm = p_j
 sum_w z_jmw = x_jm
 ```
 
-Job Mandatory یا Frozen با `p_j=1` تحمیل می‌شود.
+Mandatory/Frozen Job با `p_j=1` مجبور می‌شود.
 
-## 9. Duration و Release
+## 10. Duration و Release
 
 ```text
 E_j - S_j = sum_m d_jm x_jm
 S_j >= r_j p_j
 ```
 
-## 10. Window Containment
+## 11. Window Containment
 
-اگر `z_jmw=1` باشد، Job باید کامل داخل همان Window شروع و تمام شود. مدل از Boundهای job-specific استفاده می‌کند و Big-M عمومی و خیلی بزرگ ندارد.
+اگر `z_jmw=1` باشد Job باید کامل داخل همان Effective Window جا شود. Boundهای Job-specific برای کاهش Big-M استفاده می‌شوند.
 
-## 11. Sequence و Setup
+## 12. Sequence و Setup
 
-برای هر ماشین، Arcهای Immediate Predecessor به همراه Source/Sink یک مسیر زمانی معتبر می‌سازند.
-
-اگر `y_ijm=1`:
+برای Arc انتخاب‌شده `(i,j,m)`:
 
 ```text
-S_j >= E_i + delta_ijm
+S_j >= E_i + delta_ijm - M_ijm(1-y_ijm)
 ```
 
-پس هم Overlap حذف می‌شود و هم Setup لازم رزرو می‌شود.
+بنابراین Overlap حذف و Setup/Cleaning Capacity رزرو می‌شود.
 
-## 12. Due و Tardiness
+## 13. Tardiness و Hard Due
 
-برای Job دارای Due:
+Soft Due:
 
 ```text
 T_j >= E_j + age_j - D_j - M_j(1-p_j)
 T_j >= 0
 ```
 
-اگر Due Hard باشد:
+Hard Due:
 
 ```text
 E_j + age_j <= D_j + M_j(1-p_j)
 ```
 
-## 13. Fixed/Frozen Jobs
+### قرارداد فعلی Backend برای Hard Due
+
+`hard_due_dates=true` یک Feasibility Contract است، نه Weight بزرگ‌تر برای Tardiness.
+
+- Exact MILP این Bound را native enforce می‌کند؛
+- `heuristic/hybrid/matheuristic/local` فعلاً Hard Due را Fail Fast رد می‌کنند چون همه insertion/rebuild moveها این Upper Bound را native ندارند؛
+- `engine:auto` برای Hard Due، حتی بالاتر از Exact Thresholdها، Exact را force می‌کند.
+
+تا زمانی که Native Heuristic Support اضافه نشود، این Exact-only Contract رفتار ایمن و رسمی است.
+
+## 14. Fixed/Frozen
 
 برای Job ثابت:
 
@@ -221,24 +290,26 @@ x_j,m(j) = 1
 S_j = s_fix_j
 ```
 
-Replanning مدل جدا ندارد؛ فقط State عوض می‌شود.
+Replanning مدل جدا ندارد؛ همان مدل با State جدید اجرا می‌شود.
 
 ---
 
-# بخش B — تابع هدف عملیاتی hierarchical_v3
+# بخش B — `hierarchical_v3`
 
-## 14. تعریف صحیح Customer Shortage
+## 15. Customer Service در واحد Final-equivalent
 
 برای Product `p`:
+
+- `d_p`: Customer Demand؛
+- `I_p^F`: Inventory Final که **واقعاً در Canonical Job Generation به Product p تخصیص یافته** و به Final-equivalent تبدیل شده؛
+- `Q_p^F`: Scheduled Final Output که با Final-stage coefficient به Product-equivalent تبدیل شده است.
 
 ```text
 short_p   = max(0, d_p - I_p^F - Q_p^F)
 surplus_p = max(0, I_p^F + Q_p^F - d_p)
 ```
 
-`I_p^F` موجودی Final قابل‌استفاده و `Q_p^F` خروجی Final زمان‌بندی‌شده است.
-
-Total Shortage:
+Total Service Shortage:
 
 ```text
 sum_p short_p + direct_shortage + rework_shortage
@@ -246,18 +317,35 @@ sum_p short_p + direct_shortage + rework_shortage
 
 Masterهای upstream دوباره به‌عنوان Customer Shortage شمرده نمی‌شوند.
 
-## 15. Fairness کمبود
+### چرا Raw Final Inventory کافی نیست؟
+
+اگر دو Product یک Final Compound مشترک داشته باشند، نمی‌توان `usable_inventory[final]` را برای هر دو مستقل credit کرد. Generator آن Inventory را به ترتیب deterministic مصرف کرده است؛ Audit باید Allocation واقعی را از Canonical Job Universe بازسازی کند.
+
+همچنین اگر Final-stage coefficient برابر 1 نباشد، Raw Final Batch Quantity برابر Customer-equivalent Output نیست.
+
+`banbury_aps/service_accounting.py` این تبدیل‌ها را برای Independent Audit مرکزی کرده است.
+
+### Guard موقت Solver
+
+Independent Audit دو حالت زیر را درست حساب می‌کند، اما Native Exact/Heuristic هنوز در این دو edge domain parity کامل ندارند:
+
+1. Positive Final Inventory مشترک بین چند Product دارای Demand؛
+2. Final-stage coefficient غیر از `1.0`.
+
+Public solve path فعلاً این دو حالت را **Fail Fast** می‌کند تا Solver یک Service Definition و Validator/Audit تعریف دیگری نداشته باشند. این Guard محدودیت تجاری نیست؛ Technical Debt ثبت‌شده است.
+
+## 16. Fairness
 
 ```text
 r_p = short_p / max(1,d_p)
 Fairness = max_p r_p
 ```
 
-بعد از کمینه‌شدن Total Shortage، بدترین نسبت کمبود کمینه می‌شود.
+بعد از کمینه‌کردن Total Shortage، بدترین نسبت کمبود کمینه می‌شود.
 
-## 16. Production Utility
+## 17. Production Utility
 
-اگر `s_p` Surplus و `k_p` Target باشد:
+برای `s_p = surplus_p` و Target `k_p`:
 
 ```text
 U_p = alpha * min(s_p,k_p)
@@ -265,19 +353,69 @@ U_p = alpha * min(s_p,k_p)
 U = sum_p U_p
 ```
 
-که باید:
+با:
 
 ```text
 0 <= beta <= alpha
 ```
 
-باشد.
+Model در Level سوم `-U` را minimize می‌کند. Demand Service در Levelهای قبل محافظت شده است.
 
-این Utility فقط برای **Surplus** است؛ Demand Service در Levelهای قبل کنترل شده است.
+## 18. Shift Extension Cost
 
-## 17. ترتیب کامل v3
+هر Nominal Shift یک Tier دارد. Windowهای حاصل از Downtime دوباره به همان Nominal Shift map می‌شوند. Cost Tier در Level 5 قرار دارد.
 
-برای Schedule معتبر، Tuple زیر Lexicographically مقایسه می‌شود:
+## 19. Emergency / C Contamination
+
+Metricهای فعلی شامل موارد مجاز/فعال‌شده‌ای مثل:
+
+- BINVX روی C؛
+- Line Rework روی B؛
+- Compoundهای contamination-sensitive روی C
+
+هستند.
+
+این‌ها در صورت فعال بودن Emergency Switch Soft Objective هستند، نه Hard Infeasibility.
+
+## 20. Heavy / Master-2 — تفاوت Implementation و Plant Fact
+
+Implementation جدید یک State به شکل زیر دارد:
+
+```text
+heavy_seen_since_last_Master2
+```
+
+رفتار فعلی در بخش‌هایی از v5/audit:
+
+- شروع Path: clear؛
+- Heavy: set؛
+- Master 2: reset؛
+- Other/Semi-heavy: carry؛
+- ورود Heavy جدید وقتی State set است: یک violation.
+
+Immediate Heavy-to-Heavy نیز جداگانه شمرده می‌شود.
+
+### ابهام Scope
+
+Source Traceability اولیه صریحاً Rule تاریخی را «پشت‌سرهم نیامدن Heavy/Semi-heavy **روی A**» ثبت کرده است. بنابراین Global شدن State در بخش‌هایی از v5/audit هنوز Plant Fact تأییدشده نیست.
+
+دو موضوع باید با Plant Owner resolve شوند:
+
+1. Rule فقط A است یا هر Mixer مجاز؟
+2. Semi-heavy خودش Violation ایجاد می‌کند، State را carry می‌کند یا فقط در Legacy Penalty بوده؟
+
+تا آن زمان باید این اختلاف در `DATA_ISSUES.md` باز بماند و رفتار کد به‌عنوان Implementation Interpretation گزارش شود، نه حقیقت قطعی کارخانه.
+
+## 21. Stability
+
+برای Baseline Schedule:
+
+- تعداد Machine Change؛
+- مجموع Absolute Start Deviation
+
+محاسبه می‌شود. Frozen Job Hard Fixed باقی می‌ماند.
+
+## 22. ترتیب کامل Policy
 
 ```text
 (
@@ -297,250 +435,234 @@ U = sum_p U_p
 )
 ```
 
-هر Level پایین‌تر فقط وقتی بررسی می‌شود که Levelهای قبل مساوی/فیکس باشند.
+کوچک‌تر بهتر است و Level پایین‌تر نمی‌تواند بدترشدن Level بالاتر را جبران کند.
 
-مثال: برنامه با Shortage صفر و Setup زیاد، از برنامه با یک Batch Shortage و Setup صفر بهتر است؛ Setup نمی‌تواند Customer Service را «بخرد».
-
----
-
-## 18. Tier Cost 420/440/460/480
-
-هر Shift nominal یک Tier انتخاب می‌کند. حتی اگر Downtime آن Shift را به چند Window تقسیم کند، همه آن Windowها به همان Shift nominal map می‌شوند.
-
-در Exact v5، End Jobهای آن Shift باید داخل End Point Tier انتخاب‌شده باشند و Level 5 مجموع Cost Tierها را کمینه می‌کند.
-
-در Hybrid نیز همان تابع Accounting بعد از Schedule استفاده می‌شود.
-
----
-
-## 19. Emergency و Contamination
-
-طبق Config فعلی، مواردی مانند BINVX روی C یا بعضی Line Reworkها در مسیر اضطراری، به‌صورت Soft Metric ثبت می‌شوند؛ اگر Emergency Switch خاموش باشد اصلاً Eligible نیستند.
-
-C-contamination نیز جدا از Emergency شمرده می‌شود.
-
----
-
-## 20. Heavy / Master-2 Relief
-
-Rule واقعی فقط Heavy-Heavy مستقیم نیست.
-
-v5 روی Sequence هر Mixer یک State باینری نگه می‌دارد:
-
-```text
-heavy_seen_since_last_Master2
-```
-
-- شروع Sequence: صفر؛
-- Heavy: State=1؛
-- Master 2: Reset به صفر؛
-- Semi-heavy و Jobهای دیگر: State را حفظ می‌کنند؛
-- Heavy جدید وقتی State قبلاً 1 است → یک `weighing_relief_violation`.
-
-Immediate Heavy-Heavy جداگانه در Level بعدی شمرده می‌شود.
-
----
-
-## 21. Stability در Replan
-
-بعد از KPIهای مهم‌تر، مدل کمینه می‌کند:
-
-1. تعداد تغییر Mixer نسبت به Baseline؛
-2. مجموع انحراف Start Time.
-
-Jobهای Frozen از ابتدا Hard هستند و اصلاً قابل‌تغییر نیستند.
+Failed Solver Result اصلاً Candidate Policy محسوب نمی‌شود و Fake Policy Key نمی‌گیرد.
 
 ---
 
 # بخش C — Exact MILP v5
 
-## 22. چرا Staged Solve؟
+## 23. Staged Lexicographic Solve
 
-یک Weighted Sum نمی‌تواند تضمین کند که مثلاً Setup کمتر هرگز Shortage را جبران نکند. بنابراین v5 یک Solve بزرگ با Weightهای خیلی بزرگ نیست؛ 13 Solve سلسله‌مراتبی انجام می‌دهد.
+v5 Hard Model را می‌سازد و Objectiveها را مرحله‌ای حل می‌کند.
 
-در Stage `k`:
+برای هر Stage nontrivial:
 
-1. Objective همان Level تنظیم می‌شود؛
-2. HiGHS Solve می‌شود؛
-3. Status، Value، MIP Gap و Time ثبت می‌شود؛
-4. فقط اگر Stage Proven باشد، مقدار Optimum با Tolerance عددی Fix می‌شود؛
-5. سپس Stage بعدی Solve می‌شود.
+1. Objective Stage تنظیم می‌شود؛
+2. HiGHS با Remaining Shared Wall Budget اجرا می‌شود؛
+3. Value/Status/Gap/Time ثبت می‌شود؛
+4. اگر Stage تحت Contract مربوطه بسته شد، یک Fixing Band اضافه می‌شود؛
+5. Stage بعدی اجرا می‌شود؛
+6. اگر Stage بسته نشود، Solver همان‌جا متوقف می‌شود و Lower Stageها اجرا نمی‌شوند.
 
-اگر Stage فعلی Proven نشود، Solver **متوقف می‌شود** و به Stage پایین‌تر نمی‌رود.
-
-## 23. Time Budget و Proof
-
-کل 13 Stage یک `solver_time_limit_sec` مشترک دارند.
-
-Configهای اصلی:
+## 24. Proof Controls
 
 ```yaml
+solver_time_limit_sec: 120
 lexicographic_mip_rel_gap: 0.0
 lexicographic_proof_gap: 1.0e-9
 lexicographic_fix_tolerance: 1.0e-7
 allow_approximate_lexicographic_proof: false
 ```
 
-Default به‌صورت Proof-oriented است.
+Strict Mode nonzero MIP Gap را بدون Opt-in رد می‌کند.
 
-## 24. Statusهای Exact v5
+Approximate Opt-in فقط **اجازه** است؛ اگر همه Stageها واقعاً با Exact Criterion بسته شوند، Result همچنان Exact گزارش می‌شود.
 
-### `OPTIMAL_LEXICOGRAPHIC`
+## 25. Exact Status
 
-یعنی همه 13 Stage تحت معیار Proof تنظیم‌شده Proven شده‌اند.
+- `OPTIMAL_LEXICOGRAPHIC`: همه Stageها واقعاً Exact Criterion را پاس کرده‌اند؛
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED`: همه Stageها فقط با Approximate Criterion مجاز بسته شده‌اند؛ Exact Claim نداریم؛
+- `LEXICOGRAPHIC_LIMIT_REACHED`: Feasible Partial-proof Incumbent؛ Lower Stageهای بعدی اجرا نشده‌اند؛
+- Failure/Infeasibility قبل از Incumbent موفق با Solver Status خودش حفظ می‌شود.
 
-### `LEXICOGRAPHIC_LIMIT_REACHED`
+`kpis.lexicographic_stages` Proof Ledger است.
 
-یعنی یک Incumbent معتبر داریم، اما Stage فعلی قبل از Proof متوقف شده است. این **Global Lexicographic Optimum نیست**.
+## 26. Auto Routing
 
-جزئیات هر Stage در:
+حالت عادی:
 
-```text
-kpis.lexicographic_stages
-```
+- hierarchical + زیر Threshold → v5؛
+- hierarchical + بالای Threshold → hierarchical hybrid؛
+- legacy + زیر Threshold → v4؛
+- legacy + بالای Threshold → legacy hybrid.
 
-ثبت می‌شود.
-
----
-
-# بخش D — روش حل نمونه‌های بزرگ
-
-## 25. Hierarchical Multi-start Gap Insertion
-
-برای نمونه‌های بزرگ:
-
-1. Fixed/Frozenها اول قرار می‌گیرند؛
-2. فقط Jobهای predecessor-ready وارد Candidate Set می‌شوند؛
-3. برای هر Job، Holeهای قبل/بین/بعد Jobهای موجود روی همه ماشین‌های Eligible بررسی می‌شوند؛
-4. Release/Aging/Setup/Window/Frozen Successor کنترل می‌شود؛
-5. با Seedهای کنترل‌شده Candidateهای مختلف ساخته می‌شود؛
-6. **هر Candidate کامل** با v3 Tuple رتبه‌بندی می‌شود.
-
-Constructor برای سرعت از Signalهای محلی استفاده می‌کند، ولی انتخاب نهایی Candidate با Scalar قدیمی انجام نمی‌شود.
-
-## 26. Local Search و Cross-machine
-
-در `hierarchical_search.py` هر Move با Feasibility Reconstruction کامل بررسی می‌شود.
-
-تفاوت مهم نسخه جدید:
-
-Candidate Move مستقیماً با `hierarchical_v3` انتخاب می‌شود. بنابراین اگر یک Move از نظر Policy بهتر باشد ولی Scalar تاریخی آن بدتر شود، Move از دست نمی‌رود.
-
-## 27. Pair Swap
-
-Pair Swap نیز دقیقاً همین Semantics را دارد: انتخاب Move بر اساس v3 Key، نه Weighted Scalar.
-
-## 28. LNS
-
-LNS بخشی مرتبط از Schedule را آزاد می‌کند و بقیه را در Mixer/Start فعلی Fix می‌کند؛ سپس همان Gap Insertion آن Neighborhood را Repair می‌کند.
-
-Neighborhoodها شامل:
-
-- Tardy/Latest jobs؛
-- Setup-heavy boundary؛
-- Product route؛
-- Machine block.
-
-Candidate فقط وقتی Accept می‌شود که Full v3 Key بدتر نشود.
+Contract Overrideها می‌توانند Threshold را کنار بزنند. فعلاً Hard Due، Exact را force می‌کند. Edge-domainهای unsupported Service Accounting قبل از Solver Fail Fast می‌شوند.
 
 ---
 
-# بخش E — انتخاب خودکار Solver
+# بخش D — Large-instance Hybrid
 
-## 29. Auto Routing
+## 27. Multi-start Gap Insertion
 
-`solve_auto` قبل از Solve، تعداد Jobها و تخمین Arcهای Sequence را می‌سنجد.
+Hybrid ابتدا Fixed/Frozen Work را قرار می‌دهد و Jobهای Ready را در Gapهای feasible قبل/بین/بعد Jobهای موجود insert می‌کند.
 
-- Hierarchical و کوچک/متوسط → Exact v5؛
-- Hierarchical و بزرگ → Hierarchical Hybrid؛
-- Legacy Weighted و کوچک → v4؛
-- Legacy Weighted و بزرگ → Legacy Hybrid.
+Feasibility Check شامل:
 
-Thresholdها در Scenario قابل تنظیم‌اند.
-
----
-
-# بخش F — Legacy MILP v4
-
-## 30. نقش v4
-
-v4 حذف نشده چون برای Regression تاریخی لازم است.
-
-`objective_mode: legacy_weighted` همان Weighted Scalar قدیمی را Exact حل می‌کند.
-
-اگر v4 بگوید `OPTIMAL`، این فقط Proof همان Scalar است؛ هیچ ارتباطی با Proof تابع هدف v3 ندارد.
-
----
-
-# بخش G — Validator مستقل
-
-## 31. Validation Boundary
-
-بعد از هر Solver، Validator جداگانه بررسی می‌کند:
-
-- هر Job دقیقاً Scheduled یا Unscheduled باشد؛
-- Eligibility؛
-- Duration و Lot Limit؛
-- Window/Downtime؛
-- Overlap و Setup؛
+- Effective Calendar/Downtime؛
 - Release؛
-- Route Precedence و Aging؛
-- Special Spacing؛
-- Fixed/Frozen Identity/Mixer/Start؛
-- Rowهای malformed/unknown.
+- Precedence/Aging؛
+- Successor Commitment؛
+- Eligibility؛
+- Duration؛
+- Setup before/after؛
+- Baseline/Emergency context.
 
-اگر Error سخت وجود داشته باشد، `solve_auto` نتیجه را `VALIDATION_FAILED` می‌کند.
+Candidateهای Successful کامل با کلید v3 rank می‌شوند.
+
+## 28. Policy-native Local Search / Pair Swap
+
+Neighborhoodهای اصلی:
+
+- Same-machine relocation؛
+- Cross-machine relocation؛
+- Same-machine Pair Swap.
+
+در hierarchical mode، Candidate Move مستقیماً با v3 انتخاب می‌شود؛ Legacy Scalar نمی‌تواند یک حرکت بهتر از نظر Service/Fairness را فقط به‌خاطر Score قدیمی رد کند.
+
+## 29. LNS
+
+LNS یک Subset مرتبط از Jobهای movable را آزاد می‌کند، Complement را روی Machine/Start فعلی ثابت نگه می‌دارد و با همان Repair Constructor بازسازی می‌کند.
+
+Destroy Familyها شامل Tardy/Latest، Setup-heavy Boundary، Product Route و Machine Block هستند. Candidate فقط با Non-worse Full Policy Key قبول می‌شود.
+
+## 30. Shared Hybrid Wall Budget
+
+`solver_time_limit_sec` برای hierarchical hybrid یک **Phase-admission Budget** مشترک است:
+
+1. Candidate صفر همیشه Attempt می‌شود؛
+2. قبل از Candidate/Phase بعدی elapsed time چک می‌شود؛
+3. بعد از Exhaustion هیچ Phase جدید شروع نمی‌شود؛
+4. Phase شروع‌شده atomic تمام می‌شود؛
+5. Overrun آخرین Phase ثبت می‌شود؛
+6. `solve_seconds` زمان کل Portfolio را گزارش می‌کند؛
+7. `evaluated_candidates` ممکن است کمتر از requested maximum باشد.
+
+این هنوز Preemptive Hard Deadline داخل Local/LNS نیست. برای SLA سخت باید Inner Loopها deadline-aware شوند.
 
 ---
 
-## 32. Workflow Replanning
+# بخش E — Legacy Benchmark
 
-در خرابی/تغییر وضعیت:
+## 31. MILP v4
 
-1. وضعیت فعلی خوانده می‌شود؛
-2. Jobهای انجام‌شده/متعهد در Baseline/Fixed ثبت می‌شوند؛
-3. Freeze Boundary تعیین می‌شود؛
-4. Demand/Inventory/Release/Downtime به‌روز می‌شوند؛
-5. همان Pipeline عادی Solve می‌شود؛
-6. فقط Plan معتبر Publish می‌شود.
+`legacy_weighted` عمداً روی v4 باقی مانده است تا Benchmarkهای تاریخی قابل‌بازتولید بمانند.
 
-مدل Replanning جداگانه‌ای وجود ندارد.
+`OPTIMAL` در v4 فقط همان Weighted Scalar قدیمی را ثابت می‌کند و به معنای `hierarchical_v3` optimality نیست.
 
 ---
 
-## 33. محدودیت‌های فعلی مدل
+# بخش F — Independent Validation و Release
 
-حتی با Exact v5، این موارد بدون Data معتبر کارخانه نباید Hard Constraint قطعی تلقی شوند:
+## 32. Validator
 
-- BOM و مصرف Real-time مواد؛
-- ظرفیت اتاق توزین؛
-- ظرفیت Aging/Pallet Floor؛
-- QC/Lab release capacity؛
-- محدودیت Crew/Skill؛
+Validator Canonical Job Universe را دوباره می‌سازد و مستقل بررسی می‌کند:
+
+- Row Structure؛
+- Missing/Duplicate Scheduled/Unscheduled ID؛
+- Coverage Exactly Once؛
+- Canonical Product/Compound/Stage/Quantity؛
+- Type/Source در صورت output؛
+- finite بودن Start/End/KPIها؛
+- Duration؛
+- Ready-after-age؛
+- Due/Tardiness؛
+- Shift Index؛
+- Eligibility؛
+- Lot Limit؛
+- Effective Window و Downtime؛
+- Sequence Setup/Non-overlap؛
+- Release؛
+- Precedence/Aging/Special Spacing؛
+- Frozen Identity/Machine/Start؛
+- Batch Accounting.
+
+`NaN`/`Inf` یا Row malformed نباید Validator را crash کند؛ باید Error برگرداند.
+
+## 33. Solver Status vs Validation Status
+
+دو حالت جدا هستند:
+
+### Solver Success ولی Validator Fail
+
+- `success=false`؛
+- Status = `VALIDATION_FAILED`؛
+- Result قابل release نیست.
+
+### Solver خودش Failure/Infeasible
+
+- Solver Status اصلی حفظ می‌شود؛
+- Validation فقط Diagnostic است؛
+- `VALIDATION_FAILED` Root Cause را mask نمی‌کند؛
+- Policy Key ساختگی تولید نمی‌شود.
+
+`release_eligible` نیازمند Solver Success + Validator Valid است.
+
+## 34. Replanning
+
+در Event خرابی/تغییر:
+
+1. Plant State مشاهده می‌شود؛
+2. Completed/Committed Work در Baseline/Fixed نگه داشته می‌شود؛
+3. Freeze Boundary تنظیم می‌شود؛
+4. Remaining Demand/Inventory/Release/Downtime update می‌شود؛
+5. همان Preparation + Solver Portfolio + Validator اجرا می‌شود؛
+6. فقط Result release-eligible منتشر می‌شود؛
+7. Service/Stability/Extension/Proof/Runtime KPIs نگه داشته می‌شوند.
+
+Breakdown Model جداگانه‌ای وجود ندارد که از Base Model diverge شود.
+
+---
+
+## 35. مرزهای فعلی مدل و Production Gate
+
+### Data/Resourceهایی که هنوز ورودی authoritative ندارند
+
+- Raw-material BOM و Real-time Stock Consumption؛
+- Weighing-room Capacity؛
+- Pallet/Aging-floor Capacity؛
+- QC/Lab Capacity؛
+- Operator Skill؛
 - Energy/Peak Power؛
-- Setup Matrix کامل Recipe-to-Recipe؛
-- Shelf-life/Expiry Dynamics؛
-- Demand Checkpoint در هر Shift؛
-- Costهای واقعی Overtime/Emergency؛
-- Joint Optimization موجودی مشترک بین Routeها.
+- Setup Matrix کامل؛
+- Stochastic Breakdown Distribution؛
+- Shelf-life/Expiry؛
+- Demand Checkpoint per Shift؛
+- Cost Calibration واقعی؛
+- Joint Global Shared-inventory Optimization.
 
-این‌ها Extension Point صریح هستند، نه فرض مخفی.
+### Implementation gapهای فعلی
 
----
+- Native exact/heuristic parity برای Shared Positive Final Inventory؛
+- Native exact/heuristic parity برای Final-stage coefficient غیر۱؛
+- Native Hard-due feasibility داخل Heuristic/Local Search؛
+- Scope تأییدشده Heavy/Master-2 و نقش Semi-heavy؛
+- Preemptive Inner-loop Deadline برای Hybrid SLA سخت.
 
-## 34. قبل از استفاده کارخانه‌ای
+### قبل از Automatic Production Release
 
-لازم است:
+1. P0 ambiguityها resolve یا formally accepted شوند؛
+2. Domain guardها بسته یا صریحاً در Deployment Scope پذیرفته شوند؛
+3. Heavy/Master-2 Scope با کارخانه تأیید شود؛
+4. Full Regression Suite روی Runner معتبر در Release Commit اجرا و پاس شود؛
+5. 4–8 هفته Historical Replay انجام شود؛
+6. Disruption/Replanning replay پاس شود؛
+7. Planner Shadow Run و Override Reason ثبت شود؛
+8. Runtime SLA روی Target Hardware سنجیده شود؛
+9. Rollback/Manual Override تعریف شود.
 
-1. Master Data version/freeze شود؛
-2. Data Issueهای P0 حل شوند؛
-3. Heavy/Semi-heavy/Master-2 و Emergency-C تأیید شوند؛
-4. Priority، Surplus Target و Tier Cost با Plannerها calibrate شوند؛
-5. Test Suite روی Runner مطمئن اجرا شود؛
-6. حداقل 4–8 هفته Historical Replay انجام شود؛
-7. Replan برای Breakdown/Material Delay تست شود؛
-8. Shadow Planning انجام و Override Reason ثبت شود؛
-9. Runtime/Quality Target روی Hardware هدف مشخص شود؛
-10. بعد از تأیید Data/Constraint Fidelity سیستم Release شود.
+در Snapshot ممیزی 22 سپتامبر 2026، GitHub Actions قبل از تخصیص Runner/Step Fail شده (`steps=[]`, `runner_id=0`)، بنابراین هیچ ادعای Full-suite Pass فعلی وجود ندارد.
 
-Exact بودن یک نمونه کوچک یا Feasible بودن داده Synthetic به‌تنهایی Production Certificate نیست.
+Synthetic Result و Small-instance Exact Proof فقط Development Evidence هستند، نه Production Certificate.
+
+برای جزئیات بیشتر ببینید:
+
+- `MODEL.md`
+- `OBJECTIVE_POLICY_V22.md`
+- `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+- `CONFIGURATION.md`
+- `VALIDATION.md`
+- `DATA_ISSUES.md`
+- `DEPLOYMENT_CHECKLIST.md`
+- `AUDIT_PROGRESS_2026_09_22_FA.md`
