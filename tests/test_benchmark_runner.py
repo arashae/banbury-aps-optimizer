@@ -43,14 +43,14 @@ def _run(tmp_path, profiles: str, name: str = "benchmark"):
 def test_benchmark_runner_records_valid_legacy_exact_profile(tmp_path):
     _, payload = _run(tmp_path, "legacy_exact")
     assert payload["metadata"]["profiles"] == ["legacy_exact"]
-    assert (
-        payload["metadata"]["timing_scope"]
-        == "solve_auto plus independent validation"
+    assert payload["metadata"]["timing_scope"] == (
+        "one solve_auto call including its single independent release validation"
     )
     record = payload["records"][0]
     assert record["objective_mode"] == "legacy_weighted"
     assert record["engine"] == "highs_milp_v2"
     assert record["valid"], record["validator_errors"]
+    assert record["release_eligible"] is True
     assert record["service_shortage_batches"] == record["policy_objective"][
         "total_service_shortage_batches"
     ]
@@ -63,6 +63,7 @@ def test_benchmark_runner_records_exact_v5_stage_proof(tmp_path):
     assert record["objective_mode"] == "hierarchical_v3"
     assert record["engine"] == "highs_lexicographic_v5"
     assert record["valid"], record["validator_errors"]
+    assert record["release_eligible"] is True
     assert record["lexicographic_optimal"] is True
     assert record["lexicographic_stages"]
     assert all(
@@ -87,6 +88,8 @@ def test_benchmark_runner_separates_hybrid_base_and_lns_profile(tmp_path):
     records = {row["profile"]: row for row in payload["records"]}
     assert records["hierarchical_base"]["valid"]
     assert records["hierarchical_lns"]["valid"]
+    assert records["hierarchical_base"]["release_eligible"]
+    assert records["hierarchical_lns"]["release_eligible"]
     assert records["hierarchical_base"]["engine"] != "highs_lexicographic_v5"
     assert records["hierarchical_lns"]["engine"] != "highs_lexicographic_v5"
     assert records["hierarchical_base"]["large_neighborhood_search"] is None
