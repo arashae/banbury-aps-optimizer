@@ -40,6 +40,15 @@ _HIERARCHICAL_MODES = {
     "lexicographic_v2",
     "lexicographic_v3",
 }
+_LEGACY_MODES = {"legacy_weighted"}
+_VALID_ENGINES = {
+    "auto",
+    "milp",
+    "heuristic",
+    "hybrid",
+    "matheuristic",
+    "local",
+}
 
 
 def estimate_exact_complexity(
@@ -220,9 +229,23 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     objective_mode = str(
         working.get("objective_mode", "hierarchical_v3")
     ).lower()
+
+    if engine not in _VALID_ENGINES:
+        raise ValueError(
+            f"Unknown engine {engine!r}. Expected one of: "
+            + ", ".join(sorted(_VALID_ENGINES))
+        )
+
+    allowed_objectives = _HIERARCHICAL_MODES | _LEGACY_MODES
+    if objective_mode not in allowed_objectives:
+        raise ValueError(
+            f"Unknown objective_mode {objective_mode!r}. Expected one of: "
+            + ", ".join(sorted(allowed_objectives))
+        )
+
+    hierarchical = objective_mode in _HIERARCHICAL_MODES
     complexity = estimate_exact_complexity(plant, working)
     selected_engine = engine
-    hierarchical = objective_mode in _HIERARCHICAL_MODES
 
     if engine == "heuristic":
         # Direct heuristic keeps predictable constructor semantics. For strict
@@ -249,7 +272,7 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             result.kpis.get("engine", "highs_milp")
         )
 
-    else:
+    else:  # engine == "auto"
         job_limit = int(working.get("exact_job_threshold", 40))
         arc_limit = int(working.get("exact_arc_threshold", 1800))
         use_exact = (
@@ -374,7 +397,32 @@ def main():
     parser.add_argument("--scenario", default="scenario_template.yaml")
     parser.add_argument("--out", default="outputs")
     parser.add_argument("--time-limit", type=float, default=None)
-    parser.add_argument("--mip-gap", type=float, default=None)
+    parser.add_argument(
+        "--mip-gap",
+        type=float,
+        default=None,
+        help="Legacy MILP v4 relative MIP gap.",
+    )
+    parser.add_argument(
+        "--lexicographic-mip-gap",
+        type=float,
+        default=None,
+        help=(
+            "HiGHS relative gap for each exact-v5 stage. Nonzero values require "
+            "--allow-approximate-lexicographic-proof."
+        ),
+    )
+    parser.add_argument(
+        "--lexicographic-proof-gap",
+        type=float,
+        default=None,
+        help="APS closure threshold for exact-v5 stage gaps.",
+    )
+    parser.add_argument(
+        "--allow-approximate-lexicographic-proof",
+        action="store_true",
+        help="Explicitly permit approximate lexicographic stage closure.",
+    )
     parser.add_argument("--log", action="store_true")
     args = parser.parse_args()
 
@@ -384,6 +432,12 @@ def main():
         scenario["solver_time_limit_sec"] = args.time_limit
     if args.mip_gap is not None:
         scenario["mip_rel_gap"] = args.mip_gap
+    if args.lexicographic_mip_gap is not None:
+        scenario["lexicographic_mip_rel_gap"] = args.lexicographic_mip_gap
+    if args.lexicographic_proof_gap is not None:
+        scenario["lexicographic_proof_gap"] = args.lexicographic_proof_gap
+    if args.allow_approximate_lexicographic_proof:
+        scenario["allow_approximate_lexicographic_proof"] = True
     if args.log:
         scenario["solver_log"] = True
 
