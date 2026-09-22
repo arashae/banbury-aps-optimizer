@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import sys
 
@@ -27,6 +28,8 @@ def _scenario():
         "product_priority": {},
         "due_by_product_sec": {},
         "fixed_jobs": {},
+        "baseline_schedule": {},
+        "freeze_until_sec": None,
     }
 
 
@@ -67,6 +70,42 @@ def test_direct_normalization_uses_same_strict_contract():
     scenario["continuous_capacity_windows"] = "false"
 
     with pytest.raises(ValueError, match="continuous_capacity_windows must be a boolean"):
+        normalized_scenario(scenario)
+
+
+def test_direct_normalization_rejects_non_mapping_demand():
+    scenario = _scenario()
+    scenario["demand_by_product"] = []
+
+    with pytest.raises(ValueError, match="demand_by_product must be a mapping"):
+        normalized_scenario(scenario)
+
+
+def test_direct_normalization_rejects_nonfinite_freeze_before_materializing_fixed_jobs():
+    scenario = _scenario()
+    scenario["freeze_until_sec"] = math.nan
+    scenario["baseline_schedule"] = {
+        "J1": {"job_id": "J1", "machine": "A", "start_sec": 100}
+    }
+
+    with pytest.raises(ValueError, match="freeze_until_sec must be a finite number"):
+        normalized_scenario(scenario)
+
+
+def test_direct_normalization_rejects_freeze_beyond_horizon():
+    scenario = _scenario()
+    scenario["freeze_until_sec"] = 11000
+
+    with pytest.raises(ValueError, match="freeze_until_sec cannot exceed horizon_sec"):
+        normalized_scenario(scenario)
+
+
+def test_direct_normalization_rejects_falsey_malformed_baseline():
+    scenario = _scenario()
+    scenario["baseline_schedule"] = ""
+    scenario["freeze_until_sec"] = 100
+
+    with pytest.raises(ValueError, match="baseline_schedule must be a mapping or list"):
         normalized_scenario(scenario)
 
 
