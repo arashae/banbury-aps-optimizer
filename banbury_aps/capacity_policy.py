@@ -82,12 +82,7 @@ def _tiers(policy: Mapping[str, Any]):
 def _nominal_capacity_windows(
     scenario: Mapping[str, Any], machine: str
 ):
-    """Return nominal shift windows with their maximum extension endpoints.
-
-    Schedule rows may carry an *effective* shift index after downtime subtraction.
-    Therefore overtime accounting must map rows by clock time back to the nominal
-    shift rather than assuming those indexes are identical.
-    """
+    """Return nominal shift windows with their maximum extension endpoints."""
     policy = scenario.get("shift_extension_policy", {})
     tiers = normalized_extension_tiers(policy)
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
@@ -125,10 +120,14 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """
     out = deepcopy(dict(scenario))
     policy = out.get("shift_extension_policy", {})
-    if not bool(policy.get("enabled", False)) or "_regular_shifts" in out:
+    if not bool(policy.get("enabled", False)):
         return out
 
+    # Validate every enabled policy, including already-prepared/idempotent calls.
     tiers = normalized_extension_tiers(policy)
+    if "_regular_shifts" in out:
+        return out
+
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
     horizon = int(out.get("horizon_sec", 0))
     regular = deepcopy(out.get("shifts", {}))
@@ -190,7 +189,6 @@ def overtime_tier_usage(
                 f"Cannot map scheduled row {row.get('job_id', '<unknown>')} "
                 f"on {machine} to a nominal shift for extension-tier accounting"
             )
-        # At a boundary, prefer the latest nominal shift whose start is <= row start.
         window = max(
             candidates,
             key=lambda item: (
