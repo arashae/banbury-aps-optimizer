@@ -47,6 +47,13 @@ def test_extension_requires_positive_horizon_before_expansion():
         prepare_operational_scenario(scenario)
 
 
+def test_extension_requires_machine_shift_collection_to_be_a_list():
+    scenario = _scenario(({"start_sec": 0, "end_sec": 25200},))
+
+    with pytest.raises(ValueError, match="must be a list of intervals"):
+        prepare_operational_scenario(scenario)
+
+
 def test_extension_rejects_unsorted_nominal_shifts_before_expansion():
     scenario = _scenario(
         [
