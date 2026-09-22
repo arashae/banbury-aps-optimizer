@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from .lot_sizing import adaptive_split_qty
+
 
 @dataclass
 class Job:
@@ -45,6 +47,7 @@ def load_yaml(path: str | Path) -> Dict[str, Any]:
 
 
 def split_qty(total: int, max_lot: int) -> List[int]:
+    """Legacy max-only splitter retained for backward-compatible callers."""
     if total <= 0:
         return []
     if max_lot <= 0:
@@ -285,7 +288,9 @@ def generate_jobs(
                 route_job_groups[(product, stage_index)] = []
                 continue
             limit = lot_limit(compound, plant, scenario)
-            lots = split_qty(quantity, limit)
+            lots = adaptive_split_qty(
+                quantity, compound, plant, scenario, hard_max=limit
+            )
             group: List[Job] = []
             for lot_index, lot_quantity in enumerate(lots, start=1):
                 job = Job(
@@ -362,9 +367,10 @@ def generate_jobs(
             warnings.append(f"Unknown direct compound {compound}; skipped")
             continue
         limit = lot_limit(compound, plant, scenario)
-        for lot_index, lot_quantity in enumerate(
-            split_qty(quantity, limit), start=1
-        ):
+        lots = adaptive_split_qty(
+            quantity, compound, plant, scenario, hard_max=limit
+        )
+        for lot_index, lot_quantity in enumerate(lots, start=1):
             job = Job(
                 id=f"DIRECT__{compound}__L{lot_index}",
                 compound=compound,
@@ -419,12 +425,11 @@ def generate_jobs(
             )
         if capped <= 0:
             continue
-        limit = int(
-            plant["rules"].get("line_rework_max_batches_per_priority", 30)
+        limit = lot_limit(rework, plant, scenario)
+        lots = adaptive_split_qty(
+            capped, rework, plant, scenario, hard_max=limit
         )
-        for lot_index, lot_quantity in enumerate(
-            split_qty(capped, limit), start=1
-        ):
+        for lot_index, lot_quantity in enumerate(lots, start=1):
             job = Job(
                 id=f"REWORK__{rework}__L{lot_index}",
                 compound=rework,
