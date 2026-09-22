@@ -106,3 +106,18 @@ def test_approximate_closed_result_never_claims_exact_optimality():
     assert stage["closed_under_configured_gap"] is True
     assert stage["proven_optimal"] is False
     assert stage["exact_proven_optimal"] is False
+
+
+def test_approximate_permission_does_not_discard_an_exact_zero_gap_proof():
+    result = _normalize_lexicographic_result_semantics(
+        _closed_result(0.0),
+        {"allow_approximate_lexicographic_proof": True},
+    )
+    assert result.status == "OPTIMAL_LEXICOGRAPHIC"
+    assert result.kpis["lexicographic_optimal"] is True
+    assert result.kpis["lexicographic_exact_optimal"] is True
+    assert result.kpis["lexicographic_approximate_closed"] is False
+    stage = result.kpis["lexicographic_stages"][0]
+    assert stage["closed_under_configured_gap"] is True
+    assert stage["proven_optimal"] is True
+    assert stage["exact_proven_optimal"] is True
