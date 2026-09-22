@@ -44,7 +44,7 @@ def order_shared_inventory_consumers(scenario: Mapping[str, Any]) -> Dict[str, A
 def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """Expand service demand to a finite, route-safe optional production target.
 
-    Original customer demand is retained in ``_service_demand_by_product``.  The
+    Original customer demand is retained in ``_service_demand_by_product``. The
     core route generator receives a larger *production target*, so every optional
     Final lot is accompanied by its required upstream route, aging and precedence.
 
@@ -54,10 +54,14 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
 
     Current generator contract: optional surplus requires ``allow_unmet: true``.
     With ``allow_unmet: false`` every expanded lot would become mandatory, turning
-    capacity-filling output into hard customer demand.  Fail fast instead.
+    capacity-filling output into hard customer demand. Fail fast instead.
+
+    The function is intentionally idempotent. Already-prepared scenarios are still
+    fully revalidated, including the stored expanded target, before being returned.
     """
     out = deepcopy(dict(scenario))
     policy = out.get("production_utility_policy", {})
+    enabled = bool(policy.get("enabled", False))
     already_prepared = "_service_demand_by_product" in out
     service_source = out.get(
         "_service_demand_by_product", out.get("demand_by_product", {})
@@ -67,7 +71,7 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     }
     out["_service_demand_by_product"] = service
 
-    if not bool(policy.get("enabled", False)) or already_prepared:
+    if not enabled:
         return out
 
     if not bool(out.get("allow_unmet", True)):
@@ -140,6 +144,20 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
                 f"maximum_surplus={available_surplus}"
             )
         expanded[product] = cap
+
+    if already_prepared:
+        current_target = {
+            str(product): int(qty)
+            for product, qty in out.get("demand_by_product", {}).items()
+        }
+        if current_target != expanded:
+            raise ValueError(
+                "Prepared scenario production target is inconsistent with "
+                "production_utility_policy/service demand; prepare from the raw "
+                "scenario again instead of mutating _service_demand_by_product or "
+                "demand_by_product independently."
+            )
+        return out
 
     out["demand_by_product"] = expanded
     return out
