@@ -22,10 +22,24 @@ from banbury_aps import (
     validate_result,
 )
 from banbury_aps.capacity_policy import overtime_tier_usage
+from banbury_aps.hierarchical_search import (
+    improve_pair_swaps_hierarchical,
+    improve_schedule_hierarchical,
+)
 from banbury_aps.lns import improve_large_neighborhood
 from banbury_aps.objective_policy import hierarchical_objective
-from banbury_aps.scenario_policy import prepare_operational_scenario
 from banbury_aps.preprocess import feasible_machines
+from banbury_aps.scenario_policy import prepare_operational_scenario
+
+
+_HIERARCHICAL_MODES = {
+    "hierarchical",
+    "hierarchical_v2",
+    "hierarchical_v3",
+    "lexicographic",
+    "lexicographic_v2",
+    "lexicographic_v3",
+}
 
 
 def estimate_exact_complexity(
@@ -64,7 +78,9 @@ def _annotate_policy_objective(
 ) -> Tuple[float, ...]:
     jobs, _, _, _ = generate_jobs(plant, scenario)
     jobs_by_id = {job.id: job for job in jobs}
-    overtime_cost, overtime_detail = overtime_tier_usage(result.schedule, scenario)
+    overtime_cost, overtime_detail = overtime_tier_usage(
+        result.schedule, scenario
+    )
     audit = hierarchical_objective(
         result.schedule,
         result.unscheduled,
@@ -101,15 +117,17 @@ def _legacy_hybrid_with_local_search(
 def _hierarchical_hybrid(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
-    """Generate diverse feasible candidates and rank every restart lexicographically.
+    """Generate diverse feasible candidates and improve them with one v3 policy.
 
-    The low-level constructor still contains legacy internal placement/tie-breaking
-    signals, but **no restart is discarded by the legacy scalar objective before the
-    operational hierarchy sees it**. Each sampled restart is solved independently
-    and directly ranked by the hierarchical service/fairness key.
+    The constructive heuristic still uses fast local placement signals, but every
+    completed restart is ranked directly by hierarchical_v3. Relocation, cross-
+    machine moves, pair swaps and LNS are also selected by that same lexicographic
+    key; no weighted scalar can pre-filter a policy-improving move.
     """
     base_seed = int(scenario.get("heuristic_seed", 1405))
-    candidate_runs = max(1, int(scenario.get("hierarchical_candidate_runs", 12)))
+    candidate_runs = max(
+        1, int(scenario.get("hierarchical_candidate_runs", 12))
+    )
     per_candidate = max(
         1, int(scenario.get("hierarchical_restarts_per_candidate", 8))
     )
@@ -120,17 +138,21 @@ def _hierarchical_hybrid(
     candidate_meta = []
 
     for sample in range(total_candidates):
-        sc = deepcopy(scenario)
-        sc["heuristic_seed"] = base_seed + 104729 * sample
-        # One constructive restart per candidate: the outer policy layer, rather than
-        # the legacy scalar score inside heuristic_solve, selects among all restarts.
-        sc["heuristic_restarts"] = 1
-        candidate = heuristic_solve(plant, sc, restarts=1)
+        candidate_scenario = deepcopy(scenario)
+        candidate_scenario["heuristic_seed"] = (
+            base_seed + 104729 * sample
+        )
+        # One constructive restart per candidate: the policy layer, rather than
+        # the constructor's legacy scalar, selects among all completed restarts.
+        candidate_scenario["heuristic_restarts"] = 1
+        candidate = heuristic_solve(
+            plant, candidate_scenario, restarts=1
+        )
         key = _annotate_policy_objective(candidate, plant, scenario)
         candidate_meta.append(
             {
                 "sample": sample,
-                "seed": sc["heuristic_seed"],
+                "seed": candidate_scenario["heuristic_seed"],
                 "success": candidate.success,
                 "key": list(key),
             }
@@ -144,24 +166,36 @@ def _hierarchical_hybrid(
     selected_key = best_key
 
     if bool(scenario.get("local_search_enabled", True)) and selected.success:
-        improved = improve_schedule(plant, scenario, selected)
-        improved_key = _annotate_policy_objective(improved, plant, scenario)
+        improved = improve_schedule_hierarchical(
+            plant, scenario, selected
+        )
+        improved_key = _annotate_policy_objective(
+            improved, plant, scenario
+        )
         if improved_key <= selected_key:
             selected = improved
             selected_key = improved_key
 
     if bool(scenario.get("pair_swap_enabled", True)) and selected.success:
-        swapped = improve_pair_swaps(plant, scenario, selected)
-        swapped_key = _annotate_policy_objective(swapped, plant, scenario)
+        swapped = improve_pair_swaps_hierarchical(
+            plant, scenario, selected
+        )
+        swapped_key = _annotate_policy_objective(
+            swapped, plant, scenario
+        )
         if swapped_key <= selected_key:
             selected = swapped
             selected_key = swapped_key
 
     if bool(scenario.get("lns_enabled", False)) and selected.success:
-        lns = improve_large_neighborhood(plant, scenario, selected)
-        lns_key = _annotate_policy_objective(lns, plant, scenario)
+        lns_result = improve_large_neighborhood(
+            plant, scenario, selected
+        )
+        lns_key = _annotate_policy_objective(
+            lns_result, plant, scenario
+        )
         if lns_key <= selected_key:
-            selected = lns
+            selected = lns_result
             selected_key = lns_key
 
     _annotate_policy_objective(selected, plant, scenario)
@@ -170,8 +204,9 @@ def _hierarchical_hybrid(
         "restarts_per_candidate": per_candidate,
         "evaluated_candidates": total_candidates,
         "selection_semantics": (
-            "Every constructive restart is independently evaluated by hierarchical_v2/v3; "
-            "no restart is pre-eliminated by the legacy scalar objective."
+            "Every constructive restart and every improvement neighborhood is "
+            "evaluated by hierarchical_v3; no completed candidate is "
+            "pre-eliminated by the legacy weighted scalar."
         ),
         "selected_key": list(selected_key),
         "candidates": candidate_meta,
@@ -183,31 +218,18 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     working = prepare_operational_scenario(scenario)
     engine = str(working.get("engine", "auto")).lower()
     objective_mode = str(
-        working.get("objective_mode", "hierarchical_v2")
+        working.get("objective_mode", "hierarchical_v3")
     ).lower()
     complexity = estimate_exact_complexity(plant, working)
     selected_engine = engine
-
-    if bool(working.get("production_utility_policy", {}).get("enabled", False)) and engine == "milp":
-        raise ValueError(
-            "engine=milp is not compatible with production_utility_policy: "
-            "MILP v4 optimizes the frozen legacy scalar objective. Use engine=auto "
-            "or engine=hybrid with objective_mode=hierarchical_v3."
-        )
-
-    hierarchical = objective_mode in {
-        "hierarchical",
-        "hierarchical_v2",
-        "hierarchical_v3",
-        "lexicographic",
-        "lexicographic_v2",
-    }
+    hierarchical = objective_mode in _HIERARCHICAL_MODES
 
     if engine == "heuristic":
-        # Keep the low-level heuristic engine semantics predictable. The strict
-        # hierarchical multi-candidate policy is the hybrid/auto operational path.
+        # Direct heuristic keeps predictable constructor semantics. For strict
+        # hierarchical improvement use hybrid/auto.
         result = heuristic_solve(plant, working)
         selected_engine = "heuristic"
+
     elif engine in {"hybrid", "matheuristic", "local"}:
         result = (
             _hierarchical_hybrid(plant, working)
@@ -215,17 +237,18 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             else _legacy_hybrid_with_local_search(plant, working)
         )
         selected_engine = (
-            "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+            "hierarchical_hybrid"
+            if hierarchical
+            else "hybrid_local_search"
         )
+
     elif engine == "milp":
+        # exact.solve dispatches legacy_weighted -> v4 and hierarchical -> v5.
         result = solve(plant, working)
-        selected_engine = "highs_milp"
-        if hierarchical:
-            result.kpis["objective_compatibility_warning"] = (
-                "MILP v4 still optimizes the legacy weighted scalar objective. "
-                "The hierarchical policy is audited after solve but is not yet "
-                "proved optimal by this exact backend."
-            )
+        selected_engine = str(
+            result.kpis.get("engine", "highs_milp")
+        )
+
     else:
         job_limit = int(working.get("exact_job_threshold", 40))
         arc_limit = int(working.get("exact_arc_threshold", 1800))
@@ -233,15 +256,12 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
-        # Do not silently claim exact optimality for a different objective.
-        if hierarchical and not bool(
-            working.get("allow_legacy_exact_for_hierarchical", False)
-        ):
-            use_exact = False
 
         if use_exact:
             result = solve(plant, working)
-            selected_engine = "highs_milp"
+            selected_engine = str(
+                result.kpis.get("engine", "highs_milp")
+            )
         else:
             result = (
                 _hierarchical_hybrid(plant, working)
@@ -249,30 +269,48 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 else _legacy_hybrid_with_local_search(plant, working)
             )
             selected_engine = (
-                "hierarchical_hybrid" if hierarchical else "hybrid_local_search"
+                "hierarchical_hybrid"
+                if hierarchical
+                else "hybrid_local_search"
             )
 
     _annotate_policy_objective(result, plant, working)
-    # The public API is a safety boundary too.  CLI already checks validation,
-    # but callers of solve_auto must not receive an invalid incumbent as success.
+
+    # A solver status alone never makes an incumbent operationally releasable.
     validation = validate_result(result, plant, working)
     result.kpis["validation"] = validation
     if not validation["valid"]:
         result.success = False
         result.status = "VALIDATION_FAILED"
-        result.message += f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        result.message += (
+            f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        )
+
     result.kpis.setdefault("solver_selection", {})
     result.kpis["solver_selection"].update(
         {
             "requested_engine": engine,
             "selected_engine": selected_engine,
             "objective_mode": objective_mode,
-            "exact_job_threshold": int(working.get("exact_job_threshold", 40)),
-            "exact_arc_threshold": int(working.get("exact_arc_threshold", 1800)),
-            "local_search_enabled": bool(working.get("local_search_enabled", True)),
-            "pair_swap_enabled": bool(working.get("pair_swap_enabled", True)),
+            "exact_job_threshold": int(
+                working.get("exact_job_threshold", 40)
+            ),
+            "exact_arc_threshold": int(
+                working.get("exact_arc_threshold", 1800)
+            ),
+            "local_search_enabled": bool(
+                working.get("local_search_enabled", True)
+            ),
+            "pair_swap_enabled": bool(
+                working.get("pair_swap_enabled", True)
+            ),
             "lns_enabled": bool(working.get("lns_enabled", False)),
             "lns_iterations": int(working.get("lns_iterations", 12)),
+            "exact_backend": (
+                "staged_lexicographic_v5"
+                if hierarchical
+                else "legacy_weighted_v4"
+            ),
             **complexity,
         }
     )
@@ -301,13 +339,17 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
         "source",
         "fixed",
     ]
-    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as file:
+    with open(
+        out / "schedule.csv", "w", newline="", encoding="utf-8-sig"
+    ) as file:
         writer = csv.DictWriter(file, fieldnames=sched_cols)
         writer.writeheader()
         for row in result.schedule:
             writer.writerow({key: row.get(key) for key in sched_cols})
 
-    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as file:
+    with open(
+        out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig"
+    ) as file:
         cols = ["job_id", "product", "compound", "qty", "reason"]
         writer = csv.DictWriter(file, fieldnames=cols)
         writer.writeheader()
@@ -324,8 +366,8 @@ def write_outputs(result: SolveResult, out_dir: str | Path):
 def main():
     parser = argparse.ArgumentParser(
         description=(
-            "Banbury APS optimizer (MILP v4 + hierarchical hybrid + "
-            "gap insertion/local search)"
+            "Banbury APS optimizer (legacy MILP v4 + exact lexicographic v5 "
+            "+ hierarchical hybrid/LNS)"
         )
     )
     parser.add_argument("--plant", default="plant.yaml")
@@ -355,7 +397,9 @@ def main():
         )
 
     write_outputs(result, args.out)
-    with open(Path(args.out) / "validation.json", "w", encoding="utf-8") as file:
+    with open(
+        Path(args.out) / "validation.json", "w", encoding="utf-8"
+    ) as file:
         json.dump(validation, file, ensure_ascii=False, indent=2)
 
     print(
