@@ -1,122 +1,124 @@
-# Operations Runbook
+# Operations Runbook — current v2.5 line
 
-This runbook describes how to prepare, solve, validate, replan and archive a Banbury APS schedule. The model remains **shadow/pilot decision support** until the deployment gates in `DEPLOYMENT_CHECKLIST.md` and the P0 items in `AUDIT_PROGRESS_2026_09_22_FA.md` are closed.
-
----
+این runbook مسیر prepare → solve → validate → planner review را برای Banbury APS تعریف می‌کند. سیستم تا بسته‌شدن gateهای P0 همچنان **decision-support / shadow planning** است، نه autonomous production control.
 
 ## 1. Daily planning workflow
 
-### Step 1 — freeze the input snapshot
+### 1) Snapshot را freeze کنید
 
-Create a dated scenario from `scenario_template.yaml` and archive the exact plant/config revision used.
+برای هر run ثبت شود:
 
-Record at minimum:
+- snapshot date/time؛
+- commit SHA؛
+- plant/config version؛
+- demand/inventory/downtime source timestamps؛
+- planner/operator؛
+- hardware/runtime profile در benchmarkهای رسمی.
 
-- scenario date/time;
-- planner/operator;
-- Git commit/tag;
-- plant master-data version;
-- source timestamps for demand/inventory/downtime feeds.
+### 2) Demand و due را وارد کنید
 
-### Step 2 — load customer demand
+ورودی فعلی عمدتاً daily/end-of-day است:
 
-Enter daily/end-of-day demand in `demand_by_product` and product-specific due times in `due_by_product_sec` where known.
+- `demand_by_product`
+- `due_by_product_sec`
+- `default_due_sec`
 
-Current production scope is **daily/end-of-day demand**, not explicit per-shift demand checkpoints.
+اگر نیاز واقعی shift-level/checkpoint-level است، آن را با end-of-day demand یکی نگیرید؛ model فعلی هنوز time-phased demand checkpoints را به‌صورت native ندارد.
 
-Batch quantities are integer counts. Fractional quantities or non-finite values are rejected rather than silently truncated.
+### 3) Usable inventory را وارد کنید
 
-### Step 3 — load usable inventory
+فقط موجودی واقعاً usable:
 
-Only include inventory that is genuinely usable:
-
-- aged;
-- QC released;
-- not isolated/rejected;
-- not reserved elsewhere;
+- aged؛
+- QC released؛
+- not isolated/rejected؛
+- not reserved elsewhere؛
 - not expired.
 
-Shared intermediate inventory is allocated deterministically by:
+Shared inventory فعلاً قبل از solve با policy deterministic تخصیص می‌یابد:
 
-1. higher `product_priority`;
-2. earlier due time;
-3. original input order.
+1. `product_priority` بالاتر؛
+2. due زودتر؛
+3. input order.
 
-This is an explicit preprocessing policy, not global stock-allocation optimization.
+این **joint stock-allocation optimization نیست**.
 
-#### Current Final-inventory guard
+### وضعیت current service accounting
 
-Do not run a production scenario with one **positive usable Final stock pool shared by multiple demanded products** until native solver parity work is complete. The independent audit can account for it correctly, but public exact/heuristic solve paths currently fail fast for this edge domain.
+دو edge domain که قبلاً guard می‌شدند اکنون native شده‌اند:
 
-Likewise, a **non-unit Final-stage route coefficient** is currently guarded at public solve entry. Intermediate non-unit coefficients such as existing BHLVX ratios remain part of normal route generation.
+- positive shared Final inventory بین چند demanded product؛
+- non-unit Final-stage coefficient.
 
-### Step 4 — load material/readiness state
+Exact v5، heuristic service-priority logic و independent policy audit از final-equivalent accounting مشترک استفاده می‌کنند. پس runbook قدیمی که می‌گفت این caseها را اجرا نکنید دیگر معتبر نیست.
 
-Use:
+### 4) Material/readiness state
 
-- `release_by_compound_sec` for material/weighing readiness;
-- `blocked_compounds` for hard unavailability;
-- direct requirements/rework fields where applicable.
+فعلاً:
 
-### Step 5 — load mixer capacity
+- `release_by_compound_sec`
+- `blocked_compounds`
 
-Enter nominal `shifts` and current `machine_downtime`.
+استفاده می‌شود. این abstraction ظرفیت واقعی weighing/operator/QC/pallet را جایگزین نمی‌کند.
 
-If the plant permits 440/460/480-minute extensions, enable `shift_extension_policy` only with approved policy/cost values. If costs are not calibrated, keep the feature disabled or explicitly label them as relative placeholders.
+### 5) Calendar و downtime
 
-### Step 6 — load current schedule for replanning
+- nominal `shifts`؛
+- `machine_downtime`؛
+- `continuous_capacity_windows:true` برای merge کردن touching capacity وقتی extension pricing خاموش است.
 
-For a fresh daily plan, baseline/freeze may be empty.
+اگر `shift_extension_policy.enabled:true` باشد، nominal boundaries فعلاً برای tier accounting حفظ می‌شوند. بنابراین continuous calendar + priced overtime هنوز redesign کامل نشده است.
 
-For replanning:
+### 6) Lot sizing
 
-- set `baseline_schedule` to the last released schedule;
-- set `freeze_until_sec` to the committed horizon;
-- add explicit `fixed_jobs` for in-progress/non-movable priorities where needed.
+`lot_sizing_policy` می‌تواند min/max batches per job تعریف کند.
 
-### Step 7 — select objective/engine
+این partition **قبل از scheduling** و به‌صورت exact integer partition انجام می‌شود؛ هنوز variable lot size داخل joint scheduling MILP نیست.
 
-Recommended operational default:
+### 7) Replanning state
+
+برای replan:
+
+- آخرین plan منتشرشده را `baseline_schedule` قرار دهید؛
+- `freeze_until_sec` را تعیین کنید؛
+- `fixed_jobs` را برای کارهای non-movable اضافه کنید؛
+- downtime/material/demand remaining را به‌روزرسانی کنید.
+
+Current limitation: running/in-progress work هنوز state کامل `qty_done/qty_remaining/remaining_time` ندارد. برای production incident واقعی این داده باید جداگانه audit شود.
+
+### 8) Objective/engine
+
+پیش‌فرض پیشنهادی:
 
 ```yaml
 objective_mode: hierarchical_v3
 engine: auto
 ```
 
-This uses service shortage → shortage fairness → route-safe production utility → tardiness → extension/policy/stability/setup/makespan ordering.
+`legacy_weighted` فقط برای historical reproduction.
 
-Use `legacy_weighted` only for frozen historical benchmark reproduction or explicit legacy analysis.
+### 9) Hard due contract
 
-### Step 8 — decide due-date contract
+`hard_due_dates:true` یعنی feasibility constraint، نه tardiness weight بزرگ‌تر.
 
-By default due dates are soft and contribute tardiness.
+Current contract:
 
-If:
+- exact v5 آن را enforce می‌کند؛
+- heuristic/hybrid/local explicit hard-due fail-fast می‌کنند؛
+- `engine:auto` برای hard due exact را force می‌کند.
 
-```yaml
-hard_due_dates: true
-```
-
-then due dates become hard feasibility constraints. Current operational contract is exact-only:
-
-- `engine: auto` forces exact MILP;
-- explicit heuristic/hybrid/local hard-due runs fail fast;
-- do not force heuristic mode for hard-due production planning.
-
-### Step 9 — solve
+### 10) Solve
 
 ```bash
 python optimizer.py \
   --plant plant.yaml \
-  --scenario scenarios/2026-09-22.yaml \
-  --out outputs/2026-09-22
+  --scenario scenarios/current.yaml \
+  --out outputs/current
 ```
 
-### Step 10 — inspect solver status and validation
+### 11) Release validation
 
-Inspect both solver status and `validation.json` / `kpis.validation`.
-
-Release conditions:
+حداقل شرط candidate قابل review:
 
 ```text
 result.success == true
@@ -124,249 +126,170 @@ AND
 validation.valid == true
 ```
 
-A solver-success candidate rejected by validation becomes `VALIDATION_FAILED` and must not be released.
+`VALIDATION_FAILED` هرگز release نشود.
 
-If the solver itself returns infeasible/error/limit without a successful incumbent, that original solver status is preserved; validation is diagnostic and should not be interpreted as the root cause.
-
-### Step 11 — review operational KPIs
-
-Review at least:
-
-- total customer-facing shortage;
-- maximum normalized product shortage;
-- production utility/surplus if enabled;
-- tardiness;
-- unscheduled rows as diagnostics;
-- emergency assignments;
-- C-contamination metric;
-- shift-extension tier/cost;
-- current implementation's Heavy/Master-2 metrics, with the machine-scope caveat below;
-- setup/cleaning time;
-- baseline machine changes/start deviation during replanning;
-- utilization by mixer;
-- solver engine/status/proof ledger;
-- whole-portfolio solve time and budget overrun diagnostics.
-
-### Step 12 — planner approval
-
-Any manual override should be captured with a reason code. Retain both original model output and approved/edited plan.
-
----
-
-## 2. Output interpretation
-
-### `schedule.csv`
-
-Executable scheduled priorities with machine, shift, start/end, quantity, due/aging and fixed status.
-
-### `unscheduled.csv`
-
-Generated work not placed. Do **not** equate raw unscheduled batches with customer shortage: upstream work and optional surplus may appear there. Customer-facing service is reported by `policy_objective.total_service_shortage_batches` for a successful supported hierarchical run.
-
-### `summary.json`
-
-Solver status, KPI diagnostics, engine selection, policy objective, proof/search metadata and validation summary.
-
-### `validation.json`
-
-Independent release audit.
-
----
-
-## 3. Status interpretation
-
-### Legacy exact
-
-`OPTIMAL` from MILP v4 proves only the frozen `legacy_weighted` scalar formulation.
-
-### Hierarchical exact v5
-
-- `OPTIMAL_LEXICOGRAPHIC` — every lexicographic stage actually satisfies the exact proof criterion.
-- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` — all stages closed under an explicitly permitted approximate criterion; exact optimality is not claimed.
-- `LEXICOGRAPHIC_LIMIT_REACHED` — feasible partial-proof incumbent; lower stages after the unclosed one were not optimized.
-
-Always inspect `kpis.lexicographic_stages` and the proof contract.
-
-### Heuristic/hybrid
-
-Statuses such as `HEURISTIC_FEASIBLE` / improved heuristic statuses mean a feasible incumbent under the search method, not global optimality.
-
-### `VALIDATION_FAILED`
-
-The solver claimed a successful candidate, but independent validation rejected it. Never release it.
-
-### Solver failure/infeasibility
-
-Keep the original status/root cause. A failed solver result is not a schedule candidate and is not assigned a fabricated hierarchical policy key.
-
----
-
-## 4. Hierarchical runtime budget
-
-`solver_time_limit_sec` has backend-specific semantics.
+## 2. Status interpretation
 
 ### Exact v5
 
-Shared across all lexicographic stages.
+- `OPTIMAL_LEXICOGRAPHIC`: تمام stageها exact بسته شده‌اند؛
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED`: closure تقریبی صریحاً مجاز بوده؛
+- `LEXICOGRAPHIC_LIMIT_REACHED`: incumbent معتبر ولی proof hierarchy ناقص.
+
+حتماً `kpis.lexicographic_stages` بررسی شود.
+
+### Hierarchical hybrid / heuristic
+
+Global optimality claim ندارد. Candidateها با full v3 key مقایسه می‌شوند.
+
+از v2.5، explicit hierarchical `engine: heuristic` نیز restartها را یکی‌یکی با full v3 key رتبه‌بندی می‌کند و دیگر legacy weighted scalar winner نهایی را انتخاب نمی‌کند.
+
+### Legacy v4
+
+`OPTIMAL` فقط optimum مدل `legacy_weighted` را ثابت می‌کند.
+
+## 3. Runtime semantics
+
+### Exact v5
+
+`solver_time_limit_sec` بین stageهای lexicographic مشترک است.
 
 ### Hierarchical hybrid
 
-Shared as a **phase-admission budget** across multi-start candidates and optional Local / Pair Swap / LNS phases.
+Budget فعلی phase-admission است:
 
-- candidate zero is always attempted;
-- after the budget expires, no new phase is started;
-- an already-started phase completes atomically;
-- that last phase may overrun the configured budget and the overrun is reported;
-- `solve_seconds` reports total portfolio wall time.
+- بعد از اتمام budget phase جدید شروع نمی‌شود؛
+- phase شروع‌شده atomic تمام می‌شود؛
+- ممکن است wall time از budget عبور کند؛
+- overrun در KPI ثبت می‌شود.
 
-Therefore the current hybrid limit is not a preemptive hard deadline. If operations requires a strict SLA, allow margin until deadline-aware inner loops are implemented and benchmarked.
+برای SLA سخت هنوز deadline-aware inner loop/process boundary لازم است.
 
----
+## 4. KPIs که planner باید ببیند
 
-## 5. Replanning workflow
+حداقل:
 
-When a disruption occurs:
+- total service shortage؛
+- shortage by product؛
+- max shortage ratio؛
+- production utility/surplus؛
+- tardiness؛
+- shift extension usage/cost؛
+- emergency batches؛
+- C contamination؛
+- Heavy/Master-2 metrics با caveat policy؛
+- setup؛
+- makespan؛
+- baseline machine changes؛
+- baseline start deviation؛
+- utilization؛
+- solver status/engine/proof/search metadata؛
+- validation result؛
+- wall time / budget overrun.
 
-1. snapshot actual current state;
-2. mark completed/in-progress work correctly;
-3. load the last released schedule as baseline;
-4. freeze near-term commitments;
-5. inject new downtime/material release information;
-6. rerun `hierarchical_v3` through normal `engine:auto` unless a reviewed profile is required;
-7. verify frozen jobs are preserved exactly;
-8. verify no operation overlaps new downtime;
-9. review only changed/flexible work and service impact;
-10. archive before/after schedules and disruption reason.
+## 5. Replanning checklist
 
-The goal is not merely another feasible plan; it is a valid plan with protected service and controlled churn.
+در disruption:
 
----
+1. actual state snapshot؛
+2. completed work جدا شود؛
+3. running/committed work مشخص شود؛
+4. baseline/freeze/fixed update؛
+5. downtime/material updates؛
+6. remaining demand/inventory update؛
+7. solve؛
+8. frozen preservation check؛
+9. no downtime overlap؛
+10. service impact + churn review؛
+11. planner override reason archive.
+
+تا وقتی in-progress state کامل نشده، replanning واقعی باید manual state reconciliation داشته باشد.
 
 ## 6. Failure diagnosis
 
-### High/uneven shortage
+### High shortage
 
-Check:
+بررسی کنید:
 
-- demand spike;
-- missing/incorrect usable inventory;
-- shared intermediate allocation order;
-- due/product priority;
-- blocked/late material;
-- insufficient mixer capacity;
-- eligibility restrictions;
-- aging horizon;
-- optional shift-extension policy.
-
-Do not weaken a confirmed hard rule merely to remove shortage.
+- demand spike؛
+- inventory classification؛
+- deterministic shared inventory allocation order؛
+- material release/block؛
+- lot-size partition؛
+- mixer capacity/downtime؛
+- eligibility؛
+- aging؛
+- due feasibility؛
+- extension policy.
 
 ### Excessive tardiness
 
-Check whether due times are physically compatible with processing + aging + release + calendar constraints.
+ابتدا بررسی کنید due از نظر processing + aging + release + calendar فیزیکی ممکن هست یا نه.
 
-If due dates must truly be hard, use `hard_due_dates:true` and respect the current exact-only solver contract.
+### Exact solver slow
 
-### Excessive overtime/extension
+- ordinary soft-due large case: auto می‌تواند hybrid را انتخاب کند؛
+- hard due: auto عمداً exact را force می‌کند؛
+- اگر SLA نمی‌رسد، hard rule را silently نرم نکنید؛ باید hard-feasible heuristic/repair توسعه یابد.
 
-Review whether tier costs are calibrated and whether higher capacity is genuinely required to protect earlier policy levels.
+### Validator fail
 
-### Excessive emergency routing
+Candidate نامعتبر است، حتی اگر solver success داده باشد.
 
-Review downtime/eligibility and emergency authorization. Emergency use should remain visible and auditable.
+## 7. Production utility / surplus caveat
 
-### Exact solver is slow
+`production_utility_policy` route-safe است، اما هنوز چند caveat مهم دارد:
 
-For ordinary soft-due large scenarios, `engine:auto` can route to hierarchical hybrid. Do not describe a hybrid result as exact proof.
+- lot universe pre-generated است؛
+- lot sizing joint نیست؛
+- shared inventory allocation joint نیست؛
+- target/valueها plant-calibrated نیستند؛
+- zero-demand stock-building پشتیبانی کامل ندارد.
 
-For hard-due scenarios, current auto routing intentionally forces exact; if that is too slow, the solution is not to silently switch to a soft-due heuristic. Native hard-due heuristic support would need to be implemented/tested first.
+همچنین backlog یک risk مهم را ثبت کرده: expanded surplus target نباید باعث شود shared inventory قبل از محافظت service products به optional surplus تخصیص یابد. این مورد باید در redesign inventory/flow بسته شود.
 
-### Validator fails
+## 8. Heavy/Master-2 caveat
 
-Treat the candidate as invalid. Fix code/input/root cause before release.
+Current implementation stateful metrics دارد، ولی source تاریخی rule را mixer-A-specific توصیف می‌کند و semi-heavy scope نیز کاملاً قطعی نیست.
 
-### Public solve fails on service-accounting guard
+تا plant sign-off:
 
-If the error reports shared positive Final inventory or a non-unit Final-stage coefficient, do not bypass the guard. That domain remains P0 native exact/heuristic parity work in `AUDIT_PROGRESS_2026_09_22_FA.md`.
+- metric را review کنید؛
+- آن را plant-confirmed global rule معرفی نکنید؛
+- calibration production را روی آن قفل نکنید.
 
----
+## 9. Audit trail
 
-## 7. Production utility / surplus
+برای هر plan نگه دارید:
 
-Use `production_utility_policy`, not the old deferred `coverage_policy` wording.
+- scenario input؛
+- plant/config version؛
+- commit SHA؛
+- solver outputs؛
+- status/proof/search metadata؛
+- validation result؛
+- planner override diff/reason؛
+- incident/downtime notes؛
+- approval timestamp.
 
-Route-safe surplus is implemented through the standard full route. When enabled:
+## 10. Current release gates
 
-- customer demand remains in `_service_demand_by_product`;
-- production target expands only to a finite cap;
-- upstream Masters/Aging/Precedence remain required;
-- `allow_unmet:true` is required so extra capacity-fill work stays optional;
-- shortage and fairness remain ahead of surplus utility lexicographically.
+قبل از production claim:
 
-Targets and marginal utility values are still plant-calibration items. Do not interpret template values as validated economic value.
+- trusted executed full regression suite؛
+- authoritative plant data؛
+- P0 policy ambiguity resolution؛
+- 4–8 weeks historical replay؛
+- real WIP/replanning tests؛
+- runtime/CPU/RAM benchmark روی current commit؛
+- planner/process sign-off.
 
----
+GitHub Actions failure با `steps=[]` و `runner_id=0` test execution محسوب نمی‌شود.
 
-## 8. Heavy/Master-2 review caveat
+## 11. Canonical current references
 
-The current v3 implementation reports stateful Heavy/Master-2 and immediate heavy-adjacency metrics. However supplied traceability describes the original consecutive heavy/semi-heavy preference as **mixer A specific**, while parts of current exact/audit implementation apply a broader path state.
-
-Until plant owners confirm machine scope and semi-heavy semantics:
-
-- keep this issue visible in planner review;
-- do not claim the broader implementation is a confirmed factory rule;
-- do not calibrate production decisions around that metric as if the scope were settled.
-
-See `DATA_ISSUES.md` and `SOURCE_TRACEABILITY.md`.
-
----
-
-## 9. Benchmark/research runs
-
-Frozen historical fixtures may remain `legacy_weighted` for reproducibility. Do not compare their scalar objective numbers directly with `hierarchical_v3` policy tuples.
-
-Use `scripts/run_solver_benchmark.py` profiles for current portfolio comparisons.
-
-The benchmark runner reuses the independent validation already performed inside `solve_auto`; it does not execute the full validator a second time and inflate timing.
-
-Synthetic runs are development evidence only and must not be communicated as real factory savings.
-
----
-
-## 10. CI / regression evidence
-
-Do not report a test pass unless pytest actually ran on the referenced commit.
-
-During the 2026-09-22 audit, observed GitHub Actions jobs failed before runner/step allocation (`steps=[]`, `runner_id=0`) and produced no pytest log. That is infrastructure failure, not pytest failure, but it is also not a pass.
-
-A trusted full regression run remains a P0 release/merge gate.
-
----
-
-## 11. Audit trail
-
-For every reviewed/released plan retain:
-
-- scenario input;
-- plant/config version;
-- model commit SHA;
-- solver output directory;
-- solver engine/status/proof ledger;
-- embedded/serialized validation result;
-- planner override diff/reason;
-- disruption/downtime notes;
-- approval timestamp;
-- environment/runtime metadata for benchmark or incident analysis.
-
----
-
-## 12. Recommended current operating pattern
-
-- `hierarchical_v3` for operational planning/replanning;
-- `engine:auto` unless a reviewed benchmark/debug profile is needed;
-- exact path for hard due dates and tractable proof cases;
-- hierarchical hybrid for ordinary larger soft-due cases;
-- fast valid incumbent first, then policy-safe improvement while budget admits phases;
-- independent validation always;
-- no bypass of temporary service-accounting guards;
-- planner approval while P0 audit items remain;
-- real historical replay before automated release.
+- `docs/MODEL_FOUNDATION_DRAFT_FA.md` — proposal جلسه برای sets/indices/parameters/variables؛
+- `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` — backlog جامع؛
+- `docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` — semantics تغییرات v2.5؛
+- `docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` — validation protocol؛
+- `docs/SOURCE_TRACEABILITY.md` — source-to-model traceability.
