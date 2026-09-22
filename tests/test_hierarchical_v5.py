@@ -1,6 +1,7 @@
-from copy import deepcopy
 from pathlib import Path
 import sys
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -71,8 +72,22 @@ def test_explicit_milp_accepts_route_safe_production_utility_under_v5():
     assert result.success
     assert result.kpis["engine"] == "highs_lexicographic_v5"
     assert "objective_compatibility_warning" not in result.kpis
-    assert result.kpis["policy_objective"]["total_service_shortage_batches"] == 0
+    policy = result.kpis["policy_objective"]
+    assert policy["total_service_shortage_batches"] == 0
     assert result.kpis["validation"]["valid"]
+
+    # Exact internal surplus accounting must agree with the independent policy
+    # audit. This guards against algebraically allowing simultaneous shortage and
+    # surplus for one product when stage 3 maximizes production utility.
+    stage_by_name = {
+        row["name"]: row for row in result.kpis["lexicographic_stages"]
+    }
+    exact_negative_utility = stage_by_name[
+        "negative_production_utility"
+    ]["objective_value"]
+    assert exact_negative_utility == pytest.approx(
+        -float(policy["production_utility"]), abs=1e-7
+    )
 
 
 def _base_for_policy_search():
