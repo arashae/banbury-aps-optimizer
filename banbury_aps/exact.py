@@ -69,13 +69,18 @@ def _normalize_lexicographic_result_semantics(
     result: SolveResult,
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Prevent approximate stage closure from being reported as exact proof."""
-    approximate = bool(
+    """Report exact proof whenever it was achieved, even if approximation was allowed.
+
+    ``allow_approximate_lexicographic_proof`` is permission to close a stage under a
+    looser configured gap; it is not a request to discard a stronger zero-gap proof
+    that HiGHS actually found.
+    """
+    approximate_allowed = bool(
         scenario.get("allow_approximate_lexicographic_proof", False)
     )
     stages = result.kpis.get("lexicographic_stages", [])
 
-    if not approximate:
+    if not approximate_allowed:
         result.kpis["lexicographic_exact_optimal"] = bool(
             result.kpis.get("lexicographic_optimal", False)
         )
@@ -91,6 +96,7 @@ def _normalize_lexicographic_result_semantics(
         return result
 
     all_closed = bool(result.kpis.get("lexicographic_optimal", False))
+    exact_flags = []
     for stage in stages:
         if not isinstance(stage, dict):
             continue
@@ -99,7 +105,28 @@ def _normalize_lexicographic_result_semantics(
         gap = stage.get("mip_gap")
         exact = closed and (gap is None or float(gap) <= 1e-9 + 1e-15)
         stage["exact_proven_optimal"] = exact
-        stage["proven_optimal"] = exact
+        exact_flags.append(exact)
+
+    all_exact = all_closed and all(exact_flags)
+    if all_exact:
+        # Approximation was permitted but not needed. Keep the stronger certificate.
+        result.kpis["lexicographic_exact_optimal"] = True
+        result.kpis["lexicographic_approximate_closed"] = False
+        result.kpis["lexicographic_optimal"] = True
+        for stage in stages:
+            if isinstance(stage, dict):
+                stage["proven_optimal"] = bool(
+                    stage.get("exact_proven_optimal", False)
+                )
+        return result
+
+    # At least one successfully closed stage used the approximate gap, or the full
+    # hierarchy did not close. Never expose those closures as exact proof fields.
+    for stage in stages:
+        if isinstance(stage, dict):
+            stage["proven_optimal"] = bool(
+                stage.get("exact_proven_optimal", False)
+            )
 
     result.kpis["lexicographic_exact_optimal"] = False
     result.kpis["lexicographic_approximate_closed"] = all_closed
