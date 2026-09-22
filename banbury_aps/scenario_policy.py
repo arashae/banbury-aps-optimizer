@@ -56,6 +56,10 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     With ``allow_unmet: false`` every expanded lot would become mandatory, turning
     capacity-filling output into hard customer demand. Fail fast instead.
 
+    Current objective contract also defines surplus utility only for products with
+    positive customer demand. Positive stock-building targets for a zero-demand
+    product are rejected until a separate inventory-building utility is modeled.
+
     The function is intentionally idempotent. Already-prepared scenarios are still
     fully revalidated, including the stored expanded target, before being returned.
     """
@@ -115,6 +119,23 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
         raise ValueError(
             "production_utility_policy references product(s) absent from "
             f"demand_by_product: {', '.join(sorted(unknown))}"
+        )
+
+    unsupported_zero_demand = sorted(
+        product
+        for product in (set(explicit) | set(target_surplus))
+        if service.get(product, 0) <= 0
+        and (
+            explicit.get(product, 0) > 0
+            or target_surplus.get(product, 0) > 0
+        )
+    )
+    if unsupported_zero_demand:
+        raise ValueError(
+            "production_utility_policy positive surplus/cap currently requires "
+            "positive customer demand; zero-demand stock-building is not modeled "
+            "for: "
+            + ", ".join(unsupported_zero_demand)
         )
 
     alpha = float(policy.get("surplus_to_target_value", 0.25))
