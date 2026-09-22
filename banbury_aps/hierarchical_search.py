@@ -11,6 +11,7 @@ from .core import SolveResult, generate_jobs
 from .local_search import _evaluate_sequences
 from .objective_policy import hierarchical_objective
 from .preprocess import feasible_machines, frozen_job_specs, normalized_scenario
+from .search_budget import budget_snapshot, deadline_reached, resolve_search_deadline
 
 
 def _policy_eval(
@@ -65,10 +66,12 @@ def improve_schedule_hierarchical(
     """Relocation/cross-machine search ranked directly by hierarchical_v3.
 
     Every candidate is rebuilt by the same feasibility reconstruction used by the
-    legacy local search. Unlike the legacy method, candidate selection itself is
-    lexicographic; a scalar surrogate cannot hide a policy improvement.
+    legacy local search. Candidate evaluation is atomic: once started it completes,
+    but no new evaluation is admitted after the shared monotonic deadline.
     """
     started = time.time()
+    started_perf = time.perf_counter()
+    deadline = resolve_search_deadline(scenario, started_perf=started_perf)
     if not base.success or not base.schedule:
         return base
 
@@ -112,14 +115,28 @@ def improve_schedule_hierarchical(
     max_passes = int(scenario.get("local_search_passes", 12))
     evaluations = 0
     accepted_moves = 0
+    budget_exhausted = False
+
+    def can_evaluate() -> bool:
+        nonlocal budget_exhausted
+        if deadline_reached(deadline):
+            budget_exhausted = True
+            return False
+        return True
 
     for _ in range(max_passes):
+        if not can_evaluate():
+            break
         best = None
         best_key = current_key
 
         for machine, sequence in sequences.items():
+            if not can_evaluate():
+                break
             n = len(sequence)
             for old_pos, job_id in enumerate(list(sequence)):
+                if not can_evaluate():
+                    break
                 if job_id in fixed_ids:
                     continue
                 lo = max(0, old_pos - radius)
@@ -127,6 +144,8 @@ def improve_schedule_hierarchical(
                 for new_pos in range(lo, hi + 1):
                     if new_pos == old_pos:
                         continue
+                    if not can_evaluate():
+                        break
                     candidate_sequence = list(sequence)
                     candidate_sequence.pop(old_pos)
                     candidate_sequence.insert(new_pos, job_id)
@@ -164,7 +183,10 @@ def improve_schedule_hierarchical(
         ) = evaluated
         accepted_moves += 1
 
-    if bool(scenario.get("local_search_cross_machine", True)):
+    if (
+        bool(scenario.get("local_search_cross_machine", True))
+        and not deadline_reached(deadline)
+    ):
         working = normalized_scenario(scenario)
         jobs, _, _, _ = generate_jobs(plant, working)
         jobs_by_id = {job.id: job for job in jobs}
@@ -172,17 +194,23 @@ def improve_schedule_hierarchical(
         best_key = current_key
 
         for job_id in sorted(scheduled_ids):
+            if not can_evaluate():
+                break
             if job_id in fixed_ids:
                 continue
             job = jobs_by_id[job_id]
             old_machine = assignment[job_id]
             for new_machine in feasible_machines(job, plant, working):
+                if not can_evaluate():
+                    break
                 if new_machine == old_machine:
                     continue
                 old_sequence = list(sequences[old_machine])
                 old_sequence.remove(job_id)
                 target = sequences[new_machine]
                 for pos in range(len(target) + 1):
+                    if not can_evaluate():
+                        break
                     new_sequence = list(target)
                     new_sequence.insert(pos, job_id)
                     candidate_sequences = dict(sequences)
@@ -237,10 +265,16 @@ def improve_schedule_hierarchical(
                 current_overtime,
             ) = evaluated
             accepted_moves += 1
+    elif deadline_reached(deadline):
+        budget_exhausted = True
 
     elapsed = time.time() - started
     out = deepcopy(base)
     out.solve_seconds = base.solve_seconds + elapsed
+    search_budget = budget_snapshot(deadline, started_perf=started_perf)
+    search_budget["budget_exhausted"] = budget_exhausted or bool(
+        search_budget["deadline_reached"]
+    )
 
     if current_key >= initial_key:
         out.kpis["hierarchical_local_search"] = {
@@ -250,11 +284,11 @@ def improve_schedule_hierarchical(
             "initial_key": list(initial_key),
             "final_key": list(initial_key),
             "objective_semantics": "hierarchical_v3",
+            "search_budget": search_budget,
         }
         return out
 
     out.schedule = rows
-    # Keep the old scalar only as a diagnostic/backward-compatible field.
     out.objective = float(current_scalar)
     out.status = "HEURISTIC_HIERARCHICAL_IMPROVED"
     out.message = (
@@ -292,6 +326,7 @@ def improve_schedule_hierarchical(
         "final_legacy_objective_parts": current_parts,
         "shift_extension": current_overtime,
         "objective_semantics": "hierarchical_v3",
+        "search_budget": search_budget,
     }
     return out
 
@@ -303,6 +338,8 @@ def improve_pair_swaps_hierarchical(
 ) -> SolveResult:
     """Pair-swap neighborhood selected directly by hierarchical_v3."""
     started = time.time()
+    started_perf = time.perf_counter()
+    deadline = resolve_search_deadline(scenario, started_perf=started_perf)
     if not base.success or not base.schedule:
         return base
 
@@ -346,14 +383,28 @@ def improve_pair_swaps_hierarchical(
     accepted = 0
     max_passes = int(scenario.get("pair_swap_passes", 3))
     max_distance = int(scenario.get("pair_swap_max_distance", 0))
+    budget_exhausted = False
+
+    def can_evaluate() -> bool:
+        nonlocal budget_exhausted
+        if deadline_reached(deadline):
+            budget_exhausted = True
+            return False
+        return True
 
     for _ in range(max_passes):
+        if not can_evaluate():
+            break
         best = None
         best_key = current_key
 
         for machine, sequence in sequences.items():
+            if not can_evaluate():
+                break
             n = len(sequence)
             for left in range(n):
+                if not can_evaluate():
+                    break
                 if sequence[left] in fixed_ids:
                     continue
                 right_max = (
@@ -362,6 +413,8 @@ def improve_pair_swaps_hierarchical(
                     else min(n, left + max_distance + 1)
                 )
                 for right in range(left + 1, right_max):
+                    if not can_evaluate():
+                        break
                     if sequence[right] in fixed_ids:
                         continue
                     candidate = list(sequence)
@@ -406,6 +459,10 @@ def improve_pair_swaps_hierarchical(
     elapsed = time.time() - started
     out = deepcopy(base)
     out.solve_seconds = base.solve_seconds + elapsed
+    search_budget = budget_snapshot(deadline, started_perf=started_perf)
+    search_budget["budget_exhausted"] = budget_exhausted or bool(
+        search_budget["deadline_reached"]
+    )
 
     if current_key >= initial_key:
         out.kpis["hierarchical_pair_swap"] = {
@@ -415,6 +472,7 @@ def improve_pair_swaps_hierarchical(
             "initial_key": list(initial_key),
             "final_key": list(initial_key),
             "objective_semantics": "hierarchical_v3",
+            "search_budget": search_budget,
         }
         return out
 
@@ -456,5 +514,6 @@ def improve_pair_swaps_hierarchical(
         "final_legacy_objective_parts": current_parts,
         "shift_extension": current_overtime,
         "objective_semantics": "hierarchical_v3",
+        "search_budget": search_budget,
     }
     return out
