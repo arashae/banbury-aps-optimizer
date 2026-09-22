@@ -5,29 +5,44 @@ allow_unmet: true
 engine: auto
 
 # Operational objective policy ---------------------------------------------------
-# hierarchical_v3 uses a strict lexicographic comparison:
+# hierarchical_v3 is a strict lexicographic comparison:
 # 1) service shortage, 2) worst normalized shortage, 3) production utility,
-# 4) tardiness, 5) shift-extension cost, 6) emergency/C-contamination/weighing
-# soft-policy use, then stability, setup and makespan. Later terms cannot
-# compensate an earlier service, fairness or production-utility component.
+# 4) tardiness, 5) shift-extension cost, 6) emergency assignment,
+# 7) C contamination, 8) weighing-relief violation, 9) heavy adjacency,
+# 10) baseline machine changes, 11) baseline start deviation,
+# 12) sequence setup, 13) makespan.
+# A later term can never buy a worse earlier term.
 objective_mode: hierarchical_v3
 hierarchical_candidate_runs: 10
 hierarchical_restarts_per_candidate: 8
-# Exact MILP v4 still optimizes the legacy weighted scalar objective.
-# Keep false unless you explicitly accept that objective mismatch.
-allow_legacy_exact_for_hierarchical: false
 
-# Auto mode uses both limits only for the legacy/exact-compatible objective.
+# Auto solver portfolio -----------------------------------------------------------
+# Small/medium hierarchical cases now use staged exact HiGHS MILP v5. Legacy
+# weighted cases remain on frozen MILP v4. Larger cases use hierarchical hybrid.
 exact_job_threshold: 40
 exact_arc_threshold: 1800
 solver_time_limit_sec: 120
+
+# Legacy v4 MIP gap. v5 defaults to zero relative gap for proof stages, regardless
+# of this value, unless allow_approximate_lexicographic_proof is explicitly true.
 mip_rel_gap: 0.02
+lexicographic_mip_rel_gap: 0.0
+lexicographic_proof_gap: 1.0e-9
+lexicographic_fix_tolerance: 1.0e-7
+allow_approximate_lexicographic_proof: false
+
+# Deprecated compatibility switch from pre-v5 releases; retained so old scenario
+# files remain readable. Auto mode no longer needs objective mismatch permission.
+allow_legacy_exact_for_hierarchical: false
+
 heuristic_restarts: 100
 heuristic_lookahead_sec: 3600
 heuristic_seed: 1405
 
-# Large-instance post-optimization. Every candidate move is reconstructed and
-# revalidated against precedence, aging, setup, downtime, release times and frozen jobs.
+# Large-instance post-optimization. In hierarchical mode, relocation, cross-machine
+# moves and pair swaps are selected directly by the v3 lexicographic key. Every
+# candidate is reconstructed against precedence, aging, setup, downtime, release
+# times and frozen jobs before it can be accepted.
 local_search_enabled: true
 local_search_radius: 10
 local_search_passes: 12
@@ -40,8 +55,8 @@ pair_swap_max_distance: 0
 # Large-neighborhood search (LNS): remove a related small set of movable jobs,
 # keep every other row fixed, then repair it with the calendar/aging-aware gap
 # insertion constructor. It never accepts a worse hierarchical policy key.
-# Keep false for immediate replanning. Enable it explicitly for a larger
-# improvement budget and benchmark it against hierarchical_base.
+# Keep false for immediate replanning. Enable explicitly for a larger improvement
+# budget and benchmark it against hierarchical_base.
 lns_enabled: false
 lns_iterations: 12
 lns_destroy_fraction: 0.20
@@ -51,7 +66,7 @@ allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
 # Three regular 420-minute production windows/day; intervals are seconds from
-# horizon start. The one-hour gap to the next 8h shift is where the optional
+# horizon start. The one-hour gap to the next 8h shift is where optional
 # 440/460/480-minute extension tiers can fit.
 shifts:
   A:
@@ -71,6 +86,7 @@ shifts:
 # 420 regular / 440 overlap / 460 cooperation / 480 overlap+cooperation.
 # Costs below are RELATIVE PLACEHOLDERS only; keep disabled until operations
 # confirms the actual economic/operational trade-off between tiers.
+# In exact v5 these tier costs are part of stage 5 of the MILP itself.
 shift_extension_policy:
   enabled: false
   tiers:
@@ -124,7 +140,8 @@ due_by_product_sec: {}
 # Optional capacity-filling production. When enabled, the model expands each
 # product into complete Master->Final routes up to a finite cap; it never creates
 # Final-only surplus. First surplus band has higher marginal utility, then a lower
-# but still positive utility after its target.
+# but still positive utility after its target. Exact v5 maximizes this utility only
+# after shortage and shortage fairness have been proved optimal.
 production_utility_policy:
   enabled: false
   max_production_multiplier: 1.50
