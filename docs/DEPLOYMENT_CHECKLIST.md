@@ -1,171 +1,179 @@
-# Deployment & Pilot Checklist
+# Deployment & Pilot Checklist — current v2.5 line
 
-A schedule is not production-ready merely because it is mathematically feasible. This checklist is the release gate for moving from research prototype to shadow planning, pilot, and then operational use.
+A mathematically feasible schedule is not automatically production-ready. This checklist is the release gate from research → shadow → pilot → operational APS.
 
-Current P0/P1/P2 engineering status is tracked in `AUDIT_PROGRESS_2026_09_22_FA.md`.
-
----
+Current detailed backlog: `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
 
 ## Gate A — plant master data and rule semantics
 
-- [ ] Every P0 field in `DATA_REQUIREMENTS_FA.md` has a source, owner and update cadence.
-- [ ] Every P0 conflict in `DATA_ISSUES.md` is resolved or formally accepted as provisional.
-- [ ] Processing times are confirmed by compound × mixer.
-- [ ] Machine eligibility is signed off by Production/Process.
-- [ ] Aging times are confirmed.
-- [ ] Lot-size/priority limits are confirmed.
-- [ ] Rework caps/mappings are confirmed.
-- [ ] Cleaning/setup rules are confirmed.
-- [ ] Routes and route-stage coefficients are versioned and approved.
-- [ ] Shared-intermediate allocation policy is approved.
-- [ ] The interpretation/units of BHLVX route-stage coefficients are approved.
-- [ ] Heavy/Master-2 machine scope is explicitly confirmed (A-only vs broader scope).
-- [ ] Semi-heavy participation in the weighing rule is explicitly confirmed.
-- [ ] 420/440/460/480 capacity-tier semantics are confirmed.
-- [ ] Overtime/shift-extension cost weights are calibrated or explicitly labeled relative.
-- [ ] Production-surplus targets/caps and utility values are calibrated or explicitly labeled provisional.
+- [ ] Every P0 field has source/owner/update cadence.
+- [ ] CIKUX/DIKUX cap confirmed.
+- [ ] Routine Master scope on B confirmed.
+- [ ] C-specific line-rework times confirmed; no unapproved fallback.
+- [ ] BHLVX coefficients/units confirmed.
+- [ ] 30% rework rule reconciled with conflicting example.
+- [ ] GJKVW demand source confirmed.
+- [ ] ZITVW parent mapping resolved if relevant.
+- [ ] Inter-batch gaps confirmed.
+- [ ] Setup/cleaning matrix confirmed.
+- [ ] Heavy/Master-2 mixer scope confirmed.
+- [ ] Semi-heavy semantics confirmed.
+- [ ] Emergency routing limits/authorization confirmed.
+- [ ] Contamination rules confirmed as soft vs hard.
+- [ ] 420/440/460/480 semantics confirmed.
+- [ ] Extension costs calibrated or explicitly relative.
 
----
+## Gate B — model-contract decisions
 
-## Gate B — live operational inputs
+Before autonomous deployment, the following redesign choices must be fixed for the operating scope:
 
-- [ ] Daily/end-of-day demand is loaded from the authoritative source.
-- [ ] Product due times are available and interpreted consistently.
-- [ ] Hard-vs-soft due policy is explicit for every operational run/profile.
-- [ ] Usable inventory excludes Hold/Rejected/unaged/reserved/expired material.
-- [ ] Shared Final inventory, if present across multiple products, is represented only after the current native solver parity gap is closed or formally excluded from deployment scope.
-- [ ] Final-stage route coefficients used in deployment are within the currently supported native solver domain or the parity gap is closed.
-- [ ] Material/weighing readiness is current.
-- [ ] Mixer shifts/availability are current.
-- [ ] Downtime/maintenance blocks are current.
-- [ ] WIP is current.
-- [ ] Baseline schedule is the last released schedule.
-- [ ] Freeze horizon/in-progress jobs are represented correctly.
-- [ ] Rework requests are current.
-- [ ] Emergency-routing switches are explicitly controlled.
+- [ ] priority identity vs machine sequence position is explicit;
+- [ ] joint variable lot sizing decision accepted/rejected formally;
+- [ ] shared inventory allocation policy vs joint optimization decided;
+- [ ] service demand checkpoint granularity decided;
+- [ ] WIP/running lot identity contract decided;
+- [ ] material-flow/partial-consumption semantics decided;
+- [ ] aging granularity (priority vs batch/sublot) decided;
+- [ ] continuous capacity + overtime pricing semantics decided;
+- [ ] objective hierarchy plant/planner approved.
 
----
+Current proposed foundation: `docs/MODEL_FOUNDATION_DRAFT_FA.md`.
 
-## Gate C — software/regression quality
+## Gate C — live operational inputs
 
-- [ ] Full regression suite passes on a **trusted runner at the release commit**.
-- [ ] No pass claim is based on a GitHub Actions run that failed before allocating visible steps/runner.
-- [ ] `pytest -q` output is archived for the release commit.
-- [ ] Input/preflight tests pass, including malformed/non-finite/reference cases.
-- [ ] Independent validator mutation/identity/timing tests pass.
-- [ ] Objective-policy/service-accounting tests pass.
-- [ ] Exact-v5 proof-contract tests pass.
-- [ ] Hard-due routing/feasibility tests pass.
-- [ ] Downtime + shift-extension tier accounting tests pass.
-- [ ] Hierarchical restart/search-budget tests pass.
-- [ ] Benchmark single-validation/timing tests pass.
-- [ ] Synthetic generator remains deterministic at the frozen seed.
-- [ ] Dependency versions are captured.
-- [ ] Release commit/tag is immutable and recorded.
+- [ ] authoritative demand feed;
+- [ ] due/checkpoint timestamps consistent;
+- [ ] usable inventory excludes hold/rejected/unaged/reserved/expired stock;
+- [ ] WIP/running state current;
+- [ ] material/weighing readiness current;
+- [ ] shifts/availability current;
+- [ ] downtime/maintenance current;
+- [ ] baseline is last released plan;
+- [ ] freeze/fixed/running commitments represented correctly;
+- [ ] rework requests current;
+- [ ] emergency switches controlled and auditable.
 
-### Current CI note
+### Note on service-accounting domains
 
-At the 2026-09-22 audit snapshot, observed hosted jobs were failing before runner/step allocation (`steps=[]`, `runner_id=0`) and produced no pytest log. This is not a pytest failure, but it is also **not a pass**. Gate C remains open until a trusted execution exists.
+Shared positive Final inventory and non-unit Final-stage coefficients are now natively supported in exact v5, heuristic service-priority logic and independent final-equivalent audit. The old deployment exclusion/temporary guard for these two domains is obsolete.
 
----
+What remains open is **joint allocation of shared inventory**, not final-equivalent accounting parity.
 
-## Gate D — implementation-parity closure
+## Gate D — software/regression quality
 
-Before autonomous deployment, every operational domain in scope must use one service/feasibility definition across generator, exact solver, heuristic search, objective audit and validator.
+- [ ] full regression suite actually executes and passes on trusted runner at release commit;
+- [ ] pytest output archived;
+- [ ] no pass claim from runs with `steps=[]`/`runner_id=0`;
+- [ ] input/preflight tests pass;
+- [ ] continuous-window tests pass;
+- [ ] min/max lot-sizing tests pass;
+- [ ] final-equivalent service tests pass;
+- [ ] exact-v5 proof tests pass;
+- [ ] explicit hierarchical heuristic policy-selection test passes;
+- [ ] hard-due tests pass;
+- [ ] replanning/freeze tests pass;
+- [ ] validator mutation/negative tests pass;
+- [ ] benchmark/reporting tests pass;
+- [ ] dependency versions captured;
+- [ ] release commit/tag immutable.
 
-- [ ] Shared positive Final inventory across demanded products has native exact-v5 support and agrees with independent canonical service accounting, **or is formally excluded from deployment scope**.
-- [ ] Non-unit Final-stage coefficients have native exact-v5 support and agree with the independent audit, **or are formally excluded from deployment scope**.
-- [ ] Heuristic service-critical logic agrees with canonical final-equivalent service accounting for every deployment-domain route.
-- [ ] Temporary service-accounting fail-fast guards are removed only after crafted exact/heuristic/audit agreement tests pass; otherwise guards stay enabled and deployment scope documents them.
-- [ ] Hard-due operational policy is formally chosen: exact-only, or native heuristic support is implemented and regression-tested.
-- [ ] If strict hybrid wall-clock SLA is required, inner Local/LNS loops are made deadline-aware or measured admission-budget overrun is explicitly accepted.
-- [ ] Heavy/Master-2 implementation scope matches the plant-approved rule.
+## Gate E — implementation parity / validator parity
 
----
+For every deployment-domain rule:
 
-## Gate E — model validation/backtest
+- [ ] generator and solver use the same semantics;
+- [ ] heuristic/search uses the same semantics;
+- [ ] objective audit uses the same semantics;
+- [ ] independent validator checks the same hard rule;
+- [ ] crafted regression exists.
 
-- [ ] At least 4–8 weeks of real historical replay completed.
-- [ ] Model results compared with actual/planner schedules.
-- [ ] Service shortage evaluated by product, not only globally.
-- [ ] Maximum normalized product shortage reviewed.
-- [ ] Tardiness/downstream starvation reviewed.
-- [ ] Setup/cleaning reviewed.
-- [ ] Emergency routing reviewed.
-- [ ] Shift extension/overtime reviewed.
-- [ ] Mixer utilization reviewed.
-- [ ] Schedule stability/override count reviewed.
-- [ ] Deliberate infeasibility scenarios tested.
-- [ ] Machine-failure replanning tested.
-- [ ] Delayed-material replanning tested.
-- [ ] Freeze preservation tested.
-- [ ] Hard-due infeasibility/feasibility cases tested if hard due is in deployment scope.
-- [ ] Runtime measured on representative normal/peak/disruption days.
-- [ ] Hybrid phase-admission budget overrun distribution measured if hybrid is operationally used.
+Specific open items:
 
----
+- [ ] min/max lot policy has explicit preflight + validator rule;
+- [ ] material-flow/orphan-upstream conservation is independently validated after redesign;
+- [ ] resource capacities added to model also receive validator checks;
+- [ ] WIP/persistent lot identity receives validator checks;
+- [ ] hard-due operational policy remains explicit;
+- [ ] Heavy/Master-2 implementation matches confirmed plant scope.
 
-## Gate F — objective-policy sign-off
+## Gate F — runtime and solver policy
 
-- [ ] Planners accept demand-facing Final-equivalent shortage as the top service metric.
-- [ ] Shared Final inventory allocation/accounting interpretation is accepted for the deployment domain.
-- [ ] Shortage-balance metric (`max shortage/demand`) is reviewed and accepted or replaced.
-- [ ] Route-safe surplus policy is reviewed and approved if enabled.
-- [ ] Surplus target/cap and marginal utility values are approved.
-- [ ] Tardiness priority is agreed.
-- [ ] Hard-vs-soft due semantics are agreed.
-- [ ] Overtime/shift-extension priority is agreed.
-- [ ] Emergency-routing penalties are agreed.
-- [ ] Heavy/Master-2 and semi-heavy semantics are agreed with explicit mixer scope.
-- [ ] Replanning stability priorities are agreed.
-- [ ] Setup/makespan remain lower priority than service/fairness/approved production utility/time stages.
+- [ ] runtime matrix executed on target hardware at release commit;
+- [ ] CPU/RAM/peak RSS recorded;
+- [ ] exact proof behavior measured by workload size;
+- [ ] auto-router thresholds calibrated empirically;
+- [ ] initial-plan SLA agreed;
+- [ ] replan SLA agreed;
+- [ ] hybrid budget overrun distribution measured;
+- [ ] if hard wall deadline required, deadline-aware implementation/process boundary exists;
+- [ ] hard-due large scenarios have an accepted operational strategy.
 
----
+## Gate G — historical/model validation
 
-## Gate G — shadow planning
+- [ ] at least 4–8 weeks historical replay;
+- [ ] normal/peak/downtime/material-delay cases;
+- [ ] hard-due cases if in scope;
+- [ ] shared-inventory competition;
+- [ ] surplus + shared inventory;
+- [ ] non-unit coefficients;
+- [ ] min/max lot sensitivity;
+- [ ] replanning with real WIP;
+- [ ] machine failure replanning;
+- [ ] frozen commitment preservation;
+- [ ] comparison with planner/actual schedules;
+- [ ] per-product service failures visible, not hidden by aggregate KPI.
 
-- [ ] Model runs in parallel with planners without controlling production.
-- [ ] Inputs are captured automatically/reliably.
-- [ ] Differences between model and planner plan are reviewed daily.
-- [ ] Override reason codes are captured.
-- [ ] Repeated model/planner disagreements are classified as data, constraint, policy or solver-domain issues.
-- [ ] No unresolved validator failures remain.
-- [ ] No hidden manual data edits are required to make the model feasible.
-- [ ] Temporary fail-fast guards, if still intentionally in scope, are surfaced clearly rather than bypassed.
+## Gate H — objective-policy sign-off
 
----
+- [ ] service shortage definition accepted;
+- [ ] time-phased vs end-of-day service accepted;
+- [ ] fairness definition accepted/replaced;
+- [ ] surplus/coverage location in hierarchy accepted;
+- [ ] surplus target/cap/marginal utility calibrated;
+- [ ] tardiness priority accepted;
+- [ ] hard-vs-soft due semantics accepted;
+- [ ] overtime priority accepted;
+- [ ] emergency/contamination priority accepted;
+- [ ] Heavy/Master-2 semantics accepted;
+- [ ] stability/setup/makespan order accepted.
 
-## Gate H — operational release
+## Gate I — shadow planning
 
-- [ ] Operational solve-time SLA is agreed.
-- [ ] First-feasible-plan SLA is agreed.
-- [ ] Team understands exact-v5 shared stage budget vs hierarchical-hybrid phase-admission budget semantics.
-- [ ] Maximum accepted replanning churn is agreed.
-- [ ] Input/output snapshots are persisted for audit.
-- [ ] Manual override workflow exists.
-- [ ] Rollback/manual-planning procedure exists.
-- [ ] Monitoring/alerting for data/solver/validator failure exists.
-- [ ] Monitoring distinguishes solver infeasibility/error from validator rejection.
-- [ ] Production, Planning, Process/Quality and project owner sign off.
+- [ ] runs on real inputs without controlling production;
+- [ ] planner compares model vs manual plan daily;
+- [ ] override reason codes captured;
+- [ ] repeated disagreements classified: data / model / policy / solver;
+- [ ] no unresolved validator failures;
+- [ ] no hidden manual data edits required for feasibility;
+- [ ] all provisional assumptions surfaced in review.
 
----
+## Gate J — operational release
 
-## Release-stage definitions
+- [ ] approved input/output snapshot retention;
+- [ ] manual override workflow;
+- [ ] rollback/manual-planning procedure;
+- [ ] monitoring for stale/missing data;
+- [ ] monitoring distinguishes solver failure from validator rejection;
+- [ ] incident/replan procedure tested;
+- [ ] Planning sign-off;
+- [ ] Production sign-off;
+- [ ] Process/Quality sign-off;
+- [ ] project owner sign-off.
+
+## Release stages
 
 ### Research prototype
 
-Model logic is being developed; no operational dependency.
+Model under development; no production dependency.
 
 ### Shadow plan
 
-Model runs on real data but humans control release decisions.
+Real data, humans control all release decisions.
 
 ### Pilot
 
-Planner may use model as decision support with mandatory review/override capability.
+Planner may use model as decision support with mandatory review/override.
 
 ### Operational APS
 
-Model output can be released through the approved workflow only after all relevant gates above are passed and the deployment scope explicitly excludes any still-guarded unsupported domain.
-
-Until those gates are complete, treat the repository as a research/industrial prototype, not an autonomous production controller.
+Only after all gates relevant to the declared deployment scope are closed or explicitly risk-accepted by the responsible owners.
