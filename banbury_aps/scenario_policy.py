@@ -64,7 +64,7 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     fully revalidated, including the stored expanded target, before being returned.
     """
     out = deepcopy(dict(scenario))
-    policy = out.get("production_utility_policy", {})
+    policy = dict(out.get("production_utility_policy", {}))
     enabled = bool(policy.get("enabled", False))
     already_prepared = "_service_demand_by_product" in out
     service_source = out.get(
@@ -76,6 +76,14 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     out["_service_demand_by_product"] = service
 
     if not enabled:
+        # Both the exact model and the independent policy audit read the same
+        # prepared scenario. Zero the marginal utility explicitly so a disabled
+        # policy cannot report/optimize utility merely because usable Final stock
+        # already exceeds service demand.
+        policy["enabled"] = False
+        policy["surplus_to_target_value"] = 0.0
+        policy["surplus_beyond_target_value"] = 0.0
+        out["production_utility_policy"] = policy
         return out
 
     if not bool(out.get("allow_unmet", True)):
@@ -178,8 +186,10 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
                 "scenario again instead of mutating _service_demand_by_product or "
                 "demand_by_product independently."
             )
+        out["production_utility_policy"] = policy
         return out
 
+    out["production_utility_policy"] = policy
     out["demand_by_product"] = expanded
     return out
 
