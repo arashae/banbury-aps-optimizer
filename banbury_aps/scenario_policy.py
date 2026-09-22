@@ -42,18 +42,19 @@ def order_shared_inventory_consumers(scenario: Mapping[str, Any]) -> Dict[str, A
 
 
 def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
-    """Expand demand into complete routes for optional capacity-filling output.
+    """Expand service demand to a finite, route-safe optional production target.
 
-    Original demand is kept in ``_service_demand_by_product``. The core route
-    generator sees a larger production target and therefore creates every upstream
-    Master and aging flow; surplus Final jobs are never added in isolation.
+    Original customer demand is retained in ``_service_demand_by_product``.  The
+    core route generator receives a larger *production target*, so every optional
+    Final lot is accompanied by its required upstream route, aging and precedence.
 
-    Important current contract: route-safe surplus uses optional generated lots,
-    which relies on ``allow_unmet: true``. With ``allow_unmet: false`` the current
-    core generator marks every expanded route lot mandatory, including surplus.
-    Failing fast here is safer than silently converting a soft production target
-    into a hard requirement. A future job-generator revision may distinguish hard
-    service lots from optional surplus lots directly.
+    ``max_production_multiplier`` and ``max_production_by_product`` are genuine
+    upper bounds. ``target_surplus_by_product`` controls the high-value utility
+    band inside that bound; it must never silently enlarge the configured cap.
+
+    Current generator contract: optional surplus requires ``allow_unmet: true``.
+    With ``allow_unmet: false`` every expanded lot would become mandatory, turning
+    capacity-filling output into hard customer demand.  Fail fast instead.
     """
     out = deepcopy(dict(scenario))
     policy = out.get("production_utility_policy", {})
@@ -82,6 +83,7 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
         raise ValueError(
             "production_utility_policy.max_production_multiplier must be >= 1"
         )
+
     explicit = {
         str(product): int(qty)
         for product, qty in policy.get(
@@ -94,6 +96,7 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
             "target_surplus_by_product", {}
         ).items()
     }
+
     if any(quantity < 0 for quantity in explicit.values()):
         raise ValueError(
             "production_utility_policy.max_production_by_product cannot be negative"
@@ -101,6 +104,13 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     if any(quantity < 0 for quantity in target_surplus.values()):
         raise ValueError(
             "production_utility_policy.target_surplus_by_product cannot be negative"
+        )
+
+    unknown = (set(explicit) | set(target_surplus)) - set(service)
+    if unknown:
+        raise ValueError(
+            "production_utility_policy references product(s) absent from "
+            f"demand_by_product: {', '.join(sorted(unknown))}"
         )
 
     alpha = float(policy.get("surplus_to_target_value", 0.25))
@@ -113,13 +123,24 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
 
     expanded: Dict[str, int] = {}
     for product, demand in service.items():
-        cap = explicit.get(product, ceil(demand * multiplier))
-        cap = max(
-            int(demand),
-            int(cap),
-            int(demand) + max(0, target_surplus.get(product, 0)),
-        )
+        default_cap = int(ceil(demand * multiplier))
+        cap = int(explicit.get(product, default_cap))
+        if cap < demand:
+            raise ValueError(
+                "production_utility_policy maximum production cannot be below "
+                f"service demand for {product}: cap={cap}, demand={demand}"
+            )
+
+        target = int(target_surplus.get(product, 0))
+        available_surplus = cap - demand
+        if target > available_surplus:
+            raise ValueError(
+                "production_utility_policy.target_surplus_by_product exceeds the "
+                f"configured production cap for {product}: target_surplus={target}, "
+                f"maximum_surplus={available_surplus}"
+            )
         expanded[product] = cap
+
     out["demand_by_product"] = expanded
     return out
 
