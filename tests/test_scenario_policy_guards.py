@@ -88,6 +88,19 @@ def test_surplus_policy_rejects_unknown_product_keys():
         prepare_operational_scenario(scenario)
 
 
+def test_positive_stock_building_for_zero_demand_fails_fast():
+    scenario = _surplus_scenario()
+    scenario["demand_by_product"] = {"P": 0}
+    scenario["production_utility_policy"].update(
+        {
+            "max_production_by_product": {"P": 5},
+            "target_surplus_by_product": {"P": 2},
+        }
+    )
+    with pytest.raises(ValueError, match="zero-demand stock-building"):
+        prepare_operational_scenario(scenario)
+
+
 def test_already_prepared_surplus_scenario_is_revalidated_not_blindly_trusted():
     prepared = prepare_operational_scenario(_surplus_scenario())
     assert prepare_operational_scenario(prepared)["demand_by_product"] == {"P": 15}
