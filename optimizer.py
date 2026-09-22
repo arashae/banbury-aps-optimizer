@@ -51,6 +51,7 @@ _VALID_ENGINES = {
     "local",
 }
 _HEURISTIC_ENGINES = {"heuristic", "hybrid", "matheuristic", "local"}
+_POLICY_COMPONENT_COUNT = 13
 
 
 def estimate_exact_complexity(
@@ -87,6 +88,19 @@ def _annotate_policy_objective(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> Tuple[float, ...]:
+    """Attach the operational key only to an actual solver incumbent.
+
+    A failed solve must sort after every successful candidate, but an empty/failed
+    result is not a schedule and must not be given a fabricated policy objective.
+    """
+    if not result.success:
+        result.kpis["policy_objective"] = {
+            "available": False,
+            "reason": "solver_did_not_return_a_successful_incumbent",
+            "solver_status": result.status,
+        }
+        return (1.0, *([float("inf")] * _POLICY_COMPONENT_COUNT))
+
     jobs, _, _, _ = generate_jobs(plant, scenario)
     jobs_by_id = {job.id: job for job in jobs}
     overtime_cost, overtime_detail = overtime_tier_usage(
@@ -102,6 +116,7 @@ def _annotate_policy_objective(
     )
     result.kpis["policy_objective"] = {
         **audit.metrics,
+        "available": True,
         "lexicographic_key": list(audit.key),
         "shift_extension": overtime_detail,
         "note": (
@@ -110,7 +125,7 @@ def _annotate_policy_objective(
             "engine-native scalar for backward compatibility."
         ),
     }
-    return (0.0 if result.success else 1.0, *audit.key)
+    return (0.0, *audit.key)
 
 
 def _legacy_hybrid_with_local_search(
@@ -128,13 +143,7 @@ def _legacy_hybrid_with_local_search(
 def _hierarchical_hybrid(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
-    """Generate diverse feasible candidates and improve them with one v3 policy.
-
-    The constructive heuristic still uses fast local placement signals, but every
-    completed restart is ranked directly by hierarchical_v3. Relocation, cross-
-    machine moves, pair swaps and LNS are also selected by that same lexicographic
-    key; no weighted scalar can pre-filter a policy-improving move.
-    """
+    """Generate diverse feasible candidates and improve them with one v3 policy."""
     base_seed = int(scenario.get("heuristic_seed", 1405))
     candidate_runs = max(
         1, int(scenario.get("hierarchical_candidate_runs", 12))
@@ -163,6 +172,7 @@ def _hierarchical_hybrid(
                 "sample": sample,
                 "seed": candidate_scenario["heuristic_seed"],
                 "success": candidate.success,
+                "status": candidate.status,
                 "key": list(key),
             }
         )
@@ -214,8 +224,8 @@ def _hierarchical_hybrid(
         "evaluated_candidates": total_candidates,
         "selection_semantics": (
             "Every constructive restart and every improvement neighborhood is "
-            "evaluated by hierarchical_v3; no completed candidate is "
-            "pre-eliminated by the legacy weighted scalar."
+            "evaluated by hierarchical_v3; failed solver results rank after every "
+            "successful incumbent and are not assigned a fabricated policy key."
         ),
         "selected_key": list(selected_key),
         "candidates": candidate_meta,
@@ -224,10 +234,6 @@ def _hierarchical_hybrid(
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    # Establish one canonical solver state before *any* job generation. This keeps
-    # lot splitting, complexity estimation, heuristic construction, local search,
-    # exact solving and validation on the same downtime/freeze/shared-stock job
-    # universe. Re-normalization inside lower layers is intentionally idempotent.
     prepared = prepare_operational_scenario(scenario)
     working = normalized_scenario(prepared)
     engine = str(working.get("engine", "auto")).lower()
@@ -285,16 +291,13 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             result.kpis.get("engine", "highs_milp")
         )
 
-    else:  # engine == "auto"
+    else:
         job_limit = int(working.get("exact_job_threshold", 40))
         arc_limit = int(working.get("exact_arc_threshold", 1800))
         threshold_exact = (
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
-        # Hard due dates are feasibility constraints, not preferences. Until the
-        # heuristic insertion/rebuild path natively enforces that upper bound, auto
-        # must never downgrade a hard-due scenario to a soft-tardiness heuristic.
         use_exact = hard_due or threshold_exact
 
         if use_exact:
@@ -314,15 +317,32 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 else "hybrid_local_search"
             )
 
-    _annotate_policy_objective(result, plant, working)
+    if result.success:
+        _annotate_policy_objective(result, plant, working)
 
+    # Validation is a release boundary for a solver-success candidate. If the
+    # solver itself failed to produce a successful incumbent, validation remains a
+    # diagnostic only and must not overwrite the more informative solver status.
     validation = validate_result(result, plant, working)
+    validation["solver_success"] = bool(result.success)
+    validation["release_eligible"] = bool(result.success and validation["valid"])
     result.kpis["validation"] = validation
-    if not validation["valid"]:
+
+    if result.success and not validation["valid"]:
         result.success = False
         result.status = "VALIDATION_FAILED"
         result.message += (
             f" | VALIDATION FAILED with {validation['error_count']} error(s)"
+        )
+    elif not result.success:
+        validation["diagnostic_only"] = True
+        result.kpis.setdefault(
+            "policy_objective",
+            {
+                "available": False,
+                "reason": "solver_did_not_return_a_successful_incumbent",
+                "solver_status": result.status,
+            },
         )
 
     result.kpis.setdefault("solver_selection", {})
