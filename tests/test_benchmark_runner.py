@@ -33,6 +33,10 @@ def _run(tmp_path, profiles: str, name: str = "benchmark"):
         (output / "benchmark.json").read_text(encoding="utf-8")
     )
     assert (output / "BENCHMARK_REPORT.md").exists()
+    assert (
+        payload["metadata"]["primary_shortage_metric"]
+        == "policy_objective.total_service_shortage_batches"
+    )
     return output, payload
 
 
@@ -47,6 +51,9 @@ def test_benchmark_runner_records_valid_legacy_exact_profile(tmp_path):
     assert record["objective_mode"] == "legacy_weighted"
     assert record["engine"] == "highs_milp_v2"
     assert record["valid"], record["validator_errors"]
+    assert record["service_shortage_batches"] == record["policy_objective"][
+        "total_service_shortage_batches"
+    ]
     assert payload["summary"]["legacy_exact"]["fully_proven_runs"] == 1
 
 
@@ -61,6 +68,13 @@ def test_benchmark_runner_records_exact_v5_stage_proof(tmp_path):
     assert all(
         stage["proven_optimal"] for stage in record["lexicographic_stages"]
     )
+    assert record["lexicographic_proof_contract"]["allow_approximate"] is False
+    assert record["service_shortage_batches"] == record["policy_objective"][
+        "total_service_shortage_batches"
+    ]
+    assert payload["summary"]["hierarchical_exact"][
+        "median_service_shortage_batches"
+    ] == record["service_shortage_batches"]
     assert payload["summary"]["hierarchical_exact"]["fully_proven_runs"] == 1
 
 
