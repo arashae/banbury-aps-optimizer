@@ -3,13 +3,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
-# -----------------------------
-# Data structures
-# -----------------------------
+
 @dataclass
 class Job:
     id: str
@@ -41,9 +39,6 @@ class SolveResult:
     kpis: Dict[str, Any]
 
 
-# -----------------------------
-# Utility helpers
-# -----------------------------
 def load_yaml(path: str | Path) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
@@ -76,14 +71,21 @@ def type_is_rework(t: str) -> bool:
     return "rework" in (t or "").lower()
 
 
-def interval_overlaps(a0: float, a1: float, b0: float, b1: float, eps: float = 1e-9) -> bool:
+def interval_overlaps(
+    a0: float,
+    a1: float,
+    b0: float,
+    b1: float,
+    eps: float = 1e-9,
+) -> bool:
     return max(a0, b0) < min(a1, b1) - eps
 
 
-# -----------------------------
-# Lot generation and plant policy
-# -----------------------------
-def eligible_machines(compound: str, plant: Dict[str, Any], scenario: Dict[str, Any]) -> List[str]:
+def eligible_machines(
+    compound: str,
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+) -> List[str]:
     if compound in set(scenario.get("blocked_compounds", [])):
         return []
     comp = plant["compounds"][compound]
@@ -102,21 +104,37 @@ def eligible_machines(compound: str, plant: Dict[str, Any], scenario: Dict[str, 
     if comp["mix_sec"].get("B") is not None:
         if type_is_final(t) or t in {"CQR", "900", "MSL", "White"}:
             machines.append("B")
-        if compound in set(rules.get("b_extra_masters", ["DJKUW", "DHSUW"])):
+        if compound in set(
+            rules.get("b_extra_masters", ["DJKUW", "DHSUW"])
+        ):
             if "B" not in machines:
                 machines.append("B")
         if rules.get("b_permissive_master_mode", False) and type_is_master(t):
             if "B" not in machines:
                 machines.append("B")
 
-    c_normal = set(rules.get("c_normal_compounds", ["CHSUX", "CJKUX", "DHSUW", "DJKUW"]))
-    c_line_rework = set(rules.get("c_line_rework_compounds", ["AHSUW", "AHTUW", "ZJKUW", "ZJKVW"]))
+    c_normal = set(
+        rules.get(
+            "c_normal_compounds",
+            ["CHSUX", "CJKUX", "DHSUW", "DJKUW"],
+        )
+    )
+    c_line_rework = set(
+        rules.get(
+            "c_line_rework_compounds",
+            ["AHSUW", "AHTUW", "ZJKUW", "ZJKVW"],
+        )
+    )
     if compound in c_normal or compound in c_line_rework:
         machines.append("C")
-    if compound == "BINVX" and scenario.get("allow_emergency_binvx_on_c", False):
+    if compound == "BINVX" and scenario.get(
+        "allow_emergency_binvx_on_c", False
+    ):
         machines.append("C")
 
-    if compound in c_line_rework and scenario.get("allow_emergency_line_rework_on_b", False):
+    if compound in c_line_rework and scenario.get(
+        "allow_emergency_line_rework_on_b", False
+    ):
         if "B" not in machines:
             machines.append("B")
 
@@ -129,7 +147,11 @@ def eligible_machines(compound: str, plant: Dict[str, Any], scenario: Dict[str, 
     return list(dict.fromkeys(machines))
 
 
-def lot_limit(compound: str, plant: Dict[str, Any], scenario: Dict[str, Any]) -> int:
+def lot_limit(
+    compound: str,
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+) -> int:
     comp = plant["compounds"][compound]
     rules = plant["rules"]
     t = comp["type"]
@@ -144,38 +166,66 @@ def lot_limit(compound: str, plant: Dict[str, Any], scenario: Dict[str, Any]) ->
         rule_lim = int(rules.get("default_max_batches_per_priority", 999999))
 
     cap_candidates = []
-    for m in eligible_machines(compound, plant, scenario):
-        windows = scenario.get("shifts", {}).get(m, [])
+    for machine in eligible_machines(compound, plant, scenario):
+        windows = scenario.get("shifts", {}).get(machine, [])
         if not windows:
             continue
-        win = max(int(sh["end_sec"])-int(sh["start_sec"]) for sh in windows)
-        mix = comp["mix_sec"].get(m)
+        win = max(
+            int(shift["end_sec"]) - int(shift["start_sec"])
+            for shift in windows
+        )
+        mix = comp["mix_sec"].get(machine)
         if mix is None:
-            mix = rules.get("duration_fallback_sec", {}).get(compound, {}).get(m)
+            mix = rules.get("duration_fallback_sec", {}).get(compound, {}).get(
+                machine
+            )
         if mix is None or int(mix) <= 0:
             continue
         fixed = 0
-        if m == "B" and compound in {"CCQRW", "CKUW"}:
-            fixed += int(plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240))
-        if m == "C" and compound in {"AHSUW", "AHTUW"}:
+        if machine == "B" and compound in {"CCQRW", "CKUW"}:
+            fixed += int(
+                plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240)
+            )
+        if machine == "C" and compound in {"AHSUW", "AHTUW"}:
             fixed += int(rules.get("c_zflap_clean_sec", 180))
-        gap = int(comp.get("inter_batch_gap_sec", rules.get("default_inter_batch_gap_sec", 0)))
-        usable = max(0, win-fixed)
+        gap = int(
+            comp.get(
+                "inter_batch_gap_sec",
+                rules.get("default_inter_batch_gap_sec", 0),
+            )
+        )
+        usable = max(0, win - fixed)
         if gap > 0:
-            cap = max(0, int((usable + gap)//(int(mix)+gap)))
+            cap = max(0, int((usable + gap) // (int(mix) + gap)))
         else:
-            cap = max(0, usable//int(mix))
+            cap = max(0, usable // int(mix))
         if cap > 0:
             cap_candidates.append(cap)
     shift_fit_lim = max(cap_candidates) if cap_candidates else rule_lim
     return max(1, min(rule_lim, shift_fit_lim))
 
 
-def _route_stage_coeff(product: str, compound: str, plant: Dict[str, Any]) -> float:
-    return float(plant.get("route_stage_coefficients", {}).get(product, {}).get(compound, 1.0))
+def _route_stage_coeff(
+    product: str,
+    compound: str,
+    plant: Dict[str, Any],
+) -> float:
+    return float(
+        plant.get("route_stage_coefficients", {})
+        .get(product, {})
+        .get(compound, 1.0)
+    )
 
 
-def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Tuple[List[Job], List[Tuple[str, str]], Dict[str, List[str]], List[str]]:
+def generate_jobs(
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+) -> Tuple[
+    List[Job],
+    List[Tuple[str, str]],
+    Dict[str, List[str]],
+    List[str],
+]:
     jobs: List[Job] = []
     precedence: List[Tuple[str, str]] = []
     compound_lot_order: Dict[str, List[str]] = {}
@@ -184,10 +234,19 @@ def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Tuple[List
     horizon = int(scenario["horizon_sec"])
     default_due = int(scenario.get("default_due_sec", horizon))
     allow_unmet = bool(scenario.get("allow_unmet", True))
-    usable_inventory = {k: int(v) for k, v in scenario.get("usable_inventory", {}).items()}
+    usable_inventory = {
+        key: int(value)
+        for key, value in scenario.get("usable_inventory", {}).items()
+    }
     inventory_remaining = dict(usable_inventory)
-    demand_by_product = {k: int(v) for k, v in scenario.get("demand_by_product", {}).items()}
-    product_due = {k: int(v) for k, v in scenario.get("due_by_product_sec", {}).items()}
+    demand_by_product = {
+        key: int(value)
+        for key, value in scenario.get("demand_by_product", {}).items()
+    }
+    product_due = {
+        key: int(value)
+        for key, value in scenario.get("due_by_product_sec", {}).items()
+    }
 
     route_job_groups: Dict[Tuple[str, int], List[Job]] = {}
     for product, gross_final_demand in demand_by_product.items():
@@ -205,8 +264,14 @@ def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Tuple[List
         for compound in reversed(route):
             coeff = _route_stage_coeff(product, compound, plant)
             gross_needed = math.ceil(downstream_final_equiv * coeff - 1e-9)
-            inv = min(inventory_remaining.get(compound, 0), gross_needed)
-            inventory_remaining[compound] = max(0, inventory_remaining.get(compound, 0) - inv)
+            inv = min(
+                inventory_remaining.get(compound, 0),
+                gross_needed,
+            )
+            inventory_remaining[compound] = max(
+                0,
+                inventory_remaining.get(compound, 0) - inv,
+            )
             net = max(0, gross_needed - inv)
             stage_required[compound] = net
             if coeff > 0:
@@ -214,152 +279,237 @@ def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Tuple[List
             else:
                 downstream_final_equiv = 0
 
-        for si, compound in enumerate(route):
-            q = stage_required.get(compound, 0)
-            if q <= 0:
-                route_job_groups[(product, si)] = []
+        for stage_index, compound in enumerate(route):
+            quantity = stage_required.get(compound, 0)
+            if quantity <= 0:
+                route_job_groups[(product, stage_index)] = []
                 continue
-            lim = lot_limit(compound, plant, scenario)
-            lots = split_qty(q, lim)
+            limit = lot_limit(compound, plant, scenario)
+            lots = split_qty(quantity, limit)
             group: List[Job] = []
-            for li, lotq in enumerate(lots, start=1):
-                j = Job(
-                    id=f"{product}__S{si+1}__{compound}__L{li}",
+            for lot_index, lot_quantity in enumerate(lots, start=1):
+                job = Job(
+                    id=(
+                        f"{product}__S{stage_index + 1}__{compound}__L{lot_index}"
+                    ),
                     compound=compound,
-                    qty=lotq,
+                    qty=lot_quantity,
                     product=product,
-                    stage_index=si,
+                    stage_index=stage_index,
                     stage_count=len(route),
                     compound_type=plant["compounds"][compound]["type"],
-                    age_after_sec=int(plant["compounds"][compound].get("age_after_sec", 0)),
-                    due_sec=product_due.get(product, default_due) if si == len(route)-1 else None,
-                    release_sec=int(scenario.get("release_by_compound_sec", {}).get(compound, 0)),
+                    age_after_sec=int(
+                        plant["compounds"][compound].get("age_after_sec", 0)
+                    ),
+                    due_sec=(
+                        product_due.get(product, default_due)
+                        if stage_index == len(route) - 1
+                        else None
+                    ),
+                    release_sec=int(
+                        scenario.get("release_by_compound_sec", {}).get(
+                            compound, 0
+                        )
+                    ),
                     mandatory=not allow_unmet,
-                    stream_coeff=_route_stage_coeff(product, compound, plant),
+                    stream_coeff=_route_stage_coeff(
+                        product, compound, plant
+                    ),
                     source="route",
                 )
-                jobs.append(j)
-                group.append(j)
-                compound_lot_order.setdefault(compound, []).append(j.id)
-            route_job_groups[(product, si)] = group
+                jobs.append(job)
+                group.append(job)
+                compound_lot_order.setdefault(compound, []).append(job.id)
+            route_job_groups[(product, stage_index)] = group
 
-        for si in range(len(route) - 1):
-            up = route_job_groups.get((product, si), [])
-            dn = route_job_groups.get((product, si + 1), [])
-            if not up or not dn:
+        for stage_index in range(len(route) - 1):
+            upstream = route_job_groups.get((product, stage_index), [])
+            downstream = route_job_groups.get((product, stage_index + 1), [])
+            if not upstream or not downstream:
                 continue
-            up_coeff = _route_stage_coeff(product, route[si], plant)
-            dn_coeff = _route_stage_coeff(product, route[si+1], plant)
-            up_ranges = []
-            cur = 0.0
-            for j in up:
-                width = j.qty / max(up_coeff, 1e-9)
-                up_ranges.append((j, cur, cur + width))
-                cur += width
-            dn_ranges = []
-            cur = 0.0
-            for j in dn:
-                width = j.qty / max(dn_coeff, 1e-9)
-                dn_ranges.append((j, cur, cur + width))
-                cur += width
-            for uj, a0, a1 in up_ranges:
-                for dj, b0, b1 in dn_ranges:
+            upstream_coeff = _route_stage_coeff(
+                product, route[stage_index], plant
+            )
+            downstream_coeff = _route_stage_coeff(
+                product, route[stage_index + 1], plant
+            )
+            upstream_ranges = []
+            current = 0.0
+            for job in upstream:
+                width = job.qty / max(upstream_coeff, 1e-9)
+                upstream_ranges.append((job, current, current + width))
+                current += width
+            downstream_ranges = []
+            current = 0.0
+            for job in downstream:
+                width = job.qty / max(downstream_coeff, 1e-9)
+                downstream_ranges.append((job, current, current + width))
+                current += width
+            for upstream_job, a0, a1 in upstream_ranges:
+                for downstream_job, b0, b1 in downstream_ranges:
                     if interval_overlaps(a0, a1, b0, b1):
-                        precedence.append((uj.id, dj.id))
+                        precedence.append(
+                            (upstream_job.id, downstream_job.id)
+                        )
 
-    for compound, q0 in scenario.get("direct_requirements", {}).items():
-        q = int(q0)
-        if q <= 0:
+    for compound, raw_quantity in scenario.get(
+        "direct_requirements", {}
+    ).items():
+        quantity = int(raw_quantity)
+        if quantity <= 0:
             continue
         if compound not in plant["compounds"]:
             warnings.append(f"Unknown direct compound {compound}; skipped")
             continue
-        lim = lot_limit(compound, plant, scenario)
-        for li, lotq in enumerate(split_qty(q, lim), start=1):
-            j = Job(
-                id=f"DIRECT__{compound}__L{li}",
+        limit = lot_limit(compound, plant, scenario)
+        for lot_index, lot_quantity in enumerate(
+            split_qty(quantity, limit), start=1
+        ):
+            job = Job(
+                id=f"DIRECT__{compound}__L{lot_index}",
                 compound=compound,
-                qty=lotq,
+                qty=lot_quantity,
                 product=f"DIRECT:{compound}",
                 stage_index=0,
                 stage_count=1,
                 compound_type=plant["compounds"][compound]["type"],
-                age_after_sec=int(plant["compounds"][compound].get("age_after_sec", 0)),
+                age_after_sec=int(
+                    plant["compounds"][compound].get("age_after_sec", 0)
+                ),
                 due_sec=int(scenario.get("direct_due_sec", default_due)),
-                release_sec=int(scenario.get("release_by_compound_sec", {}).get(compound, 0)),
+                release_sec=int(
+                    scenario.get("release_by_compound_sec", {}).get(compound, 0)
+                ),
                 mandatory=not allow_unmet,
                 source="direct",
             )
-            jobs.append(j)
-            compound_lot_order.setdefault(compound, []).append(j.id)
+            jobs.append(job)
+            compound_lot_order.setdefault(compound, []).append(job.id)
 
     rework_map = plant.get("line_rework_to_main", {})
     main_plan = scenario.get("main_compound_planned_batches", {})
-    for rw, req0 in scenario.get("line_rework_requested", {}).items():
-        req = int(req0)
-        if req <= 0:
+    for rework, raw_requested in scenario.get(
+        "line_rework_requested", {}
+    ).items():
+        requested = int(raw_requested)
+        if requested <= 0:
             continue
-        main = rework_map.get(rw)
-        capped = req
+        main = rework_map.get(rework)
+        capped = requested
         if main:
-            base = int(usable_inventory.get(main, 0)) + int(main_plan.get(main, 0))
-            frac = float(plant["rules"].get("line_rework_daily_fraction", 0.30))
-            capped = min(req, int(math.floor(frac * base + 1e-9)))
-            if capped < req:
-                warnings.append(f"{rw} capped from {req} to {capped} by {frac:.0%} rework rule vs {main}")
+            base = int(usable_inventory.get(main, 0)) + int(
+                main_plan.get(main, 0)
+            )
+            fraction = float(
+                plant["rules"].get("line_rework_daily_fraction", 0.30)
+            )
+            capped = min(
+                requested,
+                int(math.floor(fraction * base + 1e-9)),
+            )
+            if capped < requested:
+                warnings.append(
+                    f"{rework} capped from {requested} to {capped} by "
+                    f"{fraction:.0%} rework rule vs {main}"
+                )
         else:
-            warnings.append(f"No main-compound mapping for line rework {rw}; 30% cap not applied")
+            warnings.append(
+                f"No main-compound mapping for line rework {rework}; "
+                "30% cap not applied"
+            )
         if capped <= 0:
             continue
-        lim = int(plant["rules"].get("line_rework_max_batches_per_priority", 30))
-        for li, lotq in enumerate(split_qty(capped, lim), start=1):
-            j = Job(
-                id=f"REWORK__{rw}__L{li}",
-                compound=rw,
-                qty=lotq,
-                product=f"REWORK:{rw}",
+        limit = int(
+            plant["rules"].get("line_rework_max_batches_per_priority", 30)
+        )
+        for lot_index, lot_quantity in enumerate(
+            split_qty(capped, limit), start=1
+        ):
+            job = Job(
+                id=f"REWORK__{rework}__L{lot_index}",
+                compound=rework,
+                qty=lot_quantity,
+                product=f"REWORK:{rework}",
                 stage_index=0,
                 stage_count=1,
-                compound_type=plant["compounds"][rw]["type"],
+                compound_type=plant["compounds"][rework]["type"],
                 due_sec=int(scenario.get("direct_due_sec", default_due)),
-                release_sec=int(scenario.get("release_by_compound_sec", {}).get(rw, 0)),
+                release_sec=int(
+                    scenario.get("release_by_compound_sec", {}).get(rework, 0)
+                ),
                 mandatory=not allow_unmet,
                 source="line_rework",
             )
-            jobs.append(j)
-            compound_lot_order.setdefault(rw, []).append(j.id)
+            jobs.append(job)
+            compound_lot_order.setdefault(rework, []).append(job.id)
 
-    sep_set = set(plant["rules"].get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"]))
-    for c in sep_set:
-        ids = sorted(compound_lot_order.get(c, []))
-        for a, b in zip(ids, ids[1:]):
-            precedence.append((a, b))
+    separation_compounds = set(
+        plant["rules"].get(
+            "special_final_120min_compounds",
+            ["GIKUW", "GILUW", "GJKVW"],
+        )
+    )
+    for compound in separation_compounds:
+        # compound_lot_order is already in the generator's physical lot order.
+        # String-sorting IDs would place L10 before L2 and corrupt precedence.
+        ids = list(compound_lot_order.get(compound, []))
+        for left, right in zip(ids, ids[1:]):
+            precedence.append((left, right))
 
     return jobs, precedence, compound_lot_order, warnings
 
 
 def machine_duration(job: Job, machine: str, plant: Dict[str, Any]) -> int:
     comp = plant["compounds"][job.compound]
-    v = comp["mix_sec"].get(machine)
-    if v is None:
-        fallback = plant["rules"].get("duration_fallback_sec", {}).get(job.compound, {}).get(machine)
+    value = comp["mix_sec"].get(machine)
+    if value is None:
+        fallback = (
+            plant["rules"]
+            .get("duration_fallback_sec", {})
+            .get(job.compound, {})
+            .get(machine)
+        )
         if fallback is None:
             raise ValueError(f"No duration for {job.compound} on {machine}")
-        v = fallback
-    ib = int(comp.get("inter_batch_gap_sec", plant["rules"].get("default_inter_batch_gap_sec", 0)))
-    dur = int(job.qty * int(v) + max(0, job.qty - 1) * ib)
+        value = fallback
+    inter_batch_gap = int(
+        comp.get(
+            "inter_batch_gap_sec",
+            plant["rules"].get("default_inter_batch_gap_sec", 0),
+        )
+    )
+    duration = int(
+        job.qty * int(value)
+        + max(0, job.qty - 1) * inter_batch_gap
+    )
     if machine == "B" and job.compound in {"CCQRW", "CKUW"}:
-        dur += int(plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240))
+        duration += int(
+            plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240)
+        )
     if machine == "C" and job.compound in {"AHSUW", "AHTUW"}:
-        dur += int(plant["rules"].get("c_zflap_clean_sec", 180))
-    return dur
+        duration += int(plant["rules"].get("c_zflap_clean_sec", 180))
+    return duration
 
 
-def transition_setup(i: Job, j: Job, machine: str, plant: Dict[str, Any]) -> int:
+def transition_setup(
+    first: Job,
+    second: Job,
+    machine: str,
+    plant: Dict[str, Any],
+) -> int:
     rules = plant["rules"]
     base = int(rules.get("between_priority_sec", {}).get(machine, 0))
     extra = 0
-    if machine == "B" and type_is_master(j.compound_type) and (type_is_final(i.compound_type) or type_is_rework(i.compound_type)):
-        z = int(plant["compounds"]["ZFLAP"]["mix_sec"].get("B", 180))
-        extra += 2 * z
+    if (
+        machine == "B"
+        and type_is_master(second.compound_type)
+        and (
+            type_is_final(first.compound_type)
+            or type_is_rework(first.compound_type)
+        )
+    ):
+        zflap = int(
+            plant["compounds"]["ZFLAP"]["mix_sec"].get("B", 180)
+        )
+        extra += 2 * zflap
     return base + extra
