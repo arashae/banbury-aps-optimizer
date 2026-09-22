@@ -70,6 +70,14 @@ lns_seed: 1405
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
+# Continuous capacity ------------------------------------------------------------
+# Start times are continuous already. This switch additionally merges touching or
+# overlapping availability intervals after downtime subtraction, so a job may cross
+# a bookkeeping boundary when there is physically no capacity gap. Positive gaps
+# and downtime remain hard unavailable intervals. When priced shift-extension tiers
+# are enabled, nominal boundaries are preserved for exact tier accounting.
+continuous_capacity_windows: true
+
 # Three regular 420-minute production windows/day; intervals are seconds from
 # horizon start. The one-hour gap to the next 8h shift is where optional
 # 440/460/480-minute extension tiers can fit.
@@ -167,6 +175,27 @@ production_utility_policy:
 release_by_compound_sec: {}
 # Example: {CJKUX: 7200}
 blocked_compounds: []
+
+# Adaptive job / priority sizing -------------------------------------------------
+# Existing plant maximums remain hard upper bounds. The model chooses an exact
+# integer partition inside [min,max], first minimizing the number of jobs and then
+# front-loading larger jobs while reserving the minimum for every remaining job.
+# Defaults below are backward-compatible because min=1 and max=null means "use the
+# existing compound/calendar maximum". Configure real plant minima only after they
+# are confirmed by operations.
+lot_sizing_policy:
+  enabled: true
+  default_min_batches_per_job: 1
+  default_max_batches_per_job: null
+  by_compound: {}
+# Example:
+# lot_sizing_policy:
+#   enabled: true
+#   default_min_batches_per_job: 3
+#   default_max_batches_per_job: 15
+#   by_compound:
+#     GHSUW: {min_batches_per_job: 4, max_batches_per_job: 10}
+#     GHTUW: {min_batches_per_job: 3, max_batches_per_job: 15}
 
 direct_requirements: {}
 direct_due_sec: 86400
