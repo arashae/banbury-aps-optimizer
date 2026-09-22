@@ -9,6 +9,7 @@ from .milp_v5 import solve as _solve_lexicographic_milp
 from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
 from .scenario_policy import prepare_operational_scenario
+from .service_accounting import assert_solver_service_accounting_supported
 
 
 _HIERARCHICAL_MODES = {
@@ -25,12 +26,7 @@ _LEGACY_MODES = {"legacy_weighted"}
 def _apply_lexicographic_proof_contract(
     scenario: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Return a copy with an explicit, internally consistent v5 proof policy.
-
-    Strict mode is the operational default: users cannot accidentally request a
-    nonzero MIP gap and still have the APS layer describe the stage as an exact
-    proof. Approximate closure is available only through the explicit opt-in.
-    """
+    """Return a copy with an explicit, internally consistent v5 proof policy."""
     out = deepcopy(scenario)
     approximate = bool(
         out.get("allow_approximate_lexicographic_proof", False)
@@ -63,8 +59,6 @@ def _apply_lexicographic_proof_contract(
         out["lexicographic_mip_rel_gap"] = 0.0
         out["lexicographic_proof_gap"] = min(proof_gap, 1e-9)
     else:
-        # If the caller opts into approximate closure but does not separately set
-        # a proof threshold, use the requested solver gap as the closure criterion.
         if not proof_gap_was_explicit:
             out["lexicographic_proof_gap"] = requested_gap
 
@@ -75,13 +69,7 @@ def _normalize_lexicographic_result_semantics(
     result: SolveResult,
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Prevent approximate stage closure from being reported as exact proof.
-
-    MILP v5 internally uses the configured closure threshold to decide whether it
-    may advance to the next stage. In strict mode that threshold is effectively
-    exact. In explicit approximate mode it is not an exact certificate, even if all
-    13 stages close successfully. Public status/KPIs therefore distinguish the two.
-    """
+    """Prevent approximate stage closure from being reported as exact proof."""
     approximate = bool(
         scenario.get("allow_approximate_lexicographic_proof", False)
     )
@@ -111,8 +99,6 @@ def _normalize_lexicographic_result_semantics(
         gap = stage.get("mip_gap")
         exact = closed and (gap is None or float(gap) <= 1e-9 + 1e-15)
         stage["exact_proven_optimal"] = exact
-        # Do not leave a field named "proven_optimal" true under an intentionally
-        # nonzero proof gap. Preserve closure explicitly instead.
         stage["proven_optimal"] = exact
 
     result.kpis["lexicographic_exact_optimal"] = False
@@ -130,16 +116,10 @@ def _normalize_lexicographic_result_semantics(
 
 
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    """Solve the requested exact MILP under one operational scenario policy.
-
-    ``legacy_weighted`` routes to the frozen HiGHS MILP v4 benchmark.
-    Hierarchical/lexicographic modes route to staged exact MILP v5. v5 enters a
-    lower-priority stage only after the preceding stage is proved under the selected
-    proof contract, so an interrupted solve returns a partial-proof status rather
-    than a false global-optimality claim.
-    """
+    """Solve the requested exact MILP under one operational scenario policy."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
+    assert_solver_service_accounting_supported(plant, prepared)
     objective_mode = str(
         prepared.get("objective_mode", "hierarchical_v3")
     ).lower()
