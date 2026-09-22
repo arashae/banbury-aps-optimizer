@@ -71,6 +71,64 @@ def _apply_lexicographic_proof_contract(
     return out
 
 
+def _normalize_lexicographic_result_semantics(
+    result: SolveResult,
+    scenario: Dict[str, Any],
+) -> SolveResult:
+    """Prevent approximate stage closure from being reported as exact proof.
+
+    MILP v5 internally uses the configured closure threshold to decide whether it
+    may advance to the next stage. In strict mode that threshold is effectively
+    exact. In explicit approximate mode it is not an exact certificate, even if all
+    13 stages close successfully. Public status/KPIs therefore distinguish the two.
+    """
+    approximate = bool(
+        scenario.get("allow_approximate_lexicographic_proof", False)
+    )
+    stages = result.kpis.get("lexicographic_stages", [])
+
+    if not approximate:
+        result.kpis["lexicographic_exact_optimal"] = bool(
+            result.kpis.get("lexicographic_optimal", False)
+        )
+        result.kpis["lexicographic_approximate_closed"] = False
+        for stage in stages:
+            if isinstance(stage, dict):
+                stage["closed_under_configured_gap"] = bool(
+                    stage.get("proven_optimal", False)
+                )
+                stage["exact_proven_optimal"] = bool(
+                    stage.get("proven_optimal", False)
+                )
+        return result
+
+    all_closed = bool(result.kpis.get("lexicographic_optimal", False))
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        closed = bool(stage.get("proven_optimal", False))
+        stage["closed_under_configured_gap"] = closed
+        gap = stage.get("mip_gap")
+        exact = closed and (gap is None or float(gap) <= 1e-9 + 1e-15)
+        stage["exact_proven_optimal"] = exact
+        # Do not leave a field named "proven_optimal" true under an intentionally
+        # nonzero proof gap. Preserve closure explicitly instead.
+        stage["proven_optimal"] = exact
+
+    result.kpis["lexicographic_exact_optimal"] = False
+    result.kpis["lexicographic_approximate_closed"] = all_closed
+    result.kpis["lexicographic_optimal"] = False
+
+    if all_closed and result.status == "OPTIMAL_LEXICOGRAPHIC":
+        result.status = "APPROXIMATE_LEXICOGRAPHIC_CLOSED"
+        result.message = (
+            result.message
+            + " | all stages closed under the configured approximate MIP-gap "
+            "criterion; exact lexicographic optimality is not claimed"
+        )
+    return result
+
+
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     """Solve the requested exact MILP under one operational scenario policy.
 
@@ -108,7 +166,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 prepared.get("lexicographic_fix_tolerance", 1e-7)
             ),
         }
-        return result
+        return _normalize_lexicographic_result_semantics(result, prepared)
 
     if objective_mode not in _LEGACY_MODES:
         allowed = sorted(_HIERARCHICAL_MODES | _LEGACY_MODES)
