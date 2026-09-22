@@ -6,54 +6,76 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_benchmark_runner_records_valid_exact_profile(tmp_path):
-    output = tmp_path / "benchmark"
+def _run(tmp_path, profiles: str, name: str = "benchmark"):
+    output = tmp_path / name
     command = [
         sys.executable,
         "scripts/run_solver_benchmark.py",
         "--scenario",
         "examples/scenario_small.yaml",
         "--profiles",
-        "legacy_exact",
+        profiles,
         "--repetitions",
         "1",
         "--output-dir",
         str(output),
     ]
     completed = subprocess.run(
-        command, cwd=ROOT, text=True, capture_output=True, timeout=60, check=True
+        command,
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        timeout=120,
+        check=True,
     )
     assert completed.stdout
-    payload = json.loads((output / "benchmark.json").read_text(encoding="utf-8"))
+    payload = json.loads(
+        (output / "benchmark.json").read_text(encoding="utf-8")
+    )
+    assert (output / "BENCHMARK_REPORT.md").exists()
+    return output, payload
+
+
+def test_benchmark_runner_records_valid_legacy_exact_profile(tmp_path):
+    _, payload = _run(tmp_path, "legacy_exact")
     assert payload["metadata"]["profiles"] == ["legacy_exact"]
-    assert payload["metadata"]["timing_scope"] == "solve_auto plus independent validation"
+    assert (
+        payload["metadata"]["timing_scope"]
+        == "solve_auto plus independent validation"
+    )
     record = payload["records"][0]
     assert record["objective_mode"] == "legacy_weighted"
     assert record["engine"] == "highs_milp_v2"
     assert record["valid"], record["validator_errors"]
-    assert (output / "BENCHMARK_REPORT.md").exists()
+    assert payload["summary"]["legacy_exact"]["fully_proven_runs"] == 1
 
 
-def test_benchmark_runner_separates_lns_profile(tmp_path):
-    output = tmp_path / "benchmark-lns"
-    command = [
-        sys.executable,
-        "scripts/run_solver_benchmark.py",
-        "--scenario",
-        "examples/scenario_small.yaml",
-        "--profiles",
+def test_benchmark_runner_records_exact_v5_stage_proof(tmp_path):
+    _, payload = _run(tmp_path, "hierarchical_exact", "benchmark-v5")
+    record = payload["records"][0]
+    assert record["objective_mode"] == "hierarchical_v3"
+    assert record["engine"] == "highs_lexicographic_v5"
+    assert record["valid"], record["validator_errors"]
+    assert record["lexicographic_optimal"] is True
+    assert record["lexicographic_stages"]
+    assert all(
+        stage["proven_optimal"] for stage in record["lexicographic_stages"]
+    )
+    assert payload["summary"]["hierarchical_exact"]["fully_proven_runs"] == 1
+
+
+def test_benchmark_runner_separates_hybrid_base_and_lns_profile(tmp_path):
+    _, payload = _run(
+        tmp_path,
         "hierarchical_base,hierarchical_lns",
-        "--repetitions",
-        "1",
-        "--output-dir",
-        str(output),
-    ]
-    subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=60, check=True)
-    payload = json.loads((output / "benchmark.json").read_text(encoding="utf-8"))
+        "benchmark-lns",
+    )
     records = {row["profile"]: row for row in payload["records"]}
     assert records["hierarchical_base"]["valid"]
     assert records["hierarchical_lns"]["valid"]
+    assert records["hierarchical_base"]["engine"] != "highs_lexicographic_v5"
+    assert records["hierarchical_lns"]["engine"] != "highs_lexicographic_v5"
     assert records["hierarchical_base"]["large_neighborhood_search"] is None
-    assert records["hierarchical_lns"]["large_neighborhood_search"]["acceptance"].startswith(
-        "strictly policy-safe"
-    )
+    assert records["hierarchical_lns"]["large_neighborhood_search"][
+        "acceptance"
+    ].startswith("strictly policy-safe")
