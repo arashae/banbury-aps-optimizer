@@ -151,9 +151,7 @@ def _validated_nominal_shifts(
     raw_for_machine = regular_by_machine.get(machine, [])
     if raw_for_machine is None:
         raw_for_machine = []
-    if not isinstance(raw_for_machine, Sequence) or isinstance(
-        raw_for_machine, (str, bytes)
-    ):
+    if not isinstance(raw_for_machine, list):
         raise ValueError(f"shifts[{machine!r}] must be a list of intervals")
     raw_shifts = list(raw_for_machine)
     shifts: list[dict[str, int]] = []
