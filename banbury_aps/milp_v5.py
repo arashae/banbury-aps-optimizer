@@ -155,6 +155,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 "engine_revision": "v5",
                 "warnings": warnings,
                 "lexicographic_stages": [],
+                "lexicographic_optimal": True,
             },
         )
 
@@ -226,7 +227,18 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         builder.eq({present[i]: 1, missing[i]: 1}, 1)
         start[i] = builder.var(f"start[{job.id}]", 0, start_ub[i])
         end[i] = builder.var(f"end[{job.id}]", 0, end_ub[i])
-        tardiness[i] = builder.var(f"tard[{job.id}]", 0, horizon)
+        if job.due_sec is not None:
+            tardiness_ub = max(
+                0.0,
+                float(end_ub[i])
+                + float(job.age_after_sec)
+                - float(job.due_sec),
+            )
+        else:
+            tardiness_ub = 0.0
+        tardiness[i] = builder.var(
+            f"tard[{job.id}]", 0, tardiness_ub
+        )
 
         if not eligible[i]:
             builder.eq({present[i]: 1}, 0)
@@ -486,8 +498,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     setup - big_m,
                 )
 
-                # If this arc is selected, the heavy-since-Master2 state must be
-                # identical on the predecessor's output and successor's input.
                 builder.le(
                     {
                         state_before[machine, j]: 1,
@@ -629,11 +639,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             integer=True,
         )
 
-        # Exact signed service balance:
-        #   short - surplus = demand - inventory - scheduled_final.
-        # The binary side variable enforces the true max() semantics: a product
-        # cannot simultaneously report shortage and surplus. This is essential
-        # before stage 3 maximizes surplus utility.
         balance = {
             short_var[product]: 1.0,
             surplus_var[product]: -1.0,
@@ -701,9 +706,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 + float(job.qty)
             )
 
-    # ------------------------------------------------------------------
-    # Exact nominal-shift extension tier choice.
-    # ------------------------------------------------------------------
     extension_cost_expr: Dict[int, float] = {}
     if bool(
         scenario.get("shift_extension_policy", {}).get("enabled", False)
@@ -814,8 +816,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                         )
         if "start_sec" in spec:
             reference = float(spec["start_sec"])
+            deviation_ub = max(
+                float(horizon),
+                abs(reference),
+                abs(float(horizon) - reference),
+            )
             deviation = builder.var(
-                f"start_deviation[{job.id}]", 0, horizon
+                f"start_deviation[{job.id}]", 0, deviation_ub
             )
             builder.ge(
                 {
@@ -877,19 +884,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     all_proven = True
 
     for stage_index, (name, expression) in enumerate(stages, start=1):
-        remaining = total_limit - (time.time() - started)
-        if remaining <= 1e-6:
-            all_proven = False
-            stage_log.append(
-                {
-                    "stage": stage_index,
-                    "name": name,
-                    "status": "NOT_STARTED_TIME_BUDGET",
-                    "proven_optimal": False,
-                }
-            )
-            break
-
         if not expression or all(
             abs(float(value)) <= 1e-15
             for value in expression.values()
@@ -906,6 +900,19 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 }
             )
             continue
+
+        remaining = total_limit - (time.time() - started)
+        if remaining <= 1e-6:
+            all_proven = False
+            stage_log.append(
+                {
+                    "stage": stage_index,
+                    "name": name,
+                    "status": "NOT_STARTED_TIME_BUDGET",
+                    "proven_optimal": False,
+                }
+            )
+            break
 
         _, integrality, bounds, constraints = builder.build()
         objective = _vector(len(builder.names), expression)
@@ -989,7 +996,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
     if last_result is None:
-        # Possible only when every reached stage has a structural zero objective.
         remaining = max(0.01, total_limit - (time.time() - started))
         _, integrality, bounds, constraints = builder.build()
         last_result = milp(
