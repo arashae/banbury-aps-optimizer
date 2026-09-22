@@ -86,3 +86,13 @@ def test_surplus_policy_rejects_unknown_product_keys():
     }
     with pytest.raises(ValueError, match="absent from demand_by_product"):
         prepare_operational_scenario(scenario)
+
+
+def test_already_prepared_surplus_scenario_is_revalidated_not_blindly_trusted():
+    prepared = prepare_operational_scenario(_surplus_scenario())
+    assert prepare_operational_scenario(prepared)["demand_by_product"] == {"P": 15}
+
+    tampered = dict(prepared)
+    tampered["demand_by_product"] = {"P": 99}
+    with pytest.raises(ValueError, match="Prepared scenario production target"):
+        prepare_operational_scenario(tampered)
