@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 import numpy as np
 from scipy.optimize import milp
 
+from .capacity_policy import normalized_extension_tiers
 from .core import SolveResult, generate_jobs, transition_setup
 from .milp_v4 import Builder, _reach, _windows_v4
 from .preprocess import baseline_job_map
@@ -23,9 +24,7 @@ _HIERARCHICAL_MODES = {
 
 
 def _expr_value(expr: Mapping[int, float], values: np.ndarray) -> float:
-    return float(
-        sum(float(coef) * float(values[idx]) for idx, coef in expr.items())
-    )
+    return float(sum(float(coef) * float(values[idx]) for idx, coef in expr.items()))
 
 
 def _vector(n: int, expr: Mapping[int, float]) -> np.ndarray:
@@ -48,22 +47,8 @@ def _service_demand(scenario: Mapping[str, Any]) -> Dict[str, int]:
 
 
 def _tier_rows(scenario: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    policy = scenario.get("shift_extension_policy", {})
-    raw = list(policy.get("tiers", []))
-    if not raw:
-        raw = [
-            {"extra_sec": 0, "cost": 0.0, "label": "regular_420"},
-            {"extra_sec": 1200, "cost": 1.0, "label": "overlap_440"},
-            {"extra_sec": 2400, "cost": 2.0, "label": "cooperation_460"},
-            {
-                "extra_sec": 3600,
-                "cost": 3.0,
-                "label": "overlap_plus_cooperation_480",
-            },
-        ]
-    return sorted(
-        (dict(row) for row in raw),
-        key=lambda row: int(row.get("extra_sec", 0)),
+    return normalized_extension_tiers(
+        scenario.get("shift_extension_policy", {})
     )
 
 
@@ -75,9 +60,7 @@ def _nominal_shift_windows(
     )
     shifts = list(regular_by_machine.get(machine, []))
     tiers = _tier_rows(scenario)
-    max_extra = max(
-        (int(row.get("extra_sec", 0)) for row in tiers), default=0
-    )
+    max_extra = max((int(row.get("extra_sec", 0)) for row in tiers), default=0)
     horizon = int(scenario.get("horizon_sec", 0))
     out = []
     for idx, shift in enumerate(shifts):
@@ -148,13 +131,12 @@ def _gap_of(result) -> float | None:
 
 
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    """Solve the operational hierarchical-v3 policy by staged exact MILPs.
+    """Solve hierarchical-v3 by a sequence of exact HiGHS MILPs.
 
-    The hard-feasibility structure follows MILP v4.  Each objective component is
-    optimized in policy order.  A lower-priority stage is entered only after the
-    previous stage is proved optimal within the configured proof-gap tolerance.
-    If the shared wall-clock budget expires, the last valid incumbent is returned
-    with a partial-proof status rather than a false global-optimality claim.
+    A lower-priority objective is exposed only after the preceding stage is proved
+    optimal under the configured proof criterion. The whole sequence shares one
+    wall-clock budget. If proof stops early, the last valid incumbent is returned
+    as a partial proof, never mislabeled globally lexicographic-optimal.
     """
     started = time.time()
     jobs, precedence, _, warnings = generate_jobs(plant, scenario)
@@ -244,9 +226,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         builder.eq({present[i]: 1, missing[i]: 1}, 1)
         start[i] = builder.var(f"start[{job.id}]", 0, start_ub[i])
         end[i] = builder.var(f"end[{job.id}]", 0, end_ub[i])
-        tardiness[i] = builder.var(
-            f"tard[{job.id}]", 0, horizon
-        )
+        tardiness[i] = builder.var(f"tard[{job.id}]", 0, horizon)
 
         if not eligible[i]:
             builder.eq({present[i]: 1}, 0)
@@ -282,9 +262,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 )
                 choose_window[i, machine, shift_index] = selected
                 shift_sum[selected] = 1
-                builder.ge(
-                    {start[i]: 1, selected: -float(lo)}, 0
-                )
+                builder.ge({start[i]: 1, selected: -float(lo)}, 0)
                 relax = max(0.0, start_ub[i] - float(hi))
                 builder.le(
                     {start[i]: 1, selected: relax},
@@ -314,9 +292,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             and job.due_sec is not None
         ):
             due_finish = float(job.due_sec) - float(job.age_after_sec)
-            big_m = max(
-                1.0, float(horizon) + max(0.0, -due_finish)
-            )
+            big_m = max(1.0, float(horizon) + max(0.0, -due_finish))
             builder.le(
                 {end[i]: 1, present[i]: big_m},
                 due_finish + big_m,
@@ -355,9 +331,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         if not candidates:
             continue
 
-        use_machine[machine] = builder.var(
-            f"use[{machine}]", 0, 1
-        )
+        use_machine[machine] = builder.var(f"use[{machine}]", 0, 1)
         source_sum = {use_machine[machine]: -1}
         sink_sum = {use_machine[machine]: -1}
 
@@ -500,12 +474,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 kept_arcs += 1
                 incoming[j][arc] = 1
                 outgoing[i][arc] = 1
-                builder.le(
-                    {arc: 1, assign[i, machine]: -1}, 0
-                )
-                builder.le(
-                    {arc: 1, assign[j, machine]: -1}, 0
-                )
+                builder.le({arc: 1, assign[i, machine]: -1}, 0)
+                builder.le({arc: 1, assign[j, machine]: -1}, 0)
                 big_m = max(1.0, end_ub[i] + setup)
                 builder.ge(
                     {
@@ -516,8 +486,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     setup - big_m,
                 )
 
-                # If this immediate-predecessor arc is selected, transfer the
-                # "heavy seen since last Master-2" state exactly.
+                # If this arc is selected, the heavy-since-Master2 state must be
+                # identical on the predecessor's output and successor's input.
                 builder.le(
                     {
                         state_before[machine, j]: 1,
@@ -557,9 +527,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         builder.le(
             {present[downstream]: 1, present[upstream]: -1}, 0
         )
-        lag = precedence_lag(
-            jobs[upstream], jobs[downstream], plant
-        )
+        lag = precedence_lag(jobs[upstream], jobs[downstream], plant)
         big_m = max(1.0, end_ub[upstream] + lag)
         builder.ge(
             {
@@ -584,8 +552,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             machine = str(spec["machine"])
             if (i, machine) not in assign:
                 raise ValueError(
-                    f"Fixed job {job_id} requests infeasible machine "
-                    f"{machine}"
+                    f"Fixed job {job_id} requests infeasible machine {machine}"
                 )
             builder.eq({assign[i, machine]: 1}, 1)
 
@@ -595,6 +562,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     demand = _service_demand(scenario)
     short_var: Dict[str, int] = {}
     surplus_var: Dict[str, int] = {}
+    service_surplus_side: Dict[str, int] = {}
     first_band_var: Dict[str, int] = {}
     beyond_band_var: Dict[str, int] = {}
     fairness = builder.var("max_shortage_ratio", 0, 1)
@@ -646,18 +614,26 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         max_available = final_inventory.get(product, 0) + sum(
             int(jobs[i].qty) for i in final_jobs.get(product, [])
         )
-        band_bound = max(
-            float(quantity), float(max_available), 1.0
-        )
+        surplus_ub = max(0.0, float(max_available - quantity))
+
         short_var[product] = builder.var(
             f"shortage[{product}]", 0, float(quantity)
         )
         surplus_var[product] = builder.var(
-            f"surplus[{product}]",
+            f"surplus[{product}]", 0, surplus_ub
+        )
+        service_surplus_side[product] = builder.var(
+            f"service_surplus_side[{product}]",
             0,
-            max(0.0, float(max_available - quantity)),
+            1,
+            integer=True,
         )
 
+        # Exact signed service balance:
+        #   short - surplus = demand - inventory - scheduled_final.
+        # The binary side variable enforces the true max() semantics: a product
+        # cannot simultaneously report shortage and surplus. This is essential
+        # before stage 3 maximizes surplus utility.
         balance = {
             short_var[product]: 1.0,
             surplus_var[product]: -1.0,
@@ -670,6 +646,21 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             balance,
             float(quantity - final_inventory.get(product, 0)),
         )
+        builder.le(
+            {
+                short_var[product]: 1.0,
+                service_surplus_side[product]: float(quantity),
+            },
+            float(quantity),
+        )
+        builder.le(
+            {
+                surplus_var[product]: 1.0,
+                service_surplus_side[product]: -surplus_ub,
+            },
+            0.0,
+        )
+
         total_shortage_expr[short_var[product]] = 1.0
         builder.ge(
             {
@@ -683,10 +674,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         first_band_var[product] = builder.var(
             f"surplus_to_target[{product}]",
             0,
-            min(first_cap, band_bound),
+            min(first_cap, surplus_ub),
         )
         beyond_band_var[product] = builder.var(
-            f"surplus_beyond_target[{product}]", 0, band_bound
+            f"surplus_beyond_target[{product}]", 0, surplus_ub
         )
         builder.eq(
             {
@@ -697,9 +688,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             0.0,
         )
         if first_cap > 0:
-            builder.le(
-                {first_band_var[product]: 1.0}, first_cap
-            )
+            builder.le({first_band_var[product]: 1.0}, first_cap)
         else:
             builder.eq({first_band_var[product]: 1.0}, 0.0)
         negative_utility_expr[first_band_var[product]] = -alpha
@@ -713,7 +702,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             )
 
     # ------------------------------------------------------------------
-    # Exact shift-extension tier choice.
+    # Exact nominal-shift extension tier choice.
     # ------------------------------------------------------------------
     extension_cost_expr: Dict[int, float] = {}
     if bool(
@@ -726,15 +715,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 scenario, machine
             )
             for nominal_row in nominal:
-                nominal_index = int(
-                    nominal_row["nominal_shift_index"]
-                )
+                nominal_index = int(nominal_row["nominal_shift_index"])
                 choices = []
                 endpoints = []
                 for tier_index, tier in enumerate(tiers):
                     tier_var = builder.var(
-                        f"extension_tier[{machine},{nominal_index},"
-                        f"{tier_index}]",
+                        f"extension_tier[{machine},{nominal_index},{tier_index}]",
                         0,
                         1,
                         integer=True,
@@ -801,8 +787,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 )
             if machine == "C" and job.compound in contamination_set:
                 contamination_expr[variable] = (
-                    contamination_expr.get(variable, 0.0)
-                    + float(job.qty)
+                    contamination_expr.get(variable, 0.0) + float(job.qty)
                 )
 
     relief_expr: Dict[int, float] = {}
@@ -964,9 +949,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                             "status": status,
                             "mip_gap": gap,
                             "proven_optimal": False,
-                            "solve_seconds": round(
-                                stage_seconds, 6
-                            ),
+                            "solve_seconds": round(stage_seconds, 6),
                         }
                     ],
                 },
@@ -998,7 +981,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             all_proven = False
             break
 
-        # Freeze the proven optimum before exposing a lower-priority objective.
         tolerance = fix_tolerance * max(1.0, abs(value))
         builder.add(
             dict(expression),
@@ -1007,10 +989,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
     if last_result is None:
-        # This can happen only if all reached stages were structurally zero.
-        remaining = max(
-            0.01, total_limit - (time.time() - started)
-        )
+        # Possible only when every reached stage has a structural zero objective.
+        remaining = max(0.01, total_limit - (time.time() - started))
         _, integrality, bounds, constraints = builder.build()
         last_result = milp(
             c=np.zeros(len(builder.names), dtype=float),
@@ -1149,9 +1129,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     model = {
         "variables": len(builder.names),
         "binary_variables": int(
-            np.count_nonzero(
-                np.asarray(builder.integer, dtype=np.int8)
-            )
+            np.count_nonzero(np.asarray(builder.integer, dtype=np.int8))
         ),
         "constraints": len(builder.clb),
         "nonzeros": len(builder.vals),
@@ -1200,9 +1178,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "requested_batches": requested,
             "unscheduled_batches": missing_batches,
             "service_level_batches": (
-                round(
-                    (requested - missing_batches) / requested, 5
-                )
+                round((requested - missing_batches) / requested, 5)
                 if requested
                 else 1.0
             ),
