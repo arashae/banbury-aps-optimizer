@@ -1,4 +1,5 @@
 from pathlib import Path
+import math
 import sys
 
 import pytest
@@ -64,3 +65,28 @@ def test_shift_expansion_uses_the_same_validated_tier_contract():
     expanded = expand_shift_tiers(scenario)
     assert expanded["_regular_shifts"]["A"][0]["end_sec"] == 25200
     assert expanded["shifts"]["A"][0]["end_sec"] == 28800
+
+
+def test_extension_tiers_reject_nonfinite_costs():
+    for bad in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="must be finite"):
+            normalized_extension_tiers(
+                {
+                    "tiers": [
+                        {"extra_sec": 0, "cost": 0.0, "label": "420"},
+                        {"extra_sec": 1200, "cost": bad, "label": "440"},
+                    ]
+                }
+            )
+
+
+def test_extension_tiers_reject_fractional_seconds_instead_of_truncating():
+    with pytest.raises(ValueError, match="integer seconds"):
+        normalized_extension_tiers(
+            {
+                "tiers": [
+                    {"extra_sec": 0, "cost": 0.0, "label": "420"},
+                    {"extra_sec": 1200.5, "cost": 1.0, "label": "440"},
+                ]
+            }
+        )
