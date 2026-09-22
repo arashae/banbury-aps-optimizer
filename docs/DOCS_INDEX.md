@@ -8,7 +8,11 @@ The active engineering ledger for the present branch is:
 
 - [Current audit progress and remaining work (فارسی)](AUDIT_PROGRESS_2026_09_22_FA.md)
 
-It records the fixes already committed, temporary safety guards, current CI evidence and the remaining P0/P1/P2 work. It is a progress ledger, not a replacement for the authoritative model/objective/solver specifications below.
+It records the fixes already committed, current CI evidence and remaining P0/P1/P2 work. It is a progress ledger, not a replacement for the authoritative model/objective/solver specifications below.
+
+## Current semantic version line
+
+The repository is now on the `2.5.0-dev` semantic line for continuous capacity windows and adaptive bounded lot sizing. The exact/hierarchical scheduling objective remains `hierarchical_v3`; this release changes the effective calendar and generated job universe before scheduling, not the 13-level objective order.
 
 ## Historical correctness audit — 2026-09-18
 
@@ -17,18 +21,19 @@ The September 18 audit and remediation remain useful historical records:
 - [Model and solver audit (فارسی)](AUDIT_MODEL_SOLVER_2026_09_18_FA.md)
 - [Remediation record](AUDIT_REMEDIATION_2026_09_18_FA.md)
 
-They describe defects/fixes at that point in repository history. They do **not** override current v2.4/v5 semantics documented below.
+They describe defects/fixes at that point in repository history. They do **not** override current v2.5/v5 semantics documented below.
 
 ## Quick navigation
 
 | Question | Current document |
 |---|---|
 | What problem/model is currently implemented? | `MODEL.md`, `MODEL_FA.md` |
+| How do continuous capacity windows and adaptive job sizing work? | `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`, `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` |
 | What is the current operational objective? | `OBJECTIVE_POLICY_V22.md` (filename retained; content is v3) |
 | How do exact v5 and large-instance search work? | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
 | What was fixed in the current audit and what remains? | `AUDIT_PROGRESS_2026_09_22_FA.md` |
 | How is the code structured? | `ARCHITECTURE.md` |
-| Which config field controls what? | `CONFIGURATION.md` |
+| Which config field controls what? | `CONFIGURATION.md`, `scenario_template.yaml` |
 | Which data must be collected from the plant? | `DATA_REQUIREMENTS_FA.md` |
 | Which plant values are ambiguous/provisional? | `DATA_ISSUES.md` |
 | How do I run it operationally? | `OPERATIONS.md` |
@@ -52,16 +57,47 @@ The presentation is explanatory material. When presentation wording and current 
 Use these sources in this order when resolving disagreement:
 
 1. **Model/constraint/solver semantics:** `MODEL.md`
-2. **Operational objective accounting/order:** `OBJECTIVE_POLICY_V22.md`
-3. **Exact/hybrid portfolio and proof semantics:** `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-4. **Configuration contract:** `CONFIGURATION.md`
-5. **Code architecture:** `ARCHITECTURE.md`
-6. **Independent validation behavior:** `VALIDATION.md`
-7. **Unresolved plant facts:** `DATA_ISSUES.md`
-8. **Plant data acquisition:** `DATA_REQUIREMENTS_FA.md`
-9. **Production release gate:** `DEPLOYMENT_CHECKLIST.md`
+2. **Continuous-window / bounded-lot semantics:** `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`
+3. **Operational objective accounting/order:** `OBJECTIVE_POLICY_V22.md`
+4. **Exact/hybrid portfolio and proof semantics:** `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+5. **Configuration contract:** `CONFIGURATION.md` and `scenario_template.yaml`
+6. **Code architecture:** `ARCHITECTURE.md`
+7. **Independent validation behavior:** `VALIDATION.md`
+8. **Unresolved plant facts:** `DATA_ISSUES.md`
+9. **Plant data acquisition:** `DATA_REQUIREMENTS_FA.md`
+10. **Production release gate:** `DEPLOYMENT_CHECKLIST.md`
 
 `AUDIT_PROGRESS_2026_09_22_FA.md` records implementation/remediation status and known open work. Historical benchmark/audit documents never override current model semantics.
+
+---
+
+## v2.5 calendar and job-generation semantics
+
+### Continuous capacity
+
+With:
+
+```yaml
+continuous_capacity_windows: true
+```
+
+touching/overlapping availability is merged **after downtime subtraction**. This allows a job to cross a bookkeeping boundary that has no physical capacity gap. Positive gaps and downtime remain hard unavailable capacity.
+
+When priced shift-extension tiers are enabled, nominal shift boundaries are preserved so exact-v5 tier accounting remains unambiguous.
+
+### Adaptive bounded lot sizing
+
+`lot_sizing_policy` can define global and per-compound minimum/maximum batches per generated job. The generator solves an exact bounded integer partition before scheduling:
+
+```text
+sum_j q_j = Q
+L <= q_j <= U
+q_j integer
+```
+
+The primary objective is the minimum feasible number of jobs. Existing plant/type/calendar maxima remain hard upper bounds. Impossible partitions fail explicitly instead of creating an undersized remainder job.
+
+The implementation is intentionally two-layer: lot quantities are model-driven before scheduling, while machine/time/sequence decisions remain in MILP v5/hierarchical search. It is not yet a joint variable-lot-size MILP.
 
 ---
 
@@ -87,7 +123,7 @@ Small/medium hierarchical instances can use staged **MILP v5**. It fixes each pr
 
 Large cases use hierarchical multi-start gap insertion followed by policy-native relocation/cross-machine search, policy-native pair swaps and optional policy-safe LNS.
 
-The hierarchical portfolio now shares one `solver_time_limit_sec` **phase-admission budget**. A phase already admitted is allowed to finish atomically; any overrun is recorded. This is not yet a preemptive hard deadline inside an individual local/LNS phase.
+The hierarchical portfolio shares one `solver_time_limit_sec` **phase-admission budget**. A phase already admitted is allowed to finish atomically; any overrun is recorded. This is not yet a preemptive hard deadline inside an individual local/LNS phase.
 
 ### Frozen legacy benchmark mode
 
@@ -106,7 +142,9 @@ MILP v4 remains frozen for reproducibility. Its `OPTIMAL` status proves only the
 - Public scenario/preflight parsing rejects malformed, non-finite and fractional batch/control values instead of silently truncating or propagating them.
 - The independent validator rejects malformed/non-finite output rows, duplicate scheduled/unscheduled IDs and canonical identity/timing/accounting mismatches.
 - `hard_due_dates: true` is currently an exact-feasibility contract: explicit heuristic/hybrid entry points fail fast and `engine: auto` routes the scenario to exact MILP. Native hard-due heuristic support is still open work.
-- Canonical policy auditing correctly handles shared Final inventory and non-unit Final-stage coefficients. **Native exact/heuristic service accounting for those two edge domains is not yet implemented**, so public solve paths currently fail fast rather than silently optimize the wrong service balance. See `AUDIT_PROGRESS_2026_09_22_FA.md`.
+- Shared Final inventory and non-unit Final-stage coefficients have native parity across exact-v5, heuristic service-priority logic and the independent audit since `2.4.2-dev`.
+- Bounded lot sizing never relaxes plant/type/calendar maximum lot size; it can only tighten the feasible interval.
+- Continuous-window normalization never bridges a positive gap or downtime interval.
 - A solver failure keeps its solver status; `VALIDATION_FAILED` is reserved for a solver-success candidate rejected by the independent validator.
 - Every solver-success plan must pass the independent validator before operational release.
 
@@ -116,30 +154,32 @@ MILP v4 remains frozen for reproducibility. Its `OPTIMAL` status proves only the
 
 1. `README.md`
 2. `MODEL.md`
-3. `OBJECTIVE_POLICY_V22.md`
-4. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-5. `AUDIT_PROGRESS_2026_09_22_FA.md`
-6. `ARCHITECTURE.md`
-7. `CONFIGURATION.md`
-8. `VALIDATION.md`
-9. `BENCHMARKS.md`
-10. `DATA_ISSUES.md`
-11. `DATA_REQUIREMENTS_FA.md`
-12. `DEPLOYMENT_CHECKLIST.md`
+3. `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`
+4. `OBJECTIVE_POLICY_V22.md`
+5. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+6. `AUDIT_PROGRESS_2026_09_22_FA.md`
+7. `ARCHITECTURE.md`
+8. `CONFIGURATION.md`
+9. `VALIDATION.md`
+10. `BENCHMARKS.md`
+11. `DATA_ISSUES.md`
+12. `DATA_REQUIREMENTS_FA.md`
+13. `DEPLOYMENT_CHECKLIST.md`
 
 ## Recommended reading order — Persian project/plant team
 
 1. `MODEL_FA.md`
-2. `OBJECTIVE_POLICY_V22.md`
-3. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-4. `AUDIT_PROGRESS_2026_09_22_FA.md`
-5. `DATA_REQUIREMENTS_FA.md`
-6. `DATA_ISSUES.md`
-7. `OPERATIONS.md`
-8. `VALIDATION.md`
-9. `DEPLOYMENT_CHECKLIST.md`
-10. `SYNTHETIC_BACKTESTING_FA.md`
-11. `SIMULATOR_AGENT_ROADMAP_FA.md`
+2. `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md`
+3. `OBJECTIVE_POLICY_V22.md`
+4. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+5. `AUDIT_PROGRESS_2026_09_22_FA.md`
+6. `DATA_REQUIREMENTS_FA.md`
+7. `DATA_ISSUES.md`
+8. `OPERATIONS.md`
+9. `VALIDATION.md`
+10. `DEPLOYMENT_CHECKLIST.md`
+11. `SYNTHETIC_BACKTESTING_FA.md`
+12. `SIMULATOR_AGENT_ROADMAP_FA.md`
 
 ---
 
@@ -149,6 +189,8 @@ Frozen example scenarios may intentionally retain `legacy_weighted` so historica
 
 Never compare engine-native scalar objective values across different objective modes. Hierarchical plans are compared by their lexicographic policy key and, for exact v5, by the per-stage proof ledger.
 
+A benchmark that depends on generated job count/shape must record the active `lot_sizing_policy` and `continuous_capacity_windows` setting because v2.5 preprocessing can change the job universe relative to historical runs.
+
 The benchmark runner uses the validation already embedded by `solve_auto`; it does not run the full independent validator a second time and inflate the reported wall time.
 
 ---
@@ -157,7 +199,7 @@ The benchmark runner uses the validation already embedded by `solve_auto`; it do
 
 Do not infer a test pass from a solver implementation or from a GitHub workflow that failed before executing visible steps. A hosted run with `steps=[]`/`steps=null`, no runner allocation and no test log is an infrastructure failure, not pytest evidence.
 
-At the 2026-09-22 audit snapshot, the latest observed hosted run on the audited branch failed before any workflow step was created (`runner_id=0`). Therefore the repository must not claim a current full-suite pass until pytest actually executes on a trusted runner.
+At the 2026-09-22 audit snapshot, hosted runs were observed failing before workflow steps were created. The v2.5 feature merge also produced no usable hosted run/status. Therefore the repository must not claim a current full-suite pass until pytest actually executes on a trusted runner.
 
 When reporting current regression status, cite an actually executed trusted test run and its commit. Historical audit test counts remain historical evidence only.
 
@@ -169,10 +211,10 @@ When model semantics change, update together:
 
 - code;
 - `scenario_template.yaml`;
-- `MODEL.md` / `MODEL_FA.md`;
+- `MODEL.md` / `MODEL_FA.md` or a dedicated authoritative semantic addendum referenced from this index;
 - `OBJECTIVE_POLICY_V22.md` when objective semantics change;
 - `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` when solver/proof behavior changes;
-- `CONFIGURATION.md`;
+- `CONFIGURATION.md` or the dedicated configuration addendum;
 - regression tests;
 - `CHANGELOG.md`;
 - benchmark documentation when comparability changes.
