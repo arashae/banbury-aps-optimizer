@@ -11,6 +11,7 @@ from typing import Any, Dict, Tuple
 from banbury_aps import (
     Job,
     SolveResult,
+    assert_valid_inputs,
     eligible_machines,
     generate_jobs,
     heuristic_solve,
@@ -247,6 +248,11 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             f"Unknown objective_mode {objective_mode!r}. Expected one of: "
             + ", ".join(sorted(allowed_objectives))
         )
+
+    # All engines now share the same structural/data contract. Keep engine/objective
+    # typo checks above this call so dispatch mistakes still fail with the most useful
+    # error before plant-data validation begins.
+    assert_valid_inputs(plant, working)
 
     hierarchical = objective_mode in _HIERARCHICAL_MODES
     complexity = estimate_exact_complexity(plant, working)
