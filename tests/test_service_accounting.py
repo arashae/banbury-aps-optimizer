@@ -1,8 +1,6 @@
 from pathlib import Path
 import sys
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -10,7 +8,6 @@ from banbury_aps.core import Job
 from banbury_aps.objective_policy import service_shortage
 from banbury_aps.service_accounting import (
     allocated_final_inventory_equivalents,
-    assert_solver_service_accounting_supported,
     scheduled_final_equivalents,
 )
 
@@ -124,31 +121,3 @@ def test_direct_shortage_uses_canonical_job_quantity_not_output_row_payload():
     )
     assert shortage["direct_shortage_batches"] == 2.0
     assert shortage["total_service_shortage_batches"] == 2.0
-
-
-def test_solver_guard_rejects_shared_positive_final_inventory_until_native_parity():
-    plant = {
-        "routes": {"P1": ["F"], "P2": ["F"]},
-        "route_stage_coefficients": {},
-    }
-    scenario = {
-        "_service_demand_by_product": {"P1": 5, "P2": 5},
-        "demand_by_product": {"P1": 5, "P2": 5},
-        "usable_inventory": {"F": 1},
-    }
-    with pytest.raises(ValueError, match="shared by multiple demanded products"):
-        assert_solver_service_accounting_supported(plant, scenario)
-
-
-def test_solver_guard_rejects_nonunit_final_coefficient_until_native_parity():
-    plant = {
-        "routes": {"P": ["F"]},
-        "route_stage_coefficients": {"P": {"F": 0.5}},
-    }
-    scenario = {
-        "_service_demand_by_product": {"P": 5},
-        "demand_by_product": {"P": 5},
-        "usable_inventory": {},
-    }
-    with pytest.raises(ValueError, match="unit Final-stage route coefficient"):
-        assert_solver_service_accounting_supported(plant, scenario)

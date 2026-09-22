@@ -10,7 +10,6 @@ from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
 from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
-from .service_accounting import assert_solver_service_accounting_supported
 
 
 _HIERARCHICAL_MODES = {
@@ -148,7 +147,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
-    assert_solver_service_accounting_supported(plant, prepared)
     objective_mode = str(
         prepared.get("objective_mode", "hierarchical_v3")
     ).lower()

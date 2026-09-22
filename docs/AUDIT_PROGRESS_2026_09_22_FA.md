@@ -1,165 +1,94 @@
-# وضعیت نهایی ممیزی و اصلاحات — ۲۲ سپتامبر ۲۰۲۶
+# وضعیت نهایی ممیزی — ۲۲ سپتامبر ۲۰۲۶
 
-این فایل ledger مهندسی branch `feature/hierarchical-v3-exact-v5` است. specificationهای authoritative همچنان این‌ها هستند:
+این فایل وضعیت مهندسی فعلی Banbury APS را بعد از پیاده‌سازی Exact MILP v5، hardening و native final-equivalent service accounting ثبت می‌کند.
 
-1. `MODEL.md` / `MODEL_FA.md`
-2. `OBJECTIVE_POLICY_V22.md`
-3. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-4. `CONFIGURATION.md`
-5. code + regression evidence
+## اصلاحات بسته‌شده
 
-## جمع‌بندی وضعیت
+### Solver / Objective
 
-در این branch، mismatch اصلی روش حل بسته شده است: `hierarchical_v3` یک backend دقیق staged MILP v5 دارد و مسیر بزرگ نیز policy-native است. validator، preflight، proof labeling، status semantics، budget reporting، benchmark timing و documentation contract نیز سخت‌گیرانه شده‌اند.
+- `hierarchical_v3` در Exact MILP v5 به‌صورت staged lexicographic پیاده شده است.
+- Local/Cross-machine/Pair Swap در مسیر Hierarchical مستقیماً با کلید v3 انتخاب می‌شوند.
+- LNS فقط Candidate کامل و non-worsening نسبت به کل Key را قبول می‌کند.
+- Stage بعدی Exact فقط بعد از بسته‌شدن Stage بالاتر باز می‌شود.
+- Fix tolerance مرحله‌ها absolute است.
+- Exact / approximate closure / partial proof سه Status جدا دارند.
 
-این branch هنوز به‌صورت خودکار «production released» تلقی نمی‌شود، چون دو gate بیرون از منطق solver باقی است: اجرای واقعی regression suite روی runner معتبر و تأیید ruleهای کارخانه‌ای unresolved. Domainهای service-accounting که native parity کامل ندارند نیز به‌صورت صریح Fail Fast می‌شوند، بنابراین silent wrong optimization نداریم.
+### Customer service
 
----
+- Shortage فقط در سطح customer-facing Final محاسبه می‌شود؛ upstream دوباره شمرده نمی‌شود.
+- Shared positive Final inventory از Job Universe canonical یک‌بار تخصیص داده می‌شود و double-count نمی‌شود.
+- Final-stage coefficient غیر `1.0` در واحد Final-equivalent تبدیل می‌شود.
+- Exact v5، Heuristic service-priority و Independent Audit اکنون همین تعریف واحد را استفاده می‌کنند.
+- Guard موقت مربوط به shared Final / non-unit Final coefficient حذف شده است.
+- Regression مستقل برای Exact و Heuristic هر دو edge-case اضافه شده است.
 
-# 1. موارد بسته‌شده
+### Input / validator
 
-## 1.1 Exact hierarchical MILP v5
+- `NaN/Inf`، batch اعشاری، reference ناشناخته و calendar/config malformed در preflight رد می‌شوند.
+- Scenario preparation idempotent و fail-fast شده است.
+- Shift-extension tier contract متمرکز و validate می‌شود.
+- Validator duplicate/missing/unknown job، identity، quantity، duration، timing، shift, downtime, setup, precedence/aging و frozen commitments را مستقل بررسی می‌کند.
 
-- 13 مرحله strict lexicographic برای `hierarchical_v3`؛
-- هر stage فقط بعد از closure stage بالاتر باز می‌شود؛
-- optimum stage قبلی با absolute tolerance fix می‌شود؛
-- wall-clock budget بین stageها مشترک است؛
-- `OPTIMAL_LEXICOGRAPHIC` فقط برای closure کامل exact؛
-- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` فقط وقتی approximate closure واقعاً استفاده شده؛
-- `LEXICOGRAPHIC_LIMIT_REACHED` برای incumbent معتبر ولی proof ناقص؛
-- per-stage proof ledger ثبت می‌شود؛
-- tardiness upper bound از latest feasible completion ساخته می‌شود و به horizon اشتباه clip نمی‌شود؛
-- stageهای ذاتاً صفر `TRIVIAL_ZERO` هستند.
+### Solver status / timing
 
-## 1.2 Policy-native large-instance search
+- Solver failure با `VALIDATION_FAILED` mask نمی‌شود.
+- Benchmark validation دوباره اجرا نمی‌شود و wall time inflate نمی‌شود.
+- Hierarchical Hybrid یک shared phase-admission wall budget دارد و overrun Phase شروع‌شده را گزارش می‌کند.
+- `hard_due_dates=true` در release line فعلی Exact-only است؛ `auto` Exact را force می‌کند و explicit heuristic/hybrid/local fail-fast می‌شوند.
 
-- همه constructive candidateهای کامل با خود key v3 مقایسه می‌شوند؛
-- relocation، cross-machine relocation، pair swap و LNS acceptance با همان policy key کار می‌کنند؛
-- surplus lotها از service-critical route work جدا می‌شوند تا capacity-fill نتواند اول customer service را کنار بزند؛
-- shared phase-admission budget برای candidate/local/pair/LNS ثبت می‌شود؛
-- overrun فاز شروع‌شده صریح گزارش می‌شود.
+### Lot/calendar correctness
 
-## 1.3 Hard Due
+- Downtime normalization قبل از Job Generation انجام می‌شود.
+- ترتیب Lotهای شماره‌دار دیگر با string sort (`L10` قبل `L2`) خراب نمی‌شود.
+- Special Final precedence/spacing روی ترتیب واقعی generation قفل شده است.
 
-قرارداد release-line فعلی authoritative است:
+## مواردی که دیگر blocker کدی نیستند
 
-- Exact MILP hard due را hard feasibility constraint اعمال می‌کند؛
-- `engine:auto` برای `hard_due_dates=true` مستقل از threshold به exact route می‌رود؛
-- explicit heuristic/hybrid/local فعلاً fail-fast است؛
-- soft tardiness هرگز جای hard due را نمی‌گیرد.
+- Exact hierarchical backend وجود دارد.
+- Route-safe surplus وجود دارد.
+- Shared Final stock و non-unit Final coefficients native هستند.
+- Hard Due contract برای این release line صریح و Exact-only است.
+- CI failure از solver/test failure تفکیک شده است.
 
-Native heuristic hard-due support یک enhancement آینده است، نه ambiguity فعلی.
+## موارد باز واقعی
 
-## 1.4 Validator و preflight
+### 1. GitHub Actions / Trusted Regression Run — Issue #3
 
-Independent validator حالا malformed/non-finite row، duplicate/missing job، identity mismatch، duration/ready/due/tardiness، shift index، eligibility، lot limit، calendar/downtime، overlap/setup، release، precedence/aging/spacing و frozen identity/machine/start را بررسی می‌کند.
+Hosted Actions همچنان قبل از ایجاد Step/Log fail می‌شود (`steps=null`). بنابراین:
 
-Preflight نیز typo/reference/range خراب، unknown machine/product/compound، coefficient خارج از route، fractional batch، non-finite control، malformed calendar/tier و config ناسازگار را قبل از solve رد می‌کند.
+- نمی‌توان گفت pytest pass شده؛
+- نمی‌توان گفت pytest fail شده؛
+- قبل از Production Release باید Full Regression Suite واقعاً روی Runner معتبر اجرا و نتیجه برای همان Commit آرشیو شود.
 
-## 1.5 Scenario/capacity policy
+این مسئله Infrastructure است، نه bug شناخته‌شده Solver.
 
-- production cap واقعاً hard maximum است؛
-- target surplus نمی‌تواند cap را بشکند؛
-- zero-demand stock building بدون policy جدا رد می‌شود؛
-- disabled utility واقعاً utility صفر دارد؛
-- shift tiers باید regular zero-cost tier، extensionهای unique/increasing و costهای nondecreasing داشته باشند؛
-- downtime قبل از lot generation normalize می‌شود تا exact/heuristic job universe یکسان باشد.
+### 2. Heavy/Master-2 Plant Scope — Issue #7
 
-## 1.6 Service accounting audit
+Source تاریخی rule را A-specific توصیف می‌کند، در حالی که interpretation جدید stateful در بخش‌هایی broadتر است. بدون تأیید Plant Owner نباید حدس بزنیم.
 
-`service_accounting.py` و `objective_policy.py` اکنون:
+تا زمان تأیید:
 
-- Final inventory allocation را از canonical generated job universe reconstruct می‌کنند؛
-- Final output را به final-equivalent تبدیل می‌کنند؛
-- direct/rework shortage را از canonical job quantity می‌خوانند؛
-- shared Final stock را دوبار credit نمی‌کنند.
+- restricted `weighing_policy_machines` fail-fast می‌شود؛
+- رفتار broad فعلی نباید به‌عنوان Plant Fact قطعی گزارش شود؛
+- Production Gate برای این rule نیاز به sign-off دارد.
 
-دو edge-domain هنوز solver-native نیستند:
+### 3. Production evidence/data
 
-1. positive usable Final inventory مشترک بین چند demanded product؛
-2. Final-stage coefficient غیر `1.0`.
+برای Production Release هنوز لازم است:
 
-Public exact/heuristic solve در این دو حالت **Fail Fast** می‌کند، بنابراین جواب غلط silent تولید نمی‌شود. Native expansion در Issue #6 ثبت شده است.
+- Demand/Due authoritative feed؛
+- Usable Inventory با QC/Aging/Reservation؛
+- WIP و actual completed/in-process state؛
+- Material/Weighing readiness؛
+- Live downtime/calendar؛
+- Setup matrix کامل؛
+- calibration محصول/Surplus/Extension/Emergency؛
+- حداقل 4–8 هفته Historical Replay؛
+- Shadow Planning و ثبت Planner Overrides؛
+- Runtime/SLA روی deployment hardware.
 
-## 1.7 Heavy/Master-2 rule scope
+## نتیجه مهندسی
 
-منابع تاریخی rule را A-specific توصیف می‌کنند، در حالی‌که implementation جدید state را broader per-mixer path محاسبه می‌کند. این یک Plant Fact است و نباید از code behavior استنتاج شود.
+در محدوده semantics و داده‌هایی که اکنون مدل شده‌اند، bugهای شناخته‌شده audit یا اصلاح شده‌اند یا برای rule کارخانه‌ای نامشخص fail-fast شده‌اند. هیچ edge-domain شناخته‌شده‌ای نباید silently با تعریف متفاوت بین Exact/Heuristic/Audit حل شود.
 
-`weighing_policy_machines` دیگر نمی‌تواند silent no-op باشد: scope محدودِ unsupported صریحاً fail-fast می‌شود تا وقتی exact/audit/heuristic native scoped support پیدا کنند.
-
-تأیید scope کارخانه در Issue #7 ثبت شده است.
-
-## 1.8 Status و release semantics
-
-- solver `INFEASIBLE/LIMIT/ERROR` با `VALIDATION_FAILED` mask نمی‌شود؛
-- validator روی failed solve فقط diagnostic است؛
-- policy key فقط برای incumbent موفق ساخته می‌شود؛
-- `release_eligible = solver_success AND validator_valid`.
-
-## 1.9 Benchmark/runtime semantics
-
-- benchmark validator را دوباره اجرا نمی‌کند؛
-- wall time یک `solve_auto(...)` کامل است؛
-- resource/capacity benchmark ابزار و matrix مستقل دارد؛
-- runtime بدون commit/hardware/profile/proof contract معتبر گزارش نمی‌شود؛
-- legacy timingها historical anchor هستند، نه SLA فعلی.
-
----
-
-# 2. Documentation sync
-
-Authoritative docs با contract فعلی همگام شده‌اند:
-
-- `README.md`
-- `CHANGELOG.md`
-- `docs/MODEL.md`
-- `docs/MODEL_FA.md`
-- `docs/OBJECTIVE_POLICY_V22.md`
-- `docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-- `docs/CONFIGURATION.md`
-- `docs/ARCHITECTURE.md`
-- `docs/VALIDATION.md`
-- `docs/OPERATIONS.md`
-- `docs/BENCHMARKS.md`
-- `docs/DATA_ISSUES.md`
-- `docs/DATA_REQUIREMENTS_FA.md`
-- `docs/DEPLOYMENT_CHECKLIST.md`
-- `docs/DOCS_INDEX.md`
-- `docs/SOURCE_TRACEABILITY.md`
-- runtime/capacity benchmark documentation.
-
-Historical documents و presentationها historical/explanatory هستند و authoritative current semantics را override نمی‌کنند.
-
----
-
-# 3. External gates / tracked follow-up
-
-## Issue #3 — GitHub Actions runner infrastructure
-
-آخرین مشاهده روی head `8c7da8f02c1647bfa4c27cdd670d3500c9629714`:
-
-- workflow run: `35708229353`
-- job: `106682232336`
-- conclusion: `failure`
-- `steps=null`
-- log URL موجود نیست.
-
-پس runner قبل از checkout/install/pytest fail شده است. این نه pytest pass است نه pytest fail. Full suite باید روی runner معتبر واقعاً اجرا شود.
-
-## Issue #6 — Native final-equivalent solver support
-
-Guard فعلی correctness را حفظ می‌کند. برداشتن guard فقط بعد از Exact/Heuristic/Audit parity regression مجاز است.
-
-## Issue #7 — Plant confirmation of Heavy/Master-2 scope
-
-این مورد بدون Plant Owner قابل resolve منطقی نیست. تا تأیید، deployment باید scope فعلی را provisional بداند یا metric را از release decision formally exclude کند.
-
----
-
-# 4. Merge / release interpretation
-
-از نظر software correctness، edge-domainهای unsupported دیگر silent نیستند و fail-fast guard دارند. بنابراین نبود native support در Issue #6 یک **domain-expansion enhancement** است، نه یک unguarded wrong-answer bug.
-
-برای merge به main حداقل باید یک trusted regression execution روی همان commit وجود داشته باشد. برای production deployment علاوه بر آن، Issue #7 و سایر P0 plant-data items باید resolve/sign-off شوند و historical/shadow replay انجام شود.
-
-هیچ synthetic feasibility، small-instance proof یا hosted CI job بدون steps به‌تنهایی production release certificate نیست.
+این به معنی Production Certificate نیست: CI واقعی و Plant/Data validation هنوز Gateهای خارجی ضروری‌اند.

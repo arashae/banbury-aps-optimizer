@@ -1,185 +1,151 @@
 # Banbury APS Optimizer
 
-A parameter-driven Advanced Planning & Scheduling (APS) engine for Banbury compound mixing on three mixers (A/B/C), built from supplied plant constraints, process routes, timing tables, objective discussions, and Banbury scheduling literature.
+A parameter-driven Advanced Planning & Scheduling engine for Banbury compound mixing on mixers A/B/C. The repository turns plant routes, timing, eligibility, aging, setup, inventory, downtime, rework and replanning rules into an auditable optimization model.
 
-> **Status:** v2.4.1-dev research/industrial prototype. Operational `auto` mode uses strict `hierarchical_v3`. Small/medium supported hierarchical instances can use staged exact HiGHS MILP v5; larger ordinary soft-due instances use a validated hierarchical hybrid/LNS portfolio. MILP v4 remains frozen for `legacy_weighted` reproducibility. Current audit/open work is documented in `docs/AUDIT_PROGRESS_2026_09_22_FA.md`.
+> **Current status — v2.4.2-dev:** operational planning uses `hierarchical_v3`. Small/medium hierarchical cases can use staged exact HiGHS MILP v5; larger ordinary soft-due cases use the hierarchical hybrid/LNS portfolio. MILP v4 remains frozen for `legacy_weighted` reproducibility. Shared Final inventory and non-unit Final-stage coefficients are now modeled natively in exact v5, heuristic service-priority logic and the independent policy audit using one final-equivalent accounting definition.
 
-## Why this repository exists
-
-Banbury planning is not a plain job-shop problem. It combines machine eligibility, multi-stage routes, aging delays, priority-size limits, sequence-dependent cleaning, rework caps, emergency routing, shift/downtime calendars, material release, inventory netting, shared intermediate inventory, due dates, rolling-horizon replanning, schedule-freeze constraints and operational policy trade-offs.
-
-The repository turns those rules into a reproducible Python model where assumptions are explicit, parameterized and auditable instead of hidden in code.
-
-## What is implemented
+## Implemented model
 
 - Three Banbury mixers: `A`, `B`, `C`.
-- Product routes and stage coefficients.
-- Per-compound, per-machine processing times.
-- Machine eligibility and explicit overrides.
-- Shift calendars with downtime subtraction.
-- Multi-stage precedence and aging delays.
-- Maximum batches per priority and automatic lot splitting.
-- Special 120-minute separation rule for selected Final compounds.
-- Sequence-dependent cleaning/setup logic.
-- Line/process rework restrictions and emergency-routing switches.
-- Usable-inventory netting and priority/due-aware shared-intermediate allocation.
-- Material/weighing release times and blocked compounds.
-- Daily/end-of-day demand, due dates and tardiness accounting.
-- Baseline schedules, fixed jobs, freeze windows and rolling-horizon replanning.
-- Strict `hierarchical_v3` objective: Final-equivalent service shortage → shortage balance → route-safe production utility → time/soft-policy/stability/setup terms.
-- Optional 420/440/460/480-minute shift-extension policy with downtime-safe nominal-shift tier accounting.
-- **Exact staged MILP v5** for the operational hierarchy, with per-stage proof status.
-- Frozen **MILP v4** for historical `legacy_weighted` benchmarks.
-- Gap-insertion construction for large operational cases.
-- Hierarchical multi-start selection in which every completed successful restart is ranked by the operational lexicographic key.
-- **Policy-native relocation, cross-machine relocation and pair-swap search**.
-- Policy-safe large-neighborhood search (LNS).
-- Complexity-aware engine routing with hard-contract overrides.
-- Defensive scenario/preflight validation, including non-finite/reference/range checks.
-- Independent post-solve validator with output mutation/identity/timing checks.
-- Canonical independent service-accounting helpers.
-- CSV/JSON operational outputs.
-- Deterministic synthetic generation and 42-day stress/backtest framework.
-- Reproducible solver benchmark runner with exact-proof reporting.
+- Product routes and route-stage coefficients.
+- Per-compound/per-machine processing times.
+- Eligibility rules and explicit overrides.
+- Shift calendars, downtime subtraction and optional 420/440/460/480-minute extension tiers.
+- Multi-stage precedence, aging and special Final spacing.
+- Priority/lot-size limits and lot splitting.
+- Sequence-dependent setup/cleaning.
+- Process/line rework restrictions and emergency routing.
+- Usable-inventory netting and deterministic shared-inventory allocation.
+- Final-equivalent customer-service accounting, including shared positive Final stock and non-unit Final-stage coefficients.
+- Material/release times and blocked compounds.
+- Daily/end-of-day demand, due dates and tardiness.
+- Baseline/freeze/fixed-job replanning.
+- Route-safe optional surplus production with piecewise-linear production utility.
+- Exact staged lexicographic MILP v5.
+- Policy-native hierarchical relocation, cross-machine relocation, pair swap and LNS acceptance.
+- Defensive input/preflight checks and independent post-solve validation.
+- Reproducible benchmark/runtime-capacity tooling.
 
-## Important current safety guards
+## Operational objective — `hierarchical_v3`
 
-The 2026-09-22 audit intentionally fails fast instead of silently weakening semantics in several domains:
+Successful schedules are compared lexicographically, smaller better:
 
-- `hard_due_dates: true` currently requires the exact feasibility path; `engine:auto` forces exact and explicit heuristic/hybrid/local hard-due entry points reject the scenario.
-- The independent policy audit correctly handles shared positive Final inventory and non-unit Final-stage coefficients in final-equivalent units, but native exact-v5 and heuristic service logic do not yet have parity for those two edge domains. Public solver entry points currently reject them until native agreement tests are implemented.
-- Route-safe optional production requires `allow_unmet:true` so surplus lots remain optional rather than becoming hard demand.
-- A solver-success schedule that fails independent validation becomes `VALIDATION_FAILED`; a solver that itself fails/infeasible keeps its original solver status so root cause is not masked.
-
-Do not bypass these guards for production use. See `docs/AUDIT_PROGRESS_2026_09_22_FA.md`.
-
-## Operational objective semantics
-
-The historical weighted scalar remains available for frozen regression benchmarks, but it is not the default operational policy.
-
-For a successful supported schedule, `objective_mode: hierarchical_v3` compares this tuple lexicographically, smaller better:
-
-1. total demand-facing shortage;
-2. maximum normalized product shortage ratio;
-3. negative route-safe production utility;
+1. total customer-facing service shortage;
+2. maximum normalized product shortage;
+3. negative production utility;
 4. total tardiness;
-5. shift-extension tier cost;
+5. shift-extension cost;
 6. emergency-assignment batches;
 7. C-contamination batches;
 8. weighing-relief violations;
-9. heavy-heavy adjacencies;
+9. heavy-heavy adjacency;
 10. baseline machine changes;
-11. baseline start-time deviation;
-12. sequence-dependent setup/cleaning time;
+11. baseline start deviation;
+12. sequence setup/cleaning;
 13. makespan.
 
-A lower-priority term cannot compensate a worse earlier component. Routed customer service is measured at the Final stage only, in product-equivalent units; missed upstream Masters are not double-counted as customer shortage.
+A lower-priority term can never compensate a worse earlier term.
 
-### Heavy/Master-2 scope caveat
+### Customer service is final-equivalent
 
-Supplied source traceability describes the historical consecutive heavy/semi-heavy preference as **mixer-A-specific**. Parts of the newer v3 exact/audit implementation use a broader Heavy-since-last-Master-2 state. Exact machine scope and semi-heavy semantics are therefore still open plant-data issues and must not be presented as confirmed factory-wide rules. See `docs/DATA_ISSUES.md`.
+For product `p`, service is measured in product-equivalent units:
 
-## Solver architecture
-
-Every path starts from common operational state preparation: route-safe production target, deterministic shared-stock order, extension-tier calendar, downtime subtraction, freeze/fixed semantics and preflight validation.
-
-### 1. Exact operational path — HiGHS MILP v5
-
-For hierarchical/lexicographic objectives, `engine: milp` uses `banbury_aps/milp_v5.py`. `engine:auto` normally selects v5 when estimated job/sequence-arc size is below configured thresholds, and currently also forces v5 for `hard_due_dates:true`.
-
-v5 builds one hard-feasibility model and solves policy components sequentially. After a stage closes under the configured criterion, its value is fixed before the next lower stage. The shared wall-clock budget applies to the whole sequence.
-
-Public status semantics:
-
-- `OPTIMAL_LEXICOGRAPHIC`: every stage actually satisfies the exact proof criterion.
-- `APPROXIMATE_LEXICOGRAPHIC_CLOSED`: every stage closed only under an explicitly permitted approximate criterion; exact optimality is not claimed.
-- `LEXICOGRAPHIC_LIMIT_REACHED`: a valid incumbent/partial proof exists, but the current stage did not close; lower stages are not optimized afterward.
-- `lexicographic_stages` records stage value/status/gap/time/closure evidence.
-
-By default v5 requests zero relative gap. Approximate closure requires explicit opt-in. That opt-in is only permission: if all stages still reach the exact criterion, the result remains `OPTIMAL_LEXICOGRAPHIC`.
-
-### 2. Large-instance operational path — hierarchical hybrid
-
-For ordinary supported soft-due scenarios above exact thresholds, `auto` uses the hierarchical hybrid:
-
-1. place fixed/frozen work;
-2. construct feasible schedules with precedence-aware gap insertion;
-3. sample controlled seeds and rank every completed successful candidate by the full v3 key;
-4. improve the winner by hierarchical relocation/cross-machine search;
-5. optionally improve by pair swaps;
-6. optionally run LNS;
-7. accept only policy-non-worsening completed candidates;
-8. independently validate the final plan.
-
-A failed candidate attempt is not assigned a fake policy key.
-
-#### Shared hybrid wall budget
-
-`solver_time_limit_sec` is one shared **phase-admission budget** for the hierarchical portfolio:
-
-- candidate zero is always attempted;
-- after budget exhaustion, no new candidate/improvement phase starts;
-- a phase already admitted is allowed to finish atomically;
-- any overrun is recorded;
-- `SolveResult.solve_seconds` reports total portfolio wall time.
-
-This is not yet a preemptive hard deadline inside a running Local/LNS phase.
-
-### 3. Frozen legacy path — MILP v4 / legacy hybrid
-
-`objective_mode: legacy_weighted` preserves historical scalar formulation and benchmark behavior. Exact legacy cases use SciPy/HiGHS MILP v4. Its `OPTIMAL` status proves only the legacy scalar objective.
-
-## Exact-v5 controls
-
-```yaml
-objective_mode: hierarchical_v3
-engine: auto
-hard_due_dates: false
-exact_job_threshold: 40
-exact_arc_threshold: 1800
-solver_time_limit_sec: 120
-
-lexicographic_mip_rel_gap: 0.0
-lexicographic_proof_gap: 1.0e-9
-lexicographic_fix_tolerance: 1.0e-7
-allow_approximate_lexicographic_proof: false
+```text
+available_p = allocated_usable_final_equivalent_p
+            + scheduled_final_equivalent_p
+shortage_p  = max(0, demand_p - available_p)
+surplus_p   = max(0, available_p - demand_p)
 ```
 
-The old `allow_legacy_exact_for_hierarchical` key remains only for backward-compatible parsing.
+The allocation is reconstructed from the canonical generated job universe, so one physical Final stock pool cannot be credited to several products. A Final-stage coefficient different from `1.0` is converted consistently in generation, exact-v5 service constraints, heuristic service-critical selection and the independent policy audit.
 
-## Demand, service accounting, surplus and shift length
+## Solver portfolio
 
-Current demand scope is **daily/end-of-day**, not per-shift checkpoints.
+### Exact operational path — MILP v5
 
-Shared intermediate inventory is consumed deterministically by product priority, due time, then original order.
+`engine: milp` + hierarchical objective uses `banbury_aps/milp_v5.py`. `engine: auto` selects it below the configured job/arc thresholds and also forces exact for hard due dates.
 
-For service KPIs, Final inventory/output must be customer-equivalent, not blindly raw compound batches. `banbury_aps/service_accounting.py` reconstructs allocated Final inventory and Final-equivalent scheduled output for the independent audit. The two currently guarded native-solver edge domains are described above.
+v5 solves the 13 objective levels in sequence. A lower stage is exposed only after the previous stage closes under the configured proof contract. Proven stage values are fixed with an absolute tolerance before continuing.
 
-The 440/460/480-minute options increase available capacity and carry policy cost; they do not create shift-level demand checkpoints. When downtime splits a nominal shift, exact v5 and policy audit map usage back to the nominal shift before tier evaluation.
+Status semantics:
 
-Optional route-safe surplus is available through `production_utility_policy`. It expands a finite production target before standard route generation, so surplus includes required upstream work, aging and precedence. Customer service remains separately protected at earlier objective stages.
+- `OPTIMAL_LEXICOGRAPHIC` — every stage satisfies the exact proof criterion.
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` — all stages closed under an explicitly permitted approximate criterion; exact optimality is not claimed.
+- `LEXICOGRAPHIC_LIMIT_REACHED` — a valid incumbent/partial proof exists but the active stage did not close; lower stages are not optimized.
+
+`kpis.lexicographic_stages` is the per-stage proof ledger.
+
+### Large-instance hierarchical path
+
+For ordinary soft-due cases above exact thresholds, the hybrid portfolio:
+
+1. creates precedence-aware gap-insertion candidates;
+2. ranks every completed successful candidate by the full v3 key;
+3. applies policy-native relocation/cross-machine search;
+4. optionally applies pair swap;
+5. optionally applies LNS;
+6. accepts only full-key non-worsening candidates;
+7. independently validates the final plan.
+
+`solver_time_limit_sec` is a shared **phase-admission** wall budget for this portfolio. A phase already admitted finishes atomically, so the hybrid budget is not yet a preemptive hard deadline inside a running neighborhood.
+
+### Frozen legacy path
+
+`objective_mode: legacy_weighted` preserves the old scalar formulation and historical benchmarks. `OPTIMAL` from MILP v4 proves only that legacy scalar objective.
+
+## Hard due dates
+
+`hard_due_dates: true` means feasibility, not a larger tardiness weight.
+
+Current release-line contract:
+
+- exact MILP enforces hard due bounds;
+- explicit heuristic/hybrid/local hard-due entry points fail fast;
+- `engine: auto` forces the exact path regardless of ordinary exact-size thresholds.
+
+## Route-safe surplus
+
+`production_utility_policy.enabled: true` preserves promised demand in `_service_demand_by_product` and expands only the production target. Surplus therefore receives the same route generation, upstream work, aging and precedence as ordinary demand.
+
+Current contract requires `allow_unmet: true` while surplus utility is enabled so optional capacity-fill lots do not become mandatory demand.
 
 ## Replanning
 
-Replanning is not a separate model. Update the state snapshot and call the same preparation/solve/validation pipeline:
+Replanning uses the same model. Update:
 
 - remaining demand and usable inventory;
-- material/weighing release times;
-- machine downtime;
+- material/release state;
+- downtime/calendar;
 - baseline schedule;
-- freeze boundary and explicit fixed jobs.
+- freeze boundary and explicit fixed jobs;
 
-The objective protects service first and considers schedule churn at later stability stages.
+then call the normal prepare → solve → validate pipeline. Frozen commitments remain hard; machine/start churn is optimized only at lower stability stages.
 
-## Independent validation boundary
+## Independent validation
 
-A solver status alone never releases a plan. `validate_result(...)` reconstructs the canonical job universe and independently checks output structure, duplicate/coverage accounting, identity, finite timing fields, eligibility, duration, lot limits, calendars/downtime, sequence setup, release, route precedence/aging/special spacing and frozen preservation.
+`validate_result(...)` independently reconstructs the canonical job universe and checks, among other things:
 
-Public behavior:
+- scheduled/unscheduled coverage and duplicates;
+- identity and finite numeric fields;
+- machine eligibility and lot limits;
+- duration, effective windows and downtime;
+- overlap and sequence setup;
+- release, route precedence, aging and special spacing;
+- fixed/frozen identity, machine and start preservation.
+
+Public release semantics:
 
 - solver success + validator valid → release-eligible candidate;
 - solver success + validator invalid → `VALIDATION_FAILED`;
-- solver failure/infeasibility → original solver status preserved; validator is diagnostic.
+- solver failure/infeasibility → original solver status is preserved; validation is diagnostic.
+
+## Important unresolved plant fact
+
+The Heavy/Master-2 weighing-relief scope is still not a confirmed plant fact. Historical source wording is mixer-A-specific, while parts of the newer v3 implementation use a broader mixer-path state. Restricted `weighing_policy_machines` configuration is rejected until exact/audit/heuristic scoped semantics are implemented after plant confirmation. See issue #7 and `docs/DATA_ISSUES.md`.
+
+## CI status
+
+GitHub Actions is currently failing before a runner executes any visible step (`steps=null`, no pytest log). This is tracked in issue #3. Do not interpret those runs as a test pass or test failure. A trusted executed regression run is still required before production release.
 
 ## Quick start
 
@@ -192,7 +158,7 @@ pip install -r requirements.txt
 python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out outputs/current
 ```
 
-### Linux / macOS
+### Linux/macOS
 
 ```bash
 python -m venv .venv
@@ -201,19 +167,9 @@ pip install -r requirements.txt
 python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out outputs/current
 ```
 
-### Frozen legacy exact benchmark
+## Benchmarking
 
-```bash
-python optimizer.py \
-  --plant plant.yaml \
-  --scenario examples/scenario_small.yaml \
-  --out outputs/small-legacy \
-  --time-limit 120
-```
-
-The frozen fixture intentionally remains `legacy_weighted`.
-
-### Current portfolio benchmark
+Frozen fixtures remain legacy-weighted for reproducibility. Use the benchmark profiles to exercise current semantics:
 
 ```bash
 python scripts/run_solver_benchmark.py \
@@ -223,122 +179,31 @@ python scripts/run_solver_benchmark.py \
   --output-dir artifacts/bench-small
 ```
 
-Large-search comparison:
+For runtime/capacity sizing see `docs/RUNTIME_CAPACITY_BENCHMARK_FA.md` and `benchmarks/runtime_matrix.yaml`.
 
-```bash
-python scripts/run_solver_benchmark.py \
-  --scenario examples/scenario_stress.yaml \
-  --profiles hierarchical_base,hierarchical_lns \
-  --repetitions 3 \
-  --output-dir artifacts/bench-stress
-```
+## Outputs
 
-The benchmark runner reuses the independent validation already embedded by `solve_auto`; it does not run the full validator a second time and inflate wall time.
-
-## Output files
-
-- `schedule.csv` — executable machine schedule.
-- `unscheduled.csv` — generated work not placed; do not equate raw unscheduled work with customer shortage.
-- `summary.json` — engine result, policy components, service/fairness, utilization, extension/stability/search/proof/timing metadata.
+- `schedule.csv` — executable scheduled priorities.
+- `unscheduled.csv` — generated work not placed; raw unscheduled work is not the same thing as customer shortage.
+- `summary.json` — engine, policy objective, service/fairness, proof/search/runtime and utilization metadata.
 - `validation.json` — independent release checks.
-
-## Included benchmark cases
-
-| Case | Objective/path in file | Purpose |
-|---|---|---|
-| `examples/scenario_small.yaml` | legacy scalar / exact v4 | frozen exact regression; benchmark profile can override to v5 |
-| `examples/scenario_stress.yaml` | legacy scalar / hybrid | frozen large-instance regression |
-| `scenario_template.yaml` | hierarchical_v3 / auto | operational policy template |
-| synthetic suite | generated regimes | reproducible regression/backtest |
-
-Historical figures are regression evidence, not production SLA or factory-saving claims.
-
-## Synthetic backtesting
-
-The deterministic seed-`1405` suite covers normal load, peak demand, downtime, tight due dates, shared BHLVX inventory and material-release delay. Archived `legacy_compat` results are historical regression evidence only.
-
-```bash
-python scripts/generate_synthetic_suite.py --out synthetic/generated --days 42 --seed 1405
-python scripts/run_synthetic_backtest.py --suite synthetic/generated --out synthetic/results --replan-every 7
-```
-
-## Current CI evidence
-
-At the 2026-09-22 audit snapshot, observed GitHub Actions jobs failed before allocating a runner/visible step (`steps=[]`, `runner_id=0`) and produced no pytest log.
-
-Therefore the repository currently makes **no trusted full-suite pass claim** from hosted CI. This is not evidence that pytest failed, but a trusted executed regression run remains a P0 merge/release gate.
-
-## Parameterization
-
-- `plant.yaml` — slow-changing plant/process policy.
-- scenario YAML — run-specific state and solver/operational policy.
-
-See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
-
-## Repository map
-
-```text
-.
-├── optimizer.py
-├── banbury_aps/
-│   ├── core.py
-│   ├── api.py
-│   ├── scenario_policy.py
-│   ├── capacity_policy.py
-│   ├── service_accounting.py
-│   ├── objective_policy.py
-│   ├── exact.py
-│   ├── milp_v4.py
-│   ├── milp_v5.py
-│   ├── heuristic.py
-│   ├── local_search.py
-│   ├── hierarchical_search.py
-│   ├── swap_search.py
-│   ├── lns.py
-│   ├── preprocess.py
-│   ├── preflight.py
-│   ├── time_bounds.py
-│   └── validation.py
-├── plant.yaml
-├── scenario_template.yaml
-├── examples/
-├── scripts/
-├── synthetic/
-├── tests/
-└── docs/
-```
-
-## Data required before plant deployment
-
-See [`docs/DATA_REQUIREMENTS_FA.md`](docs/DATA_REQUIREMENTS_FA.md). Major feeds still include authoritative demand/due times, usable inventory with aging/QC state, material/weighing readiness, live mixer calendars/downtime, baseline/WIP and planner-approved priority/surplus/tier policies.
-
-## Validation before operational use
-
-Synthetic and regression tests are development gates only. Before production deployment: close/accept P0 implementation guards, run the full suite on a trusted runner, connect authoritative plant data, resolve rule-scope conflicts, replay at least 4–8 real weeks, shadow-plan with planners, calibrate policy parameters and complete the deployment checklist.
 
 ## Documentation
 
-- **[Documentation index](docs/DOCS_INDEX.md)**
-- **[Current audit progress / remaining work — فارسی](docs/AUDIT_PROGRESS_2026_09_22_FA.md)**
-- [Complete model specification](docs/MODEL.md)
-- [مشخصات کامل فارسی مدل](docs/MODEL_FA.md)
-- [Objective policy](docs/OBJECTIVE_POLICY_V22.md)
-- [Solver portfolio & benchmark protocol](docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Configuration reference](docs/CONFIGURATION.md)
-- [Operations runbook](docs/OPERATIONS.md)
-- [Validation strategy](docs/VALIDATION.md)
-- [Benchmarks](docs/BENCHMARKS.md)
-- [Real-day validation & solver protocol — فارسی](docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md)
-- [Synthetic backtesting](docs/SYNTHETIC_BACKTESTING.md)
-- [Synthetic backtesting — فارسی](docs/SYNTHETIC_BACKTESTING_FA.md)
-- [Plant data requirements — فارسی](docs/DATA_REQUIREMENTS_FA.md)
-- [Known data issues](docs/DATA_ISSUES.md)
-- [Deployment & pilot checklist](docs/DEPLOYMENT_CHECKLIST.md)
-- [Source traceability](docs/SOURCE_TRACEABILITY.md)
-- [Literature basis](docs/LITERATURE.md)
-- [نقشه توسعه Simulator / Agent / RL](docs/SIMULATOR_AGENT_ROADMAP_FA.md)
+Start at [`docs/DOCS_INDEX.md`](docs/DOCS_INDEX.md). Key references:
+
+- [`docs/MODEL.md`](docs/MODEL.md) — mathematical/algorithmic model.
+- [`docs/MODEL_FA.md`](docs/MODEL_FA.md) — Persian model specification.
+- [`docs/OBJECTIVE_POLICY_V22.md`](docs/OBJECTIVE_POLICY_V22.md) — current v3 objective contract.
+- [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) — configuration reference.
+- [`docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`](docs/SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md) — exact/hybrid/proof protocol.
+- [`docs/VALIDATION.md`](docs/VALIDATION.md) — validation/release gates.
+- [`docs/AUDIT_PROGRESS_2026_09_22_FA.md`](docs/AUDIT_PROGRESS_2026_09_22_FA.md) — audit ledger and remaining external gates.
+
+## Production-use boundary
+
+The codebase is a research/industrial APS prototype. Production release still requires a trusted full regression execution, authoritative plant-data feeds, resolution of plant-rule ambiguities, 4–8 weeks of historical replay, shadow planning and planner/process sign-off. Synthetic or small exact results are development evidence, not factory-performance claims.
 
 ## License
 
-See [`LICENSE.md`](LICENSE.md). The repository is treated as proprietary/internal unless the owner changes the license.
+See [`LICENSE.md`](LICENSE.md).

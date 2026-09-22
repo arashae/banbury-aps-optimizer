@@ -11,6 +11,10 @@ from .preprocess import (
     feasible_machines,
     frozen_job_specs,
 )
+from .service_accounting import (
+    allocated_final_inventory_equivalents,
+    final_stage_coefficient,
+)
 
 
 def _edge_lag_sec(up: Job, dn: Job, plant: Dict[str, Any]) -> int:
@@ -148,11 +152,12 @@ def _service_critical_indices(
     earlier.
 
     Routed service is defined at Final level, exactly like objective_policy.py. We
-    mark enough generated Final lots to cover demand net of usable Final inventory,
-    then recursively mark every generated predecessor needed by those Final lots.
-    Direct and line-rework requirements are service-facing by construction. A lot
-    that straddles the service/surplus boundary is conservatively service-critical
-    as a whole; lot splitting remains the generator's responsibility.
+    mark enough generated Final lots to cover demand net of the Final inventory
+    actually allocated by canonical route generation, expressed in final-equivalent
+    product units, then recursively mark every generated predecessor needed by
+    those Final lots. Direct and line-rework requirements are service-facing by
+    construction. A lot that straddles the service/surplus boundary is conservatively
+    service-critical as a whole; lot splitting remains the generator's responsibility.
     """
     critical: Set[int] = {
         i
@@ -169,8 +174,10 @@ def _service_critical_indices(
         str(product): max(0, int(quantity))
         for product, quantity in service_raw.items()
     }
-    routes = plant.get("routes", {})
-    usable_inventory = scenario.get("usable_inventory", {})
+    jobs_by_id = {job.id: job for job in jobs}
+    allocated_inventory = allocated_final_inventory_equivalents(
+        jobs_by_id, plant, scenario
+    )
 
     finals_by_product: Dict[str, List[int]] = {}
     for i, job in enumerate(jobs):
@@ -183,19 +190,17 @@ def _service_critical_indices(
     for product, demand in service_demand.items():
         if demand <= 0:
             continue
-        route = routes.get(product, [])
-        usable_final = (
-            max(0, int(usable_inventory.get(route[-1], 0) or 0))
-            if route
-            else 0
+        coefficient = final_stage_coefficient(product, plant)
+        production_needed = max(
+            0.0,
+            float(demand) - float(allocated_inventory.get(product, 0.0)),
         )
-        production_needed = max(0, int(demand) - usable_final)
-        covered = 0
+        covered = 0.0
         for i in finals_by_product.get(product, []):
-            if covered >= production_needed:
+            if covered + 1e-12 >= production_needed:
                 break
             critical.add(i)
-            covered += int(jobs[i].qty)
+            covered += float(jobs[i].qty) / float(coefficient)
 
     # Close the set upstream through the actual overlap-aware precedence graph.
     stack = list(critical)

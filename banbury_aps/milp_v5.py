@@ -10,6 +10,10 @@ from .capacity_policy import normalized_extension_tiers
 from .core import SolveResult, generate_jobs, transition_setup
 from .milp_v4 import Builder, _reach, _windows_v4
 from .preprocess import baseline_job_map
+from .service_accounting import (
+    allocated_final_inventory_equivalents,
+    final_stage_coefficient,
+)
 from .time_bounds import precedence_lag
 
 
@@ -172,6 +176,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     rules = plant["rules"]
     shifts = scenario["shifts"]
     job_index = {job.id: i for i, job in enumerate(jobs)}
+    jobs_by_id = {job.id: job for job in jobs}
     machines = list(plant["machines"])
     fixed = {
         str(key): dict(value)
@@ -596,19 +601,16 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "surplus_to_target_value >= surplus_beyond_target_value >= 0"
         )
 
-    final_inventory: Dict[str, int] = {}
+    final_inventory = allocated_final_inventory_equivalents(
+        jobs_by_id, plant, scenario
+    )
     final_jobs: Dict[str, List[int]] = {
         product: [] for product in demand
     }
-    routes = plant.get("routes", {})
-    usable_inventory = scenario.get("usable_inventory", {})
-    for product in demand:
-        route = routes.get(product, [])
-        final_inventory[product] = (
-            max(0, int(usable_inventory.get(route[-1], 0) or 0))
-            if route
-            else 0
-        )
+    final_coefficients = {
+        product: final_stage_coefficient(product, plant)
+        for product in demand
+    }
 
     for i, job in enumerate(jobs):
         if (
@@ -621,8 +623,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     total_shortage_expr: Dict[int, float] = {}
     negative_utility_expr: Dict[int, float] = {}
     for product, quantity in demand.items():
-        max_available = final_inventory.get(product, 0) + sum(
-            int(jobs[i].qty) for i in final_jobs.get(product, [])
+        coefficient = float(final_coefficients[product])
+        max_available = float(final_inventory.get(product, 0.0)) + sum(
+            float(jobs[i].qty) / coefficient
+            for i in final_jobs.get(product, [])
         )
         surplus_ub = max(0.0, float(max_available - quantity))
 
@@ -645,11 +649,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         }
         for i in final_jobs.get(product, []):
             balance[present[i]] = (
-                balance.get(present[i], 0.0) + float(jobs[i].qty)
+                balance.get(present[i], 0.0)
+                + float(jobs[i].qty) / coefficient
             )
         builder.eq(
             balance,
-            float(quantity - final_inventory.get(product, 0)),
+            float(quantity - final_inventory.get(product, 0.0)),
         )
         builder.le(
             {
