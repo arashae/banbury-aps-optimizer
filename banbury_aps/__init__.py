@@ -1,7 +1,7 @@
 """Banbury APS optimization package."""
 
 from .core import Job, SolveResult, load_yaml, eligible_machines, lot_limit
-from .exact import solve
+from .exact import solve as _exact_solve
 from .api import generate_jobs, heuristic_solve, improve_schedule, validate_result
 from .swap_search import improve_pair_swaps
 from .preflight import validate_inputs as _validate_inputs
@@ -35,6 +35,12 @@ def assert_valid_inputs(plant, scenario):
     raise ValueError(
         f"Invalid Banbury APS input ({report['error_count']} error(s)): {preview}"
     )
+
+
+def solve(plant, scenario):
+    """Public exact solve entry point with the same combined preflight contract."""
+    assert_valid_inputs(plant, scenario)
+    return _exact_solve(plant, scenario)
 
 
 __all__ = [
