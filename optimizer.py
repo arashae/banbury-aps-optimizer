@@ -50,6 +50,7 @@ _VALID_ENGINES = {
     "matheuristic",
     "local",
 }
+_HEURISTIC_ENGINES = {"heuristic", "hybrid", "matheuristic", "local"}
 
 
 def estimate_exact_complexity(
@@ -152,8 +153,6 @@ def _hierarchical_hybrid(
         candidate_scenario["heuristic_seed"] = (
             base_seed + 104729 * sample
         )
-        # One constructive restart per candidate: the policy layer, rather than
-        # the constructor's legacy scalar, selects among all completed restarts.
         candidate_scenario["heuristic_restarts"] = 1
         candidate = heuristic_solve(
             plant, candidate_scenario, restarts=1
@@ -249,18 +248,22 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             + ", ".join(sorted(allowed_objectives))
         )
 
-    # All engines now share the same structural/data contract. Keep engine/objective
-    # typo checks above this call so dispatch mistakes still fail with the most useful
-    # error before plant-data validation begins.
     assert_valid_inputs(plant, working)
 
     hierarchical = objective_mode in _HIERARCHICAL_MODES
+    hard_due = bool(working.get("hard_due_dates", False))
     complexity = estimate_exact_complexity(plant, working)
     selected_engine = engine
 
+    if hard_due and engine in _HEURISTIC_ENGINES:
+        raise ValueError(
+            "hard_due_dates=true requires the exact MILP feasibility path. "
+            "Use engine='milp' or engine='auto'. The current heuristic/local-search "
+            "engines optimize soft tardiness and therefore do not claim native "
+            "hard-due feasibility."
+        )
+
     if engine == "heuristic":
-        # Direct heuristic keeps predictable constructor semantics. For strict
-        # hierarchical improvement use hybrid/auto.
         result = heuristic_solve(plant, working)
         selected_engine = "heuristic"
 
@@ -277,7 +280,6 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
     elif engine == "milp":
-        # exact.solve dispatches legacy_weighted -> v4 and hierarchical -> v5.
         result = solve(plant, working)
         selected_engine = str(
             result.kpis.get("engine", "highs_milp")
@@ -286,10 +288,14 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     else:  # engine == "auto"
         job_limit = int(working.get("exact_job_threshold", 40))
         arc_limit = int(working.get("exact_arc_threshold", 1800))
-        use_exact = (
+        threshold_exact = (
             complexity["jobs"] <= job_limit
             and complexity["estimated_directed_arcs"] <= arc_limit
         )
+        # Hard due dates are feasibility constraints, not preferences. Until the
+        # heuristic insertion/rebuild path natively enforces that upper bound, auto
+        # must never downgrade a hard-due scenario to a soft-tardiness heuristic.
+        use_exact = hard_due or threshold_exact
 
         if use_exact:
             result = solve(plant, working)
@@ -310,7 +316,6 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
 
     _annotate_policy_objective(result, plant, working)
 
-    # A solver status alone never makes an incumbent operationally releasable.
     validation = validate_result(result, plant, working)
     result.kpis["validation"] = validation
     if not validation["valid"]:
@@ -327,6 +332,8 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "selected_engine": selected_engine,
             "objective_mode": objective_mode,
             "scenario_semantics": "prepared_and_normalized_before_job_generation",
+            "hard_due_dates": hard_due,
+            "hard_due_forced_exact": bool(hard_due and engine == "auto"),
             "exact_job_threshold": int(
                 working.get("exact_job_threshold", 40)
             ),
@@ -454,9 +461,6 @@ def main():
         scenario["solver_log"] = True
 
     result = solve_auto(plant, scenario)
-    # solve_auto already validates against the exact prepared/normalized scenario
-    # used to generate this job universe. Re-validating against the raw YAML can
-    # falsely reject valid surplus lots, shift extensions or downtime-split IDs.
     validation = result.kpis.get("validation", {})
 
     write_outputs(result, args.out)
