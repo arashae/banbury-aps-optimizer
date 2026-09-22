@@ -1,0 +1,156 @@
+from copy import deepcopy
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import optimizer as o
+import banbury_aps.hierarchical_search as hs
+from banbury_aps.core import SolveResult
+
+
+def test_auto_small_hierarchical_case_uses_exact_v5_and_proves_all_stages():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = o.load_yaml(ROOT / "examples" / "scenario_small.yaml")
+    scenario["engine"] = "auto"
+    scenario["objective_mode"] = "hierarchical_v3"
+    scenario["allow_unmet"] = True
+    scenario["solver_time_limit_sec"] = 60
+    scenario["lexicographic_mip_rel_gap"] = 0.0
+    scenario["exact_job_threshold"] = 100
+    scenario["exact_arc_threshold"] = 10000
+
+    result = o.solve_auto(plant, scenario)
+
+    assert result.success
+    assert result.status == "OPTIMAL_LEXICOGRAPHIC"
+    assert result.kpis["engine"] == "highs_lexicographic_v5"
+    assert result.kpis["lexicographic_optimal"] is True
+    stages = result.kpis["lexicographic_stages"]
+    assert [row["name"] for row in stages] == [
+        "total_service_shortage_batches",
+        "max_shortage_ratio",
+        "negative_production_utility",
+        "total_tardiness_sec",
+        "extension_cost",
+        "emergency_batches",
+        "c_contamination_batches",
+        "weighing_relief_violations",
+        "heavy_adjacencies",
+        "baseline_machine_changes",
+        "baseline_start_deviation_sec",
+        "sequence_setup_sec",
+        "makespan_sec",
+    ]
+    assert all(row["proven_optimal"] for row in stages)
+    assert result.kpis["solver_selection"]["selected_engine"] == (
+        "highs_lexicographic_v5"
+    )
+    assert result.kpis["validation"]["valid"]
+
+
+def test_explicit_milp_accepts_route_safe_production_utility_under_v5():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = o.load_yaml(ROOT / "examples" / "scenario_small.yaml")
+    scenario["engine"] = "milp"
+    scenario["objective_mode"] = "hierarchical_v3"
+    scenario["allow_unmet"] = True
+    scenario["solver_time_limit_sec"] = 60
+    scenario["lexicographic_mip_rel_gap"] = 0.0
+    scenario["production_utility_policy"] = {
+        "enabled": True,
+        "max_production_multiplier": 1.10,
+        "target_surplus_by_product": {"HSU": 2},
+        "surplus_to_target_value": 0.25,
+        "surplus_beyond_target_value": 0.05,
+    }
+
+    result = o.solve_auto(plant, scenario)
+
+    assert result.success
+    assert result.kpis["engine"] == "highs_lexicographic_v5"
+    assert "objective_compatibility_warning" not in result.kpis
+    assert result.kpis["policy_objective"]["total_service_shortage_batches"] == 0
+    assert result.kpis["validation"]["valid"]
+
+
+def _base_for_policy_search():
+    return SolveResult(
+        status="HEURISTIC_FEASIBLE",
+        success=True,
+        objective=0.0,
+        mip_gap=None,
+        solve_seconds=0.0,
+        message="base",
+        schedule=[
+            {
+                "job_id": "A",
+                "machine": "M",
+                "start_sec": 0.0,
+                "end_sec": 1.0,
+            },
+            {
+                "job_id": "B",
+                "machine": "M",
+                "start_sec": 2.0,
+                "end_sec": 3.0,
+            },
+        ],
+        unscheduled=[],
+        kpis={},
+    )
+
+
+def test_hierarchical_relocation_selects_policy_better_move_even_when_scalar_worsens(
+    monkeypatch,
+):
+    base = _base_for_policy_search()
+    plant = {"machines": {"M": {}}}
+    scenario = {
+        "local_search_radius": 10,
+        "local_search_passes": 1,
+        "local_search_cross_machine": False,
+        "fixed_jobs": {},
+    }
+
+    def fake_eval(_plant, _scenario, _ids, sequences, _assignment, _unscheduled):
+        order = tuple(sequences["M"])
+        policy_rank = 0.0 if order == ("B", "A") else 1.0
+        # Deliberately make the policy winner much worse under the legacy scalar.
+        legacy_score = 1000.0 if order == ("B", "A") else 0.0
+        rows = [
+            {
+                "job_id": job_id,
+                "machine": "M",
+                "start_sec": float(index * 2),
+                "end_sec": float(index * 2 + 1),
+            }
+            for index, job_id in enumerate(order)
+        ]
+        metrics = {
+            "makespan_sec": rows[-1]["end_sec"],
+            "total_tardiness_sec": 0.0,
+            "sequence_setup_sec": 0.0,
+            "heavy_adjacencies": 0,
+            "baseline_start_deviation_sec": 0.0,
+            "baseline_machine_changes": 0,
+        }
+        return (
+            rows,
+            legacy_score,
+            {},
+            metrics,
+            (0.0, policy_rank),
+            {"rank": policy_rank},
+            {"enabled": False, "used_shifts": [], "total_cost": 0.0},
+        )
+
+    monkeypatch.setattr(hs, "_policy_eval", fake_eval)
+
+    result = hs.improve_schedule_hierarchical(plant, scenario, base)
+
+    assert [row["job_id"] for row in result.schedule] == ["B", "A"]
+    audit = result.kpis["hierarchical_local_search"]
+    assert audit["final_key"] < audit["initial_key"]
+    assert audit["final_legacy_scalar"] > audit["initial_legacy_scalar"]
