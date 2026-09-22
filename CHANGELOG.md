@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.4.0-dev — Exact hierarchical MILP v5 + policy-native search
+
+### Exact solver
+
+- Added `banbury_aps/milp_v5.py`, a staged SciPy/HiGHS exact backend for the operational `hierarchical_v3` policy.
+- The exact stages are solved in policy order: demand-facing shortage → maximum normalized shortage → route-safe surplus utility → tardiness → shift-extension tier cost → emergency assignment → C contamination → weighing-relief violations → heavy adjacency → baseline machine changes → baseline start deviation → sequence setup → makespan.
+- A lower-priority stage is entered only after the preceding stage is proved optimal under the configured proof tolerance.
+- Each proven stage is fixed before the next stage. A time-limited/unproved stage returns a valid partial-proof incumbent with `LEXICOGRAPHIC_LIMIT_REACHED`; it is never mislabeled globally optimal.
+- Full proof is reported as `OPTIMAL_LEXICOGRAPHIC` with `lexicographic_optimal: true` and a per-stage proof record.
+- Exact v5 uses the same demand-facing Final accounting as `objective_policy.py`, including usable Final inventory credit and separate direct/rework shortage.
+- Added exact piecewise-linear route-safe production utility, exact 420/440/460/480 nominal-shift tier selection, emergency/C-contamination objectives, sequence-state modeling for Master-2 weighing relief, heavy adjacency, replanning stability, setup and makespan.
+- Kept MILP v4 frozen as the reproducibility backend for `legacy_weighted`.
+
+### Solver portfolio
+
+- `engine: auto` now routes small/medium hierarchical cases to exact v5 when the job/arc thresholds permit; large cases still use the hierarchical hybrid path.
+- `engine: milp` now dispatches by objective semantics: `legacy_weighted` → v4, hierarchical/lexicographic modes → v5.
+- Added policy-native relocation, cross-machine relocation and pair-swap neighborhoods. Candidate selection itself now uses the full `hierarchical_v3` key instead of a legacy weighted scalar surrogate.
+- Existing LNS remains policy-safe and uses the same hierarchical acceptance contract.
+- Independent `validate_result(...)` remains the release boundary for every exact or heuristic result.
+
+### Benchmarking and tests
+
+- Added a `hierarchical_exact` benchmark profile with per-stage proof capture.
+- Changed `hierarchical_base` and `hierarchical_lns` benchmark profiles to force the hybrid path, keeping base-vs-LNS comparisons meaningful even on instances small enough for v5.
+- Added regression tests for exact-v5 auto routing, all-stage proof reporting, explicit MILP with route-safe production utility, and a policy-native local-search case where the hierarchical winner is intentionally worse under the old scalar score.
+- Updated `scenario_template.yaml` with exact proof controls: `lexicographic_mip_rel_gap`, `lexicographic_proof_gap`, `lexicographic_fix_tolerance`, and the explicit approximate-proof opt-in.
+
+---
+
 ## 2.2.0-dev — Objective semantics + documentation consolidation
 
 ### Operational model
