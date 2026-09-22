@@ -25,20 +25,76 @@ def _batch_int(value: Any, field: str) -> int:
     return int(rounded)
 
 
+def _strict_bool(value: Any, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be a boolean")
+    return value
+
+
+def _mapping_field(container: Mapping[str, Any], field: str) -> Mapping[str, Any]:
+    value = container.get(field, {})
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field} must be a mapping")
+    return value
+
+
+def _validate_early_boolean_contract(scenario: Mapping[str, Any]) -> None:
+    """Reject truthy non-booleans before preparation can mutate semantics.
+
+    Public preflight runs after scenario preparation in several entry points. These
+    particular flags are interpreted during preparation/normalization itself, so
+    waiting for later validation would be too late: for example ``"false"`` is a
+    truthy Python string and could expand surplus or merge capacity first.
+    """
+    for field, default in (
+        ("allow_unmet", True),
+        ("continuous_capacity_windows", True),
+    ):
+        if field in scenario:
+            _strict_bool(scenario.get(field, default), field)
+
+    production = _mapping_field(scenario, "production_utility_policy")
+    if "enabled" in production:
+        _strict_bool(
+            production.get("enabled"),
+            "production_utility_policy.enabled",
+        )
+
+    # Shift extension is also interpreted during preparation. The capacity-policy
+    # layer independently enforces this same rule; checking it here keeps the whole
+    # preparation contract explicit before any transformation is attempted.
+    extension = _mapping_field(scenario, "shift_extension_policy")
+    if "enabled" in extension:
+        _strict_bool(
+            extension.get("enabled"),
+            "shift_extension_policy.enabled",
+        )
+
+
 def order_shared_inventory_consumers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """Make shared-inventory allocation deterministic by priority/due date."""
     out = deepcopy(dict(scenario))
-    demand = dict(out.get("demand_by_product", {}))
+    demand_source = out.get("demand_by_product", {})
+    if not isinstance(demand_source, Mapping):
+        raise ValueError("demand_by_product must be a mapping")
+    demand = dict(demand_source)
     if not demand:
         return out
 
+    priority_source = out.get("product_priority", {})
+    if not isinstance(priority_source, Mapping):
+        raise ValueError("product_priority must be a mapping")
+    due_source = out.get("due_by_product_sec", {})
+    if not isinstance(due_source, Mapping):
+        raise ValueError("due_by_product_sec must be a mapping")
+
     priority = {
         str(key): _finite_float(value, f"product_priority[{key!r}]")
-        for key, value in out.get("product_priority", {}).items()
+        for key, value in priority_source.items()
     }
     dues = {
         str(key): _finite_float(value, f"due_by_product_sec[{key!r}]")
-        for key, value in out.get("due_by_product_sec", {}).items()
+        for key, value in due_source.items()
     }
     default_due = _finite_float(
         out.get("default_due_sec", out.get("horizon_sec", 0)),
@@ -73,11 +129,13 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     public production target must still agree with the active policy.
     """
     out = deepcopy(dict(scenario))
-    raw_policy = out.get("production_utility_policy", {}) or {}
-    if not isinstance(raw_policy, Mapping):
-        raise ValueError("production_utility_policy must be a mapping")
+    raw_policy = _mapping_field(out, "production_utility_policy")
     policy = dict(raw_policy)
-    enabled = bool(policy.get("enabled", False))
+    enabled = _strict_bool(
+        policy.get("enabled", False),
+        "production_utility_policy.enabled",
+    )
+    policy["enabled"] = enabled
     already_prepared = "_service_demand_by_product" in out
 
     service_source = out.get(
@@ -120,7 +178,8 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
         out["demand_by_product"] = dict(service)
         return out
 
-    if not bool(out.get("allow_unmet", True)):
+    allow_unmet = _strict_bool(out.get("allow_unmet", True), "allow_unmet")
+    if not allow_unmet:
         raise ValueError(
             "production_utility_policy currently requires allow_unmet=true: "
             "otherwise expanded surplus route lots would be interpreted as hard "
@@ -137,8 +196,8 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
             "production_utility_policy.max_production_multiplier must be >= 1"
         )
 
-    explicit_raw = policy.get("max_production_by_product", {}) or {}
-    target_raw = policy.get("target_surplus_by_product", {}) or {}
+    explicit_raw = policy.get("max_production_by_product", {})
+    target_raw = policy.get("target_surplus_by_product", {})
     if not isinstance(explicit_raw, Mapping):
         raise ValueError(
             "production_utility_policy.max_production_by_product must be a mapping"
@@ -265,6 +324,9 @@ def prepare_operational_scenario(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     downtime/material state and remaining demand through this function, then run the
     ordinary solver and validator.
     """
+    if not isinstance(scenario, Mapping):
+        raise ValueError("scenario must be a mapping")
+    _validate_early_boolean_contract(scenario)
     out = _add_route_safe_surplus_lots(scenario)
     out = order_shared_inventory_consumers(out)
     return expand_shift_tiers(out)
