@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Dict
 
 from .core import SolveResult
@@ -20,28 +21,95 @@ _HIERARCHICAL_MODES = {
 }
 
 
+def _apply_lexicographic_proof_contract(
+    scenario: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Return a copy with an explicit, internally consistent v5 proof policy.
+
+    Strict mode is the operational default: users cannot accidentally request a
+    nonzero MIP gap and still have the APS layer describe the stage as an exact
+    proof. Approximate closure is available only through the explicit opt-in.
+    """
+    out = deepcopy(scenario)
+    approximate = bool(
+        out.get("allow_approximate_lexicographic_proof", False)
+    )
+
+    requested_gap = float(out.get("lexicographic_mip_rel_gap", 0.0))
+    if requested_gap < 0:
+        raise ValueError("lexicographic_mip_rel_gap cannot be negative")
+
+    proof_gap_was_explicit = "lexicographic_proof_gap" in out
+    proof_gap = float(out.get("lexicographic_proof_gap", 1e-9))
+    if proof_gap < 0:
+        raise ValueError("lexicographic_proof_gap cannot be negative")
+
+    fix_tolerance = float(out.get("lexicographic_fix_tolerance", 1e-7))
+    if fix_tolerance < 0:
+        raise ValueError("lexicographic_fix_tolerance cannot be negative")
+
+    if not approximate:
+        if requested_gap > 1e-15:
+            raise ValueError(
+                "Nonzero lexicographic_mip_rel_gap requires "
+                "allow_approximate_lexicographic_proof=true"
+            )
+        if proof_gap > 1e-9 + 1e-15:
+            raise ValueError(
+                "lexicographic_proof_gap above the strict numerical tolerance "
+                "requires allow_approximate_lexicographic_proof=true"
+            )
+        out["lexicographic_mip_rel_gap"] = 0.0
+        out["lexicographic_proof_gap"] = min(proof_gap, 1e-9)
+    else:
+        # If the caller opts into approximate closure but does not separately set
+        # a proof threshold, use the requested solver gap as the closure criterion.
+        if not proof_gap_was_explicit:
+            out["lexicographic_proof_gap"] = requested_gap
+
+    return out
+
+
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     """Solve the requested exact MILP under one operational scenario policy.
 
     ``legacy_weighted`` routes to the frozen HiGHS MILP v4 benchmark.
-    Hierarchical/lexicographic modes route to staged exact MILP v5.  v5 enters a
-    lower-priority stage only after the preceding stage is proved optimal, so an
-    interrupted solve returns a partial-proof status rather than a false global
-    optimality claim.
+    Hierarchical/lexicographic modes route to staged exact MILP v5. v5 enters a
+    lower-priority stage only after the preceding stage is proved under the selected
+    proof contract, so an interrupted solve returns a partial-proof status rather
+    than a false global-optimality claim.
     """
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
-    working = normalized_scenario(prepared)
     objective_mode = str(
         prepared.get("objective_mode", "hierarchical_v3")
     ).lower()
 
     if objective_mode in _HIERARCHICAL_MODES:
+        prepared = _apply_lexicographic_proof_contract(prepared)
+        working = normalized_scenario(prepared)
         result = _solve_lexicographic_milp(plant, working)
         result.kpis["engine"] = "highs_lexicographic_v5"
         result.kpis["engine_revision"] = "v5"
+        result.kpis["lexicographic_proof_contract"] = {
+            "allow_approximate": bool(
+                prepared.get(
+                    "allow_approximate_lexicographic_proof", False
+                )
+            ),
+            "requested_mip_rel_gap": float(
+                prepared.get("lexicographic_mip_rel_gap", 0.0)
+            ),
+            "proof_gap": float(
+                prepared.get("lexicographic_proof_gap", 1e-9)
+            ),
+            "fix_tolerance": float(
+                prepared.get("lexicographic_fix_tolerance", 1e-7)
+            ),
+        }
         return result
 
+    working = normalized_scenario(prepared)
     result = _solve_legacy_milp(plant, working)
     result.kpis["engine"] = "highs_milp_v2"
     result.kpis["engine_revision"] = "v4"
