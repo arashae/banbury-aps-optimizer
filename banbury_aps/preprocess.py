@@ -7,14 +7,6 @@ from typing import Any, Dict, Iterable, List, Mapping, Tuple
 from .core import Job, eligible_machines, machine_duration
 
 
-def _interval_pair(raw: Any) -> Tuple[int, int]:
-    if isinstance(raw, dict):
-        return int(raw["start_sec"]), int(raw["end_sec"])
-    if isinstance(raw, (list, tuple)) and len(raw) == 2:
-        return int(raw[0]), int(raw[1])
-    raise ValueError(f"Invalid interval specification: {raw!r}")
-
-
 def _strict_bool(value: Any, field: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{field} must be a boolean")
@@ -31,6 +23,30 @@ def _finite_float(value: Any, field: str) -> float:
     return parsed
 
 
+def _integer_seconds(value: Any, field: str) -> int:
+    parsed = _finite_float(value, field)
+    rounded = round(parsed)
+    if abs(parsed - rounded) > 1e-9:
+        raise ValueError(f"{field} must be integer seconds")
+    return int(rounded)
+
+
+def _interval_pair(raw: Any, field: str = "interval") -> Tuple[int, int]:
+    if isinstance(raw, Mapping):
+        if "start_sec" not in raw or "end_sec" not in raw:
+            raise ValueError(f"{field} must contain start_sec and end_sec")
+        start = _integer_seconds(raw["start_sec"], f"{field}.start_sec")
+        end = _integer_seconds(raw["end_sec"], f"{field}.end_sec")
+    elif isinstance(raw, (list, tuple)) and len(raw) == 2:
+        start = _integer_seconds(raw[0], f"{field}[0]")
+        end = _integer_seconds(raw[1], f"{field}[1]")
+    else:
+        raise ValueError(f"Invalid interval specification for {field}: {raw!r}")
+    if start < 0 or end <= start:
+        raise ValueError(f"{field} must satisfy 0 <= start_sec < end_sec")
+    return start, end
+
+
 def _mapping_field(scenario: Mapping[str, Any], field: str) -> Mapping[str, Any]:
     value = scenario.get(field, {})
     if not isinstance(value, Mapping):
@@ -41,17 +57,10 @@ def _mapping_field(scenario: Mapping[str, Any], field: str) -> Mapping[str, Any]
 def merge_contiguous_windows(
     windows: Iterable[Dict[str, int]],
 ) -> List[Dict[str, int]]:
-    """Merge touching/overlapping availability into maximal continuous blocks.
-
-    This is a capacity operation, not a downtime relaxation: any real positive gap
-    remains a hard gap. Consequently one job may span a former *touching* nominal
-    boundary, but it can never run through a maintenance/breakdown interval or any
-    other interval where capacity is actually unavailable.
-    """
+    """Merge touching/overlapping availability into maximal continuous blocks."""
     pairs = sorted(
-        (int(window["start_sec"]), int(window["end_sec"]))
-        for window in windows
-        if int(window["end_sec"]) > int(window["start_sec"])
+        _interval_pair(window, f"availability[{index}]")
+        for index, window in enumerate(windows)
     )
     merged: List[List[int]] = []
     for start, end in pairs:
@@ -68,17 +77,16 @@ def merge_contiguous_windows(
 def subtract_intervals(
     windows: Iterable[Dict[str, int]], blocks: Iterable[Any]
 ) -> List[Dict[str, int]]:
-    """Subtract downtime blocks from production windows."""
-    block_pairs = sorted(_interval_pair(block) for block in blocks)
+    """Subtract downtime blocks without coercing malformed/fractional times."""
+    block_pairs = sorted(
+        _interval_pair(block, f"downtime[{index}]")
+        for index, block in enumerate(blocks)
+    )
     out: List[Dict[str, int]] = []
-    for window in windows:
-        ws, we = int(window["start_sec"]), int(window["end_sec"])
-        if we <= ws:
-            continue
+    for index, window in enumerate(windows):
+        ws, we = _interval_pair(window, f"shift[{index}]")
         segments = [(ws, we)]
         for bs, be in block_pairs:
-            if be <= bs:
-                continue
             nxt = []
             for a, b in segments:
                 if be <= a or bs >= b:
@@ -97,12 +105,7 @@ def subtract_intervals(
 
 
 def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, int]]:
-    """Return effective capacity under the same strict policy contract as preparation.
-
-    This helper is exported publicly, so it must not rely on callers having already
-    passed through ``prepare_operational_scenario``. In particular, string values
-    such as ``"false"`` must never be interpreted through Python truthiness.
-    """
+    """Return effective capacity under the same strict contract as preparation."""
     shifts = _mapping_field(scenario, "shifts")
     downtime = _mapping_field(scenario, "machine_downtime")
     windows_raw = shifts.get(machine, [])
@@ -122,10 +125,6 @@ def effective_shifts(scenario: Dict[str, Any], machine: str) -> List[Dict[str, i
         extension_policy.get("enabled", False),
         "shift_extension_policy.enabled",
     )
-    # Exact extension-tier accounting is intentionally tied to nominal shifts.
-    # Preserve those boundaries whenever tier selection is active; otherwise a
-    # merged block could belong to more than one priced nominal tier. With tiers
-    # disabled, touching/overlapping capacity is safely one continuous block.
     if continuous and not extension_enabled:
         return merge_contiguous_windows(windows)
     return windows
@@ -137,23 +136,17 @@ def baseline_job_map(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}
         for key, value in raw.items():
             if not isinstance(value, Mapping):
-                raise ValueError(
-                    f"baseline_schedule[{key!r}] must be a mapping"
-                )
+                raise ValueError(f"baseline_schedule[{key!r}] must be a mapping")
             out[str(key)] = dict(value)
         return out
     if isinstance(raw, list):
         out = {}
         for index, row in enumerate(raw):
             if not isinstance(row, Mapping):
-                raise ValueError(
-                    f"baseline_schedule[{index}] must be a job-row mapping"
-                )
+                raise ValueError(f"baseline_schedule[{index}] must be a job-row mapping")
             job_id = str(row.get("job_id", ""))
             if not job_id:
-                raise ValueError(
-                    f"baseline_schedule[{index}] is missing job_id"
-                )
+                raise ValueError(f"baseline_schedule[{index}] is missing job_id")
             out[job_id] = dict(row)
         return out
     raise ValueError("baseline_schedule must be a mapping or list of job rows")
@@ -179,7 +172,9 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         raise ValueError("freeze_until_sec cannot be negative")
     if "horizon_sec" in scenario:
         horizon = _finite_float(scenario.get("horizon_sec"), "horizon_sec")
-        if horizon > 0 and freeze_value > horizon:
+        if horizon <= 0:
+            raise ValueError("horizon_sec must be positive when freeze_until_sec is set")
+        if freeze_value > horizon:
             raise ValueError("freeze_until_sec cannot exceed horizon_sec")
 
     for job_id, spec in baseline_job_map(scenario).items():
@@ -190,9 +185,6 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         )
         if baseline_start >= freeze_value:
             continue
-        # Preserve the full operational identity of a frozen baseline job. A
-        # start/machine-only copy allowed a changed lot with the same generated
-        # ID to masquerade as the committed job after replanning.
         target = fixed.setdefault(job_id, {})
         for field, value in spec.items():
             target.setdefault(field, value)
@@ -203,71 +195,41 @@ def frozen_job_specs(scenario: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
-    """Return route demand in the order used to consume shared usable inventory.
-
-    Some intermediate compounds are shared across several final-product routes. The
-    core lot generator consumes ``usable_inventory`` sequentially while it walks the
-    product routes. Relying on the YAML/dict insertion order therefore makes scarce
-    shared inventory allocation arbitrary.
-
-    v2 makes the policy explicit:
-
-    1. larger ``product_priority`` value wins;
-    2. ties are broken by earlier product due time;
-    3. remaining ties preserve the user's original demand order.
-
-    With no ``product_priority`` and equal due dates, behavior is therefore fully
-    backward compatible with the previous scenario order.
-    """
+    """Return route demand in deterministic shared-inventory allocation order."""
     raw = scenario.get("demand_by_product", {})
     if not isinstance(raw, dict):
         raise ValueError("demand_by_product must be a mapping")
-    if len(raw) <= 1:
-        return dict(raw)
 
     priorities = scenario.get("product_priority", {})
     if not isinstance(priorities, dict):
         raise ValueError("product_priority must be a mapping product -> numeric priority")
-
     due_by_product = scenario.get("due_by_product_sec", {})
     if not isinstance(due_by_product, dict):
         raise ValueError("due_by_product_sec must be a mapping product -> due time")
-    default_due = int(scenario.get("default_due_sec", scenario.get("horizon_sec", 10**12)))
+
+    parsed_priorities: Dict[str, float] = {}
+    for product, value in priorities.items():
+        parsed_priorities[str(product)] = _finite_float(
+            value, f"product_priority[{product!r}]"
+        )
+
+    default_due_raw = scenario.get("default_due_sec", scenario.get("horizon_sec", 10**12))
+    default_due = _integer_seconds(default_due_raw, "default_due_sec")
+    parsed_dues: Dict[str, int] = {}
+    for product, value in due_by_product.items():
+        parsed_dues[str(product)] = _integer_seconds(
+            value, f"due_by_product_sec[{product!r}]"
+        )
+
+    if len(raw) <= 1:
+        return dict(raw)
+
     original_index = {product: idx for idx, product in enumerate(raw)}
-
-    def _priority(product: str) -> float:
-        value = priorities.get(product, 0)
-        try:
-            parsed = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"product_priority[{product!r}] must be numeric, got {value!r}"
-            ) from exc
-        if not math.isfinite(parsed):
-            raise ValueError(
-                f"product_priority[{product!r}] must be finite, got {value!r}"
-            )
-        return parsed
-
-    def _due(product: str) -> int:
-        value = due_by_product.get(product, default_due)
-        try:
-            parsed = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"due_by_product_sec[{product!r}] must be an integer-like value, got {value!r}"
-            ) from exc
-        if not math.isfinite(parsed) or abs(parsed - round(parsed)) > 1e-9:
-            raise ValueError(
-                f"due_by_product_sec[{product!r}] must be a finite integer-like value, got {value!r}"
-            )
-        return int(round(parsed))
-
     ordered_products = sorted(
         raw,
         key=lambda product: (
-            -_priority(product),
-            _due(product),
+            -parsed_priorities.get(str(product), 0.0),
+            parsed_dues.get(str(product), default_due),
             original_index[product],
         ),
     )
@@ -275,16 +237,7 @@ def ordered_product_demand(scenario: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def normalized_scenario(scenario: Dict[str, Any]) -> Dict[str, Any]:
-    """Return one solver-ready copy with shared operational semantics.
-
-    Normalization currently:
-    - subtracts downtime from nominal machine calendars;
-    - merges touching/overlapping availability into continuous capacity blocks when
-      ``continuous_capacity_windows`` is enabled and priced extension tiers are off;
-    - materializes baseline jobs inside the freeze window as fixed jobs;
-    - orders route demand for deterministic priority/due-aware allocation of shared
-      usable intermediate inventory.
-    """
+    """Return one solver-ready copy with shared operational semantics."""
     if not isinstance(scenario, Mapping):
         raise ValueError("scenario must be a mapping")
     out = deepcopy(dict(scenario))
