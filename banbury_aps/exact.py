@@ -19,6 +19,7 @@ _HIERARCHICAL_MODES = {
     "lexicographic_v2",
     "lexicographic_v3",
 }
+_LEGACY_MODES = {"legacy_weighted"}
 
 
 def _apply_lexicographic_proof_contract(
@@ -108,6 +109,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             ),
         }
         return result
+
+    if objective_mode not in _LEGACY_MODES:
+        allowed = sorted(_HIERARCHICAL_MODES | _LEGACY_MODES)
+        raise ValueError(
+            f"Unknown objective_mode {objective_mode!r}. Expected one of: "
+            + ", ".join(allowed)
+        )
 
     working = normalized_scenario(prepared)
     result = _solve_legacy_milp(plant, working)
