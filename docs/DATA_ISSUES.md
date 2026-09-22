@@ -1,37 +1,73 @@
-# ابهام‌های داده و تصمیم‌های موقت
+# ابهام‌های داده، policy و تصمیم‌های موقت — current v2.5
 
-این فایل فقط مواردی را ثبت می‌کند که باید با کارخانه/تیم پروژه تعیین تکلیف شوند یا هنوز بین source و implementation نیاز به reconcile دارند. هیچ‌کدام نباید بدون تأیید به‌عنوان «حقیقت قطعی» تلقی شوند.
+این فایل فقط مواردی را نگه می‌دارد که هنوز نیاز به factory/planner sign-off یا داده معتبر دارند. implementation limitationهای حل‌شده نباید اینجا به‌صورت issue باز باقی بمانند.
 
-1. **CIKUX/DIKUX روی A:** آخرین PDF سقف 20 batch را نشان می‌دهد ولی یک فایل اکسل/یادداشت 30 را ذکر می‌کند. پیش‌فرض فعلی = 20.
-2. **دامنه Master روی B:** سند محدودیت‌ها B را برای Final/CQR/900 و به‌طور مشخص DJKUW/DHSUW بیان می‌کند؛ جدول زمان برای Masterهای بیشتری زمان A/B دارد. پیش‌فرض = تفسیر سخت‌گیرانه، با `b_permissive_master_mode` قابل تغییر.
-3. **Line Rework روی C:** AHSUW/AHTUW/ZJKUW/ZJKVW برای C مجاز ذکر شده‌اند ولی زمان واقعی C در جدول موجود نیست. fallback فعلی 180s است و باید با عدد واقعی جایگزین شود.
-4. **GJKVW:** مصرف روزانه قطعی در جدول موجود نبود؛ مقدار سناریوی stress صرفاً فرض benchmark است.
-5. **ZITVW:** parent/final متناظر مشخص نشده و cap مبتنی بر parent برای آن اعمال نمی‌شود.
-6. **قاعده 30% Rework:** متن 30% می‌گوید ولی مثال عددی 20 از 60 (33.3%) است. پیش‌فرض = 0.30.
-7. **BHLVX:** ضرایب 1/3، 2/3 و 1/2 به‌صورت مصرف stage per final-equivalent تفسیر شده‌اند و باید تأیید شوند.
-8. **زمان بین دو batch:** مقدار تفصیلی معتبر در داده فعلی موجود نیست؛ پیش‌فرض 0 و کاملاً پارامتریک است.
-9. **مواد اولیه/توزین/پالت/ایزوله:** داده عملیاتی عددی کافی وجود ندارد. مدل فعلی از release/block abstraction استفاده می‌کند؛ APS material-constrained واقعی به feed معتبر نیاز دارد.
-10. **Freeze/Replan:** منطق baseline/freeze پیاده شده، ولی مقدار واقعی freeze و وضعیت WIP/in-progress باید از سیستم/برنامه زنده بیاید.
-11. **Setup/Cleaning Matrix کامل:** فقط ruleهای مستندشده پیاده شده‌اند؛ ماتریس کامل recipe-to-recipe باید از تولید گرفته شود.
-12. **Calendar واقعی و downtime:** سناریوهای نمونه جای feed واقعی availability/maintenance را نمی‌گیرند.
-13. **هزینه 440/460/480 دقیقه:** مستند فقط بیان می‌کند شیفت طولانی‌تر باید هزینه داشته باشد؛ مقدار عددی هزینه تأییدشده داده نشده است. مقادیر template صرفاً relative placeholder هستند.
-14. **تعریف Fairness/توازن کمبود:** `hierarchical_v3` فعلاً `max(shortage/demand)` را بعد از کمینه‌کردن total service shortage استفاده می‌کند. باید با Planner بررسی شود که آیا service class، downstream-starvation weight یا معیار دیگری لازم است.
-15. **Coverage / Surplus Target:** تولید مازاد route-safe در v3 پیاده شده و قبل از service/fairness قرار نمی‌گیرد، اما target واقعی، واحد پوشش، production cap و utility coefficients هنوز calibration کارخانه می‌خواهند. مقادیر template business value قطعی نیستند.
-16. **Demand per Shift:** فعلاً مدل تقاضای روزانه/پایان روز دارد. اگر آینده تقاضای پایان هر Shift لازم باشد، باید quantity/due checkpointهای واقعی دریافت شود.
-17. **Heavy / Master-2 scope:** source traceability اولیه rule «پشت‌سرهم نیامدن heavy/semi-heavy روی A» را A-specific ثبت می‌کند. `plant.yaml` نیز alias تاریخی `avoid_consecutive_on_A` دارد. در مقابل، بخش‌هایی از exact v5 و objective audit جدید state «heavy since last Master-2» را روی مسیر هر mixer اعمال می‌کنند. تا Plant Owner صریحاً تأیید نکند این قاعده فقط A است یا همه mixerهای مجاز را شامل می‌شود، scope آن unresolved است و نباید با حدس resolve شود.
-18. **تعریف heavy در rule جدید:** configuration جدید heavy و semi-heavy را جدا کرده و فقط heavy را برای Master-2 relief violation به‌کار می‌برد، در حالی که wording تاریخی «heavy/semi-heavy consecutively on A» هر دو گروه را کنار هم آورده است. باید مشخص شود semi-heavy صرفاً classification کمکی است، خودش violation می‌سازد، یا فقط در legacy penalty بوده است.
-19. **Final inventory مشترک / Final coefficient:** independent service audit اکنون shared Final stock و coefficient نهایی غیر۱ را به final-equivalent درست حساب می‌کند، اما exact-v5 و heuristic هنوز native parity کامل ندارند. public solve فعلاً این دو edge domain را fail-fast می‌کند تا service objective اشتباه silently optimize نشود. این یک implementation limitation است، نه تأیید اینکه چنین داده‌ای در کارخانه وجود ندارد.
-20. **Hard Due روی heuristic:** hard due به‌عنوان feasibility constraint در exact path پشتیبانی می‌شود. heuristic/local-search هنوز due upper bound را در تمام insertion/rebuild moveها native enforce نمی‌کند؛ بنابراین explicit heuristic/hybrid با `hard_due_dates=true` فعلاً رد می‌شود و `auto` exact را انتخاب می‌کند. باید تصمیم گرفته شود این قرارداد exact-only دائمی است یا native heuristic support لازم است.
-21. **Hosted CI:** GitHub Actions فعلی چندین بار قبل از اجرای هر step با `steps=[]`/`runner_id=0` fail شده است. قبل از Production Release باید کل Regression Suite روی runner معتبر واقعاً اجرا شود.
-22. **Historical/backtest evidence:** synthetic/legacy compatibility نتایج جای historical plant replay را نمی‌گیرند. برای ادعای صنعتی حداقل 4–8 هفته replay/shadow با ورودی‌های واقعی لازم است.
+## Open plant/data issues
 
-## مواردی که دیگر issue قدیمی محسوب نمی‌شوند
+1. **CIKUX/DIKUX cap روی A** — آخرین PDF سقف 20 batch را نشان می‌دهد ولی منبع قدیمی‌تر 30 را ذکر می‌کند. پیش‌فرض فعلی 20 است.
+2. **دامنه routine Master روی B** — rule source سخت‌گیرانه‌تر از بعضی time-tableهاست. `b_permissive_master_mode` وجود دارد ولی policy نهایی باید تأیید شود.
+3. **Line Rework روی C** — برای AHSUW/AHTUW/ZJKUW/ZJKVW eligibility ذکر شده ولی C-specific time کامل نیست. fallback فعلی باید با plant value جایگزین شود.
+4. **GJKVW demand** — مقدار واقعی روزانه در source قطعی نبود؛ benchmark values حقیقی کارخانه محسوب نمی‌شوند.
+5. **ZITVW parent mapping** — parent/final متناظر برای cap/rework relation مشخص نیست.
+6. **قاعده 30% Line Rework** — متن 30% است ولی یک مثال عددی 20/60 = 33.3% نشان می‌دهد. پیش‌فرض نرم‌افزار 0.30 است.
+7. **BHLVX coefficients** — تفسیر 1/3، 2/3 و 1/2 به‌عنوان stage consumption per final-equivalent نیاز به تأیید دارد.
+8. **Inter-batch gap** — داده تفصیلی معتبر نداریم؛ default فعلی عمدتاً صفر است.
+9. **Setup/Cleaning matrix** — فقط ruleهای موجود پیاده شده‌اند؛ recipe-to-recipe matrix کامل plant-confirmed لازم است.
+10. **Calendar/downtime feeds** — fixtureها جای feed واقعی availability/maintenance را نمی‌گیرند.
+11. **Shift-extension costs** — 440/460/480 tier structure موجود است ولی costهای template فقط relative placeholder هستند.
+12. **Fairness definition** — current `max(shortage/demand)` هنوز planner-approved نهایی نیست؛ service class/downstream starvation alternatives باید بررسی شوند.
+13. **Surplus/Coverage calibration** — target، cap و marginal utility coefficients provisional هستند.
+14. **Demand checkpoints** — current scope daily/end-of-day است؛ اگر shift/customer checkpoints لازم است داده صریح quantity/time نیاز داریم.
+15. **Heavy/Master-2 machine scope** — source تاریخی A-specific است ولی implementation جدید broader state دارد. نیاز به plant sign-off.
+16. **Semi-heavy semantics** — باید مشخص شود semi-heavy خودش violation می‌سازد یا فقط classification/legacy concept است.
+17. **Emergency routing semantics** — علاوه بر enable/disable، اگر quantity/shift/approval limit وجود دارد باید ثبت شود.
+18. **Contamination policy** — باید روشن شود metric فقط soft penalty است یا بعضی transitionها hard forbidden هستند.
 
-- exact lexicographic v5 اکنون پیاده شده است؛ عبارت قدیمی «exact hierarchical هنوز کار آینده است» دیگر معتبر نیست.
-- route-safe surplus production اکنون از همان route generator و upstream precedence/aging استفاده می‌کند؛ عبارت قدیمی «surplus هنوز پیاده نشده» دیگر معتبر نیست. محدودیت فعلی مربوط به calibration و edge-domain service accounting است، نه نبود کل feature.
+## Open model/state data requirements
+
+19. **WIP / in-progress state** — baseline/freeze داریم ولی `qty_done`, `qty_remaining`, `remaining_time`, running status و lot provenance باید از production state بیاید.
+20. **Material/weighing capacity** — current model release/block abstraction دارد، نه capacity واقعی weighing.
+21. **Pallet/bin/aging-floor capacity** — داده عددی و state feed کافی نداریم.
+22. **QC state/capacity** — usable inventory باید QC-released باشد، ولی QC transition/resource native نیست.
+23. **Operator/skill capacity** — staffing/skill feed معتبر موجود نیست.
+24. **Raw-material/BOM inventory** — در current scheduling model explicit balance ندارد.
+25. **Inventory expiry/reservation/hold** — فقط usable input باید وارد شود؛ state model کامل هنوز future work است.
+
+## Open solver/production gates
+
+26. **Hard Due heuristic support** — hard due فعلاً exact-only operational contract است. باید تصمیم شود دائمی است یا hard-feasible heuristic/repair لازم است.
+27. **Hard runtime SLA** — hybrid budget phase-admission است و hard preemptive deadline نیست.
+28. **Trusted regression execution** — GitHub Actions چند بار با `steps=[]` و `runner_id=0` قبل از اجرای pytest fail شده است.
+29. **Current runtime/capacity evidence** — current v5/v2.5 commit باید روی hardware ثبت‌شده benchmark شود.
+30. **Historical validation** — synthetic/legacy fixtures جای 4–8 هفته real historical replay/shadow planning را نمی‌گیرند.
+
+## Open redesign decisions
+
+31. **Joint lot sizing + scheduling** — min/max adaptive partition فعلی قبل از solve است؛ variable lot size داخل MILP هنوز نهایی/پیاده نشده.
+32. **Shared inventory allocation** — deterministic priority/due allocation است؛ joint optimizer نیست.
+33. **Service-first inventory under surplus** — باید تضمین شود optional surplus قبل از service همه محصولات scarce shared inventory را مصرف نکند.
+34. **Route/material flow conservation** — optional upstream orphan work و semantics مصرف تدریجی بین stageها باید در redesign مشخص شود.
+35. **Aging granularity** — aging از پایان priority حساب شود یا batch/sublot-level availability لازم است؟ نیاز به process confirmation.
+36. **Persistent lot identity** — تغییر demand/lot policy نباید frozen/running lot identity را مبهم کند.
+37. **Continuous capacity + extension pricing** — current extension accounting nominal boundaries را حفظ می‌کند؛ usage-based continuous overtime نیاز به تصمیم مدل دارد.
+38. **Objective order** — ترتیب 13 stage current software contract است ولی policy نهایی کارخانه نیست؛ بعد از freeze variables/constraints بازبینی شود.
+
+## Resolved implementation items — دیگر open issue نیستند
+
+- exact staged lexicographic MILP v5 پیاده شده است؛
+- route-safe optional surplus generation پیاده شده است؛
+- shared positive Final inventory across products در final-equivalent accounting native شده است؛
+- non-unit Final-stage coefficients در exact v5، heuristic service-priority و independent policy audit native شده‌اند؛
+- touching availability windows بدون priced extension می‌توانند continuous merge شوند؛
+- bounded min/max adaptive lot partition پیاده شده است؛
+- explicit hierarchical `engine: heuristic` restart selection اکنون policy-native v3 است.
+
+## مرجع جامع
+
+برای backlog کامل model/solver/data/docs و اولویت‌بندی P0/P1/P2:
+
+`docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
 
 ## قاعده استقرار
 
-تا قبل از resolve شدن P0ها، اجرای trusted regression suite، historical/shadow validation و تأیید scope ruleهای مبهم، خروجی باید به‌عنوان prototype/shadow plan یا decision-support استفاده شود، نه برنامه خودکار بدون تأیید planner.
-
-تمام مقادیر provisional/fallback باید owner، تاریخ تأیید و source داشته باشند.
+تا قبل از resolve شدن P0ها، trusted executed regression suite، historical/shadow validation و plant/planner sign-off، خروجی decision-support/shadow plan است و نباید autonomous production release نامیده شود.

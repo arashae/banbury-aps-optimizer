@@ -1,115 +1,199 @@
-# پروتکل اعتبارسنجی یک‌روز واقعی و مقایسهٔ حل‌کننده‌ها
+# پروتکل اعتبارسنجی یک‌روز واقعی و مقایسه حل‌کننده‌ها — v2.5 draft
 
-## 1. نتیجهٔ قابل دفاع در وضعیت فعلی
+> این سند وضعیت فعلی `hierarchical_v3`، exact MILP v5 و portfolio هیبرید را توصیف می‌کند. اعداد تاریخی v2/v4 فقط benchmark legacy هستند و نباید به‌عنوان وضعیت solver فعلی خوانده شوند.
 
-سامانهٔ Banbury APS در حالت عملیاتی `hierarchical_v2` برای ساختن سریع یک برنامهٔ معتبر طراحی شده است، اما در حال حاضر **اثبات بهینگی سراسری برای این objective عملیاتی ندارد**. مسیر عملیاتی از gap insertion، چند شروع مستقل، جست‌وجوی محلی و pair-swap استفاده می‌کند و هر جواب را با validator مستقل کنترل می‌کند.
+## 1. قرارداد فعلی مدل و solver
 
-در مقابل، MILP v4 با HiGHS تنها برای تابع هدف تاریخی `legacy_weighted` یک مدل exact است. بنابراین واژهٔ `OPTIMAL` فقط هنگامی معتبر است که HiGHS همان مدل legacy را تا اثبات بهینگی حل کرده باشد؛ این واژه نباید برای `hierarchical_v2` به کار رود.
+مسیر عملیاتی پیش‌فرض:
 
-شواهد توسعه‌ای موجود عبارت‌اند از: نمونهٔ کوچک 14 job / 238 batch با status `OPTIMAL`، و سناریوی stress سه‌روزه 52 job / 1,739 batch که heuristic آن را با zero unscheduled، zero tardiness و zero validator error در حدود چند ثانیه حل کرده است. این‌ها **شواهد توسعه‌ای و synthetic هستند، نه ادعای عملکرد کارخانه یا SLA تولید**.
+```yaml
+objective_mode: hierarchical_v3
+engine: auto
+```
 
-## 2. هدف آزمون واقعی یک‌روزه
+`engine:auto` بر اساس اندازه مسئله و قرارداد hard-due بین دو مسیر انتخاب می‌کند:
 
-برای یک روز برنامه‌ریزی واقعی باید چهار پرسش جداگانه پاسخ داده شود:
+- **Exact staged MILP v5** برای نمونه‌های کوچک/متوسط داخل threshold و همه حالت‌های `hard_due_dates:true`؛
+- **Hierarchical hybrid** برای حالت‌های بزرگ ordinary soft-due.
 
-1. آیا ورودی روز از نظر فنی و ظرفیت، قابل برنامه‌ریزی است؟
-2. آیا مسیر عملیاتی در زمان موردنیاز، اولین برنامهٔ معتبر (feasible) را پیدا می‌کند؟
-3. کیفیت برنامه نسبت به برنامهٔ دستی یا baseline چیست؟
-4. اگر نمونه کوچک بود، فاصلهٔ جواب عملیاتی با optimum مدل legacy چقدر است؟
+Exact v5 همان objective سلسله‌مراتبی عملیاتی را stage-by-stage حل می‌کند. در نتیجه:
 
-«feasible» در این پروتکل یعنی تمام کارهای mandatory در چارچوب تقویم، eligibility، precedence/aging، release-time، setup، downtime و freeze constraints قرار گرفته‌اند و validator خطایی گزارش نکرده است. feasible بودن به‌تنهایی به معنی تحویل کامل همهٔ demand اختیاری نیست؛ shortage نهایی باید جداگانه گزارش شود.
+- `OPTIMAL_LEXICOGRAPHIC` یعنی تمام stageها با معیار exact بسته شده‌اند؛
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` یعنی closure تقریبی صریحاً مجاز بوده؛
+- `LEXICOGRAPHIC_LIMIT_REACHED` یعنی incumbent معتبر داریم ولی proof hierarchy کامل نشده؛
+- heuristic/hybrid فقط feasible/search incumbent است و ادعای global optimality ندارد.
+
+MILP v4 فقط برای `legacy_weighted` و reproducibility تاریخی باقی مانده است.
+
+## 2. محدودیت مهم مدل فعلی در آزمون واقعی
+
+قبل از تفسیر نتیجه واقعی، این شکاف‌های معماری باید در گزارش ذکر شوند:
+
+1. lot sizing فعلی bounded/adaptive است ولی هنوز joint variable-lot-size داخل scheduling MILP نیست؛
+2. shared inventory allocation فعلاً deterministic preprocessing است، نه joint allocation؛
+3. demand اصلی daily/end-of-day است و هنوز checkpointهای صریح داخل روز ندارد؛
+4. WIP/in-progress state کامل با `qty_done/qty_remaining/remaining_time` مدل نشده؛
+5. ظرفیت weighing/pallet/QC/operator هنوز explicit resource نیست؛
+6. Heavy/Master-2 scope هنوز plant-confirmed نیست.
+
+پس موفقیت روی یک snapshot واقعی به معنی «مدل همه فیزیک کارخانه را پوشش داده» نیست؛ فقط نشان می‌دهد snapshot تحت قرارداد فعلی model/validator حل شده است.
 
 ## 3. ورودی لازم برای یک روز واقعی
 
-فایل ورودی باید snapshot زمان‌دارِ یک روز باشد و حداقل موارد زیر را داشته باشد:
+هر اجرای واقعی باید snapshot زمان‌دار و immutable داشته باشد:
 
-| ورودی | منبع/معنا | کنترل لازم |
-|---|---|---|
-| Demand و due time هر محصول | سیستم سفارش/برنامه‌ریزی | time zone و cut-off روز مشخص باشد |
-| usable inventory | انبار/QC | Hold، rejected، unaged، reserved و expired وارد نشوند |
-| WIP ابتدای روز | تولید/انبار | compound، quantity، ready-after-age و محل نگهداری ثبت شود |
-| مواد و weighing release | مواد/آماده‌سازی | فقط material واقعاً آماده release شود |
-| تقویم A/B/C و downtime | تولید/نت | توقف‌های برنامه‌ریزی‌شده و رخ‌داده جدا باشند |
-| baseline و freeze horizon | برنامه‌ریز | کار شروع‌شده یا commit‌شده جابه‌جا نشود |
-| مسیر، زمان و eligibility | Plant master | نسخهٔ مورد تأیید روز آزمون ثبت شود |
+| ورودی | حداقل قرارداد |
+|---|---|
+| Demand | محصول، مقدار، due واقعی؛ اگر checkpoint داخل روز داریم جدا ثبت شود |
+| Usable inventory | فقط aged/QC-released/not-reserved/not-expired |
+| WIP | lot/compound/quantity/age-ready/status؛ حتی اگر فعلاً بخشی از آن به ورودی aggregate تبدیل شود |
+| Material readiness | release time / blocked state |
+| Calendar | shift/availability + downtime واقعی A/B/C |
+| Baseline | آخرین plan منتشرشده |
+| Freeze/fixed | کار committed/running که نباید جابه‌جا شود |
+| Plant master | routes, coefficients, eligibility, times, lot limits, setup |
+| Policy | emergency flags، extension tiers/costs، product priority در صورت تأیید |
 
-### نکتهٔ حیاتی دربارهٔ افق یک‌روزه
+### Aging و افق یک‌روزه
 
-با وجود aging (مثلاً 8 ساعت)، مواد upstream که در ابتدای روز تولید می‌شوند لزوماً همان روز به Final قابل تبدیل نیستند. پس آزمون یک‌روزه باید WIP و موجودیِ usableِ ابتدای روز را داشته باشد؛ در غیر این صورت عدم امکان تحویل Final ممکن است نتیجهٔ فیزیک فرایند باشد، نه شکست حل‌کننده.
+اگر stage بالادست چند ساعت aging دارد، نبود WIP آماده در ابتدای روز می‌تواند delivery همان روز را از نظر فیزیکی ناممکن کند. این نباید به اشتباه «شکست solver» تفسیر شود.
 
-## 4. طراحی اجرای مقایسه
+## 4. Profileهای پیشنهادی
 
-هر profile دقیقاً روی یک snapshot ثابت اجرا شود. زمان گزارش‌شده باید preprocessing، solve و validation را مشخص کند.
+تمام profileها باید روی **همان snapshot** اجرا شوند.
 
-| Profile | هدف | engine / objective | budget پیشنهادی | ادعای مجاز |
-|---|---|---|---:|---|
-| O1 | اولین برنامهٔ عملیاتی | `auto` / `hierarchical_v2` | 30 s | feasible و KPI عملیاتی، نه optimum |
-| O2 | کیفیت بیشتر | `hybrid` / `hierarchical_v2` با candidate/local search/pair-swap | 60 s | feasible و بهبود lexicographic نسبت به O1، اگر رخ دهد |
-| E1 | comparator دقیق | `milp` / `legacy_weighted` | 120 s | فقط در صورت status `OPTIMAL`، optimum legacy؛ در غیر این صورت incumbent و MIP gap |
+| Profile | Engine/objective | کاربرد | ادعای مجاز |
+|---|---|---|---|
+| H1 | `auto / hierarchical_v3` | مسیر production-style | feasible + policy KPIs + proof/search status |
+| H2 | `hybrid / hierarchical_v3` | large-instance search comparison | کیفیت search، نه global optimum |
+| E1 | `milp / hierarchical_v3` | exact comparator اگر tractable | exact/partial lexicographic proof مطابق status |
+| L1 | `milp / legacy_weighted` | historical reproducibility فقط | optimum/gap فقط برای scalar legacy |
 
-E1 فقط در صورتی اجرا شود که تعداد job و sequencing arcها زیر آستانهٔ complexity باشد. اگر بزرگ باشد، نباید MILP را با ادعای زمان منطقی یا optimality اجرا/گزارش کرد. همچنین scalar objective آن با policy key عملیاتی قابل رتبه‌بندی مستقیم نیست.
+مقایسه H/E با L نباید بر اساس عدد scalar objective انجام شود. مقایسه operational با full hierarchical policy key است.
 
-## 5. دستور اجرای پیشنهادی
+## 5. معیارهای پذیرش فنی
 
-```bash
-# Profile O1: برنامهٔ سریع عملیاتی
-python optimizer.py --plant plant.yaml --scenario real_day.yaml \
-  --out outputs/real-day/o1 --time-limit 30
+یک candidate فقط وقتی برای shadow review قابل‌قبول است که:
 
-# Profile O2: همان snapshot با زمان بودجهٔ بیشتر
-python optimizer.py --plant plant.yaml --scenario real_day_deeper.yaml \
-  --out outputs/real-day/o2 --time-limit 60
-
-# Profile E1: فقط comparator مدل legacy روی همان snapshotِ سازگار
-python optimizer.py --plant plant.yaml --scenario real_day_legacy_exact.yaml \
-  --out outputs/real-day/e1 --time-limit 120 --mip-gap 0.02
+```text
+result.success == true
+AND
+validation.valid == true
 ```
 
-سه scenario باید فقط در controlهای engine/objective/budget تفاوت داشته باشند. دادهٔ تقاضا، inventory، WIP، downtime، baseline و freeze باید یکسان باقی بماند. برای reproducibility، commit SHA، نسخهٔ Python/dependency، سخت‌افزار، seed، restart count و تنظیمات local search ثبت شوند.
+حداقل این موارد نیز ثبت شوند:
 
-## 6. معیار پذیرش و گزارش
+- total customer-facing shortage؛
+- shortage by product و max normalized shortage؛
+- production utility/surplus؛
+- tardiness؛
+- shift extension usage/cost؛
+- emergency/C-contamination؛
+- Heavy/Master-2 metrics با caveat scope؛
+- setup و makespan؛
+- baseline machine/start deviation؛
+- frozen-job preservation؛
+- solve wall time؛
+- solver engine/status؛
+- exact proof ledger یا hybrid candidate/phase log؛
+- validation error/warning counts.
 
-نتیجهٔ یک روز واقعی فقط وقتی «قابل استفاده برای shadow planning» است که تمام شروط زیر برقرار باشد:
+## 6. معیارهای پذیرش عملیاتی
 
-| معیار | شرط پذیرش |
+علاوه بر validator:
+
+1. planner باید تفاوت با plan دستی/baseline را review کند؛
+2. هر override باید reason داشته باشد؛
+3. هیچ data fallback مهم نباید بدون اطلاع planner استفاده شود؛
+4. plant-rule ambiguityهای P0 باید برای همان دامنه ورودی یا resolve شده یا خارج از scope باشند؛
+5. اگر SLA سخت داریم، wall time واقعی end-to-end باید زیر SLA باشد.
+
+## 7. Runtime contract
+
+### Exact v5
+
+`solver_time_limit_sec` بین stageهای lexicographic مشترک است. تمام‌شدن budget می‌تواند proof را قبل از stageهای پایین‌تر متوقف کند.
+
+### Hierarchical hybrid
+
+budget فعلی **phase-admission** است، نه preemptive hard deadline. فازی که شروع شده می‌تواند از limit عبور کند و overrun باید از KPI خوانده شود.
+
+### Explicit hierarchical heuristic
+
+از v2.5، restartهای explicit `engine: heuristic` در hierarchical mode جداگانه با policy key v3 رتبه‌بندی می‌شوند؛ low-level weighted scalar دیگر بین restartها winner نهایی را تعیین نمی‌کند.
+
+## 8. Current correctness caveats to test explicitly
+
+هر real-day suite باید حداقل این scenarioهای adversarial را داشته باشد:
+
+- shared intermediate inventory بین چند product؛
+- production utility/surplus روشن با shared inventory؛
+- min/max lot غیرtrivial؛
+- downtime که availability را fragment می‌کند؛
+- touching windows با `continuous_capacity_windows:true`؛
+- extension tiers روشن؛
+- tight due و hard due؛
+- frozen baseline؛
+- تغییر demand بین initial plan و replan؛
+- route coefficients غیرواحد؛
+- direct + line rework همزمان.
+
+## 9. شواهدی که هنوز نداریم
+
+تا زمان ثبت شواهد زیر، نباید SLA یا production-readiness ادعا شود:
+
+- full pytest روی trusted runner برای commit جاری؛
+- benchmark فعلی v5 روی hardware ثبت‌شده؛
+- حداقل 4–8 هفته historical replay واقعی؛
+- WIP/downtime replanning واقعی؛
+- planner sign-off؛
+- plant sign-off روی policy/data ambiguityهای P0.
+
+GitHub Actions فعلی در auditهای اخیر قبل از اجرای step و بدون runner واقعی fail شده است (`steps=[]`, `runner_id=0`). چنین runی نه test pass است نه test failure کد.
+
+## 10. قالب گزارش هر snapshot
+
+| فیلد | مقدار |
 |---|---|
-| اعتبار مدل | `validation.valid = true` و `error_count = 0` |
-| کارهای mandatory | zero mandatory unscheduled batches |
-| Frozen work | 100% حفظ machine و start برای کارهای freeze شده |
-| تقویم | zero overlap با downtime و zero machine overlap |
-| سرعت O1 | first valid feasible plan در budget توافق‌شده (پیشنهاد اولیه: 30 ثانیه) |
-| کیفیت خدمت | final shortage و max normalized shortage به تفکیک محصول گزارش شوند |
-| پایداری replan | تغییر machine و start نسبت به baseline گزارش شود |
-| تصمیم انسانی | تفاوت با برنامهٔ دستی و دلیل override ثبت شود |
+| snapshot id / date | |
+| commit SHA | |
+| plant/config version | |
+| hardware / OS / Python / SciPy | |
+| profile / engine / objective | |
+| job count / requested batches / estimated arcs | |
+| wall time / CPU / peak RSS | |
+| solver status | |
+| lexicographic proof/search metadata | |
+| validation valid/errors | |
+| shortage total/by-product | |
+| max shortage ratio | |
+| tardiness | |
+| overtime/emergency/setup/makespan | |
+| baseline changes | |
+| planner override | |
 
-در گزارش، O2 تنها زمانی «بهتر» است که lexicographic key آن از O1 بدتر نباشد؛ بهبود setup یا makespan نمی‌تواند shortage، fairness یا tardiness بدتر را جبران کند.
+## 11. زبان درست ادعا
 
-## 7. قالب گزارش هر اجرای روزانه
+مجاز:
 
-| فیلد | مقدار ثبت‌شده |
-|---|---|
-| تاریخ و snapshot identifier |  |
-| commit SHA و version inputs |  |
-| ماشین/OS، Python و dependency versions |  |
-| profile، engine، objective، seed و budget |  |
-| job / batch count و complexity estimate |  |
-| solve seconds و زمان کل preprocessing + validation |  |
-| status، success و validator errors |  |
-| Final shortage و max normalized shortage |  |
-| tardiness، shift tier، setup و makespan |  |
-| frozen-job preservation و baseline deviation |  |
-| E1 status / MIP gap (اگر اجرا شد) |  |
-| تصمیم برنامه‌ریز و override reason |  |
+- «برای snapshot X، commit Y یک candidate معتبر با validator pass پیدا کرد.»
+- «Exact v5 تمام 13 stage را با status `OPTIMAL_LEXICOGRAPHIC` بست.»
+- «Hybrid در budget مشخص policy key بهتری نسبت به baseline پیدا کرد.»
 
-## 8. زبان ادعا پس از آزمون
+نامجاز بدون شواهد:
 
-- اگر O1 معتبر و در بودجه باشد: «مدل برای این snapshot واقعی، در X ثانیه برنامهٔ معتبر پیدا کرد.»
-- اگر E1 `OPTIMAL` باشد: «مدل legacy-weighted برای این snapshot، optimality را اثبات کرد.»
-- اگر E1 time-limit بخورد: «بهترین incumbent با MIP gap گزارش‌شده به دست آمد»؛ نه «جواب بهینه».
-- اگر O2 بهتر باشد: «بر اساس lexicographic policy عملیاتی بهتر شد»؛ نه مقایسهٔ scalar legacy.
-- تا پیش از replay حداقل 4 تا 8 هفتهٔ واقعی: هیچ ادعای SLA کارخانه، صرفه‌جویی، یا robustness عمومی مطرح نشود.
+- «مدل برای کارخانه optimal است.»
+- «همیشه در N ثانیه حل می‌شود.»
+- «بهبود synthetic همان صرفه‌جویی واقعی کارخانه است.»
 
-## 9. گام بعدی و وضعیت فعلی
+## 12. ارتباط با redesign بعدی
 
-این پروتکل و benchmarkهای repository برای اجرای آزمون آماده‌اند، اما snapshot واقعی یک روز هنوز در repository وجود ندارد. پس نتیجهٔ واقعی هنوز ثبت نشده و باید پس از دریافت داده، به همراه خروجی‌های `summary.json`، `validation.json`، `schedule.csv` و تصمیم برنامه‌ریز به این سند افزوده شود.
+تعریف پیشنهادی Sets/Indices/Parameters/Decision Variables برای نسخه joint در:
 
+`docs/MODEL_FOUNDATION_DRAFT_FA.md`
+
+و backlog کامل مشکلات در:
+
+`docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
+
+ثبت شده است.

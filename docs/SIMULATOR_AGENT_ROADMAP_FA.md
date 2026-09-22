@@ -1,379 +1,238 @@
-# نقشه توسعه Simulator / Agent / RL برای مسئله بنبوری
+# نقشه توسعه Simulator / Agent / RL برای Banbury APS — current v2.5 context
 
-این سند مسیر توسعه پیشنهادی برای تبدیل APS فعلی به یک Decision Engine رویدادمحور را ثبت می‌کند. هدف این نیست که MILP/Hybrid حذف شوند؛ آن‌ها به Benchmark/Oracle و Validator برای محیط جدید تبدیل می‌شوند.
+این سند future roadmap است. Simulator/RL نباید قبل از تثبیت مدل پایه، state contract و objective semantics جایگزین APS فعلی شود.
 
----
+## 1. نقش معماری فعلی
 
-## 1. ایده اصلی
+هسته فعلی سه نقش مهم برای simulator آینده دارد:
 
-به‌جای اینکه فقط یک برنامه کامل از ابتدا تا انتهای افق تولید کنیم، سیستم یک State جاری از کارخانه نگه می‌دارد و در هر Decision Event مجموعه عملیات مجاز را می‌سازد.
+- plant/domain rules؛
+- exact/hybrid baselines و oracleهای کوچک؛
+- independent validator.
 
-سپس یک Policy/Agent انتخاب می‌کند:
+Objective مرجع فعلی `hierarchical_v3` است، نه `hierarchical_v2` تاریخی.
 
-`کدام عملیات + روی کدام Mixer + با چند Batch`
+پیشنهاد redesign متغیرها و priority-slotها در:
 
-بعد Simulator تا Event بعدی جلو می‌رود و State جدید ساخته می‌شود.
+`docs/MODEL_FOUNDATION_DRAFT_FA.md`
 
-```text
-State(t)
-   |
-   v
-Feasible Action Generator
-   |
-   v
-Policy / Agent
-   |
-   v
-Apply Action + Simulate
-   |
-   v
-Next Decision Event -> State(t+1)
-```
+ثبت شده است. Simulator باید بعداً همان قرارداد operation/lot/state را reuse کند و implementation موازی و ناسازگار نسازد.
 
----
+## 2. State پیشنهادی
 
-## 2. چرا این معماری برای Replanning مناسب است
+### Mixer state
 
-خرابی، تأخیر مواد، Aging، پایان Priority یا تغییر Shift همگی فقط Event هستند.
+برای هر mixer:
 
-مثلاً اگر B برای دو ساعت خراب شود:
-
-`B unavailable until t + 2h`
-
-State تغییر می‌کند و در Decision Event بعدی Actionهای غیرمجاز دیگر تولید نمی‌شوند.
-
-بنابراین Replanning از نظر معماری همان Planning از یک State جدید است، نه یک الگوریتم جدا.
-
----
-
-## 3. State پیشنهادی
-
-### Mixer State
-
-برای A/B/C:
-
-- free/busy/down؛
-- current compound/job؛
+- free / busy / down؛
+- current operation/priority؛
+- quantity remaining؛
 - remaining processing time؛
 - previous compound؛
-- remaining shift capacity؛
-- current extension tier؛
-- known future downtime؛
-- frozen/committed work.
+- current availability block؛
+- extension usage؛
+- future downtime؛
+- committed/frozen state.
 
-### Inventory State
+### Inventory/WIP state
 
-برای هر Compound/Lot:
+برای هر physical/logical lot:
 
+- compound؛
 - quantity؛
-- usable quantity؛
-- age remaining؛
-- QC/hold status؛
-- expiry؛
-- stage/product provenance؛
-- reserved quantity.
+- product/stage provenance؛
+- age remaining / usable-after time؛
+- QC/hold/rejected state؛
+- reserved/free quantity؛
+- expiry/max-wait if applicable.
 
-### Demand State
+### Demand state
 
-برای هر Product:
+برای هر product/order/checkpoint:
 
-- remaining demand؛
-- due time؛
-- business priority؛
-- current shortage ratio؛
-- current/target coverage.
+- remaining quantity؛
+- due/checkpoint time؛
+- service class/business priority؛
+- current shortage؛
+- target coverage if approved.
 
-### Material State
+### Resource state
 
-- raw material readiness؛
-- weighing readiness؛
-- release times؛
-- blocked material/compound؛
-- pallet/storage availability when data exists.
+وقتی داده وجود داشته باشد:
 
-### Schedule State
+- weighing capacity/readiness؛
+- pallet/bin/storage؛
+- operator/skill؛
+- raw material/BOM؛
+- QC resource.
 
-- completed work؛
-- in-progress work؛
-- frozen future commitments؛
-- flexible future commitments؛
-- baseline schedule for stability metrics.
+## 3. Decision events
 
----
+Event-driven، نه second-by-second:
 
-## 4. Decision Events
+- mixer becomes free؛
+- priority/batch block completes؛
+- aging completes؛
+- material/QC releases؛
+- downtime begins/ends؛
+- demand checkpoint arrives؛
+- resource becomes available؛
+- freeze/commitment boundary changes.
 
-Simulator باید Event-driven باشد؛ نه اینکه ثانیه‌به‌ثانیه جلو برود.
+## 4. Action space
 
-نمونه Eventها:
+بعد از joint lot-sizing redesign، action طبیعی:
 
-- Mixer آزاد شد؛
-- Job تمام شد؛
-- Aging یک Lot کامل شد؛
-- Material آماده شد؛
-- Downtime شروع/تمام شد؛
-- Shift/Tier capacity تغییر کرد؛
-- Frozen commitment به نقطه اجرا رسید؛
-- Demand checkpoint رسید؛
-- pallet/storage resource آزاد شد.
+```text
+(mixer m, operation r, quantity q)
+```
 
-این رویکرد State Transition را کوچک‌تر و سرعت Simulation/Training را بیشتر می‌کند.
+با operation مثل `(product,stage)`، نه فقط compound؛ چون shared compound ممکن است provenance متفاوت داشته باشد.
 
----
+Candidate quantityها می‌توانند از این مجموعه ساخته شوند:
 
-## 5. Action Space
+- minimum lot؛
+- remaining service quantity؛
+- remaining checkpoint need؛
+- max feasible lot؛
+- quantity تا پرکردن availability block؛
+- quantity تا coverage target در صورت فعال بودن.
 
-Action پایه:
+## 5. Action masking
 
-`a_t = (mixer, compound_or_job, quantity)`
+Hard rules باید قبل از policy فیلتر شوند:
 
-نمونه:
+- eligibility؛
+- min/max lot؛
+- material flow/availability؛
+- WIP provenance؛
+- aging؛
+- downtime/calendar؛
+- fixed/running work؛
+- hard due در صورت فعال بودن؛
+- resource capacity؛
+- emergency enable/limits.
 
-- CJKUX روی C با 30 batch؛
-- BHLVX روی A با 11 batch؛
-- GIKUW روی B با 8 batch؛
-- Wait until next event؛
-- Extend shift to next tier (در صورت اجازه).
+Agent نباید مجبور شود violation hard constraint را با trial-and-error یاد بگیرد.
 
-### Action Masking
+## 6. Objective / reward
 
-Agent نباید مجبور شود Hard Constraint را یاد بگیرد.
+Reward weighted-sum ساده نباید جای contract عملیاتی را بگیرد.
 
-Action Generator فقط Actionهای feasible را ارائه می‌کند.
+Current software policy `hierarchical_v3` است، ولی ترتیب نهایی stageها هنوز نیاز به planner sign-off دارد. بنابراین RL فقط بعد از objective freeze شروع شود.
 
-یعنی موارد زیر قبل از Agent فیلتر می‌شوند:
+گزینه‌های آینده:
 
-- machine ineligible؛
-- material unavailable؛
-- batch limit violation؛
-- fixed/frozen conflict؛
-- insufficient capacity/window؛
-- precedence/aging impossible؛
-- disabled emergency routing.
+1. constrained/lexicographic policy optimization؛
+2. terminal ranking با full policy key؛
+3. multi-objective search با feasibility-first acceptance.
 
-این موضوع برای RL بسیار مهم است.
+## 7. چرا Simulator برای replanning مهم است
 
----
+مشکلاتی که APS فعلی هنوز aggregate می‌کند — running WIP، partial quantity، dynamic downtime، QC/aging event — در simulator می‌توانند state صریح باشند.
 
-## 6. مقدار Batch به‌عنوان Decision
+اما simulator **جای خالی مدل درست را پر نمی‌کند**. اگر material flow یا policy ambiguity غلط باشد، RL فقط همان خطا را سریع‌تر optimize می‌کند.
 
-برای هر `(mixer, compound/job)`، Action Generator باید حداکثر quantity feasible را محاسبه کند.
+## 8. Development order
 
-به‌جای Action Space بسیار بزرگ می‌توان quantity را discretize کرد:
+### Gate 0 — model contract
 
-- min lot؛
-- 25% max؛
-- 50% max؛
-- 75% max؛
-- max feasible؛
+قبل از simulator:
 
-یا Candidate quantityهای معنادار مثل:
+- Sets/Indices/Parameters/Variables freeze؛
+- joint lot/material semantics تصمیم‌گیری شود؛
+- WIP identity contract مشخص شود؛
+- objective hierarchy plant-approved شود.
 
-- remaining demand؛
-- lot cap؛
-- quantity لازم تا Coverage target؛
-- quantity لازم تا پرکردن Shift.
+### Phase 1 — deterministic event simulator
 
-این انتخاب باید با Benchmark بررسی شود.
+بدون RL؛ فقط state transition قابل تست.
 
----
+### Phase 2 — explainable greedy baseline
 
-## 7. Reward / Objective
+score/action rule قابل audit.
 
-Reward نباید یک weighted sum ساده باشد که Shortage را با KPIهای پایین‌تر قابل جبران کند.
+### Phase 3 — beam/look-ahead
 
-Policy باید semantics فعلی `hierarchical_v2` را حفظ کند.
+short rollout روی simulator.
 
-پیشنهاد برای RL:
+### Phase 4 — MCTS / deeper rollout
 
-### روش A — Reward shaping با Priority بسیار شدید
+اگر branching manageable باشد.
 
-ممکن است حساس و سخت‌کالیبره شود.
+### Phase 5 — RL
 
-### روش B — Constrained / lexicographic RL
+فقط بعد از deterministic parity و throughput benchmark.
 
-ترجیح داده می‌شود اگر ابزار/پیاده‌سازی اجازه دهد.
+## 9. Mandatory parity tests
 
-### روش C — Terminal ranking
+Simulator باید با APS core در tiny scenarios parity داشته باشد:
 
-Episodeها با همان lexicographic policy key فعلی رتبه‌بندی شوند و Agent از ranking/advantage مناسب یاد بگیرد.
-
-در هر صورت Demand Shortage و Fairness باید قبل از Coverage/Setup/Makespan باشند.
-
----
-
-## 8. Coverage در Simulator
-
-Simulator بهترین محل برای اضافه‌کردن Coverage است، چون State inventory و route flow را صریح نگه می‌دارد.
-
-Coverage reward باید فقط پس از کنترل Demand shortage فعال شود.
-
-پیشنهاد:
-
-- تا Demand: Utility زیاد؛
-- Demand تا Target Coverage: Utility مثبت ولی کوچک؛
-- بالاتر از Target: صفر یا penalty.
-
-ولی تولید surplus باید تمام upstream route و material/aging/storage را رعایت کند.
-
----
-
-## 9. Policyهای توسعه به‌ترتیب
-
-### Phase 1 — Deterministic Greedy
-
-یک score قابل توضیح برای Actionها:
-
-- shortage urgency؛
-- due slack؛
-- downstream starvation؛
+- processing duration؛
+- eligibility؛
 - setup؛
-- aging effect؛
-- emergency use؛
-- overtime؛
-- fairness.
+- min/max lot؛
+- route/material conservation؛
+- aging؛
+- calendar/downtime؛
+- fixed/running semantics؛
+- inventory conservation؛
+- service accounting؛
+- end-state validator.
 
-### Phase 2 — Look-ahead / Beam Search
+## 10. Benchmark suite
 
-چند Action اول را explore می‌کنیم و rollout کوتاه انجام می‌دهیم.
+هر policy روی یک frozen suite:
 
-### Phase 3 — MCTS / Rollout Search
+1. tiny exact instances؛
+2. current small/stress fixtures؛
+3. synthetic disruptions؛
+4. real historical days؛
+5. replan incidents with WIP.
 
-مناسب برای State/Action event-driven؛ به‌خصوص اگر Branching manageable باشد.
+KPIs:
 
-### Phase 4 — RL
-
-پس از تثبیت Environment و Reward/Objective.
-
-### Phase 5 — Hybrid RL + Search
-
-Agent candidate می‌دهد و Search/Validator اصلاح/بررسی می‌کند.
-
----
-
-## 10. Benchmark Strategy
-
-هر Policy باید روی یک Suite ثابت مقایسه شود:
-
-1. instanceهای کوچک که MILP exact جواب می‌دهد؛
-2. stress benchmark فعلی؛
-3. 42-day synthetic suite؛
-4. disruption/replanning suite؛
-5. historical plant replay وقتی داده آماده شد.
-
-KPIها:
-
-- shortage batches؛
-- max shortage ratio؛
+- service shortage by checkpoint؛
+- fairness؛
 - tardiness؛
-- overtime tier؛
-- emergency routing؛
-- heavy adjacency؛
+- overtime؛
+- emergency/contamination؛
 - setup؛
 - makespan؛
 - schedule stability؛
 - runtime؛
-- invalid action attempts؛
+- invalid-action leakage؛
 - validator errors.
 
----
+## 11. RL start condition
 
-## 11. نقش مدل فعلی در معماری جدید
+RL شروع نشود تا:
 
-### `core.py`
-Plant/domain logic.
+- state contract frozen؛
+- action contract frozen؛
+- deterministic transition tests executed؛
+- objective contract frozen؛
+- greedy baseline موجود؛
+- tiny cases با exact model مقایسه شده؛
+- environment throughput benchmark شده؛
+- real/synthetic scenario split برای train/validation/test مشخص شده.
 
-### Eligibility / duration / setup
-برای Action Masking و Transition استفاده می‌شوند.
-
-### MILP
-Oracle/benchmark روی instance کوچک.
-
-### Hybrid
-Baseline policy برای instance بزرگ.
-
-### Validator
-Safety net مستقل برای Episode/Schedule خروجی.
-
-### Synthetic suite
-Training/validation workload اولیه.
-
-در نتیجه توسعه Simulator نباید duplicate implementation از قوانین کارخانه بسازد.
-
----
-
-## 12. Interface پیشنهادی کد
+## 12. Current recommended path
 
 ```text
-banbury_aps/simulator/
-  state.py
-  events.py
-  actions.py
-  environment.py
-  transition.py
-  policies/
-    greedy.py
-    beam.py
-    mcts.py
-    rl_adapter.py
+v2.5 audit
+-> freeze model foundation
+-> joint variable lot/material model
+-> explicit WIP/resource state
+-> objective freeze
+-> deterministic simulator
+-> greedy
+-> beam/MCTS
+-> RL
 ```
-
-Interface پایه:
-
-```python
-state = env.reset(scenario)
-actions = env.feasible_actions()
-action = policy.select(state, actions)
-state, reward_info, done = env.step(action)
-```
-
-`reward_info` بهتر است تمام KPI components را جدا نگه دارد و فقط یک scalar مبهم برنگرداند.
-
----
-
-## 13. تست‌های لازم برای Simulator
-
-قبل از RL:
-
-- deterministic replay؛
-- no invalid action leakage؛
-- same duration as APS core؛
-- same eligibility؛
-- same setup؛
-- same aging؛
-- same fixed/freeze semantics؛
-- downtime events؛
-- inventory conservation؛
-- route conservation؛
-- end-of-episode validator pass؛
-- comparison with MILP on tiny instances.
-
----
-
-## 14. شرط شروع RL
-
-RL نباید شروع شود تا:
-
-- State contract freeze شود؛
-- Action contract freeze شود؛
-- Transition deterministic tests پاس شوند؛
-- hierarchical objective semantics freeze شود؛
-- greedy baseline وجود داشته باشد؛
-- small instances با MILP compare شوند؛
-- environment throughput برای training کافی باشد.
-
-در غیر این صورت رفتار بد Agent قابل نسبت‌دادن به Environment/Reward/Training نخواهد بود.
-
----
-
-## 15. نتیجه
-
-ایده Simulator/Agent برای این پروژه مناسب است، مخصوصاً برای Replanning، اما ارزش اصلی آن زمانی ایجاد می‌شود که قوانین کارخانه و Objective semantics در هسته فعلی ثابت باشند.
-
-مسیر توصیه‌شده:
-
-`APS v2.2 semantics -> Simulator -> Greedy -> Look-ahead/Beam -> MCTS -> RL`
 
 نه:
 
-`RL first -> سپس تلاش برای فهمیدن اینکه Reward و Environment درست بوده‌اند یا نه`.
+```text
+RL first -> بعد تلاش برای تشخیص اینکه environment/objective غلط بوده یا نه
+```
