@@ -1,6 +1,8 @@
 from pathlib import Path
 import sys
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -121,3 +123,47 @@ def test_direct_shortage_uses_canonical_job_quantity_not_output_row_payload():
     )
     assert shortage["direct_shortage_batches"] == 2.0
     assert shortage["total_service_shortage_batches"] == 2.0
+
+
+def test_schedule_aware_standalone_service_shortage_fails_without_canonical_jobs():
+    scenario = {
+        "demand_by_product": {"P1": 5, "P2": 5},
+        "usable_inventory": {"F": 5},
+    }
+    plant = {"routes": {"P1": ["F"], "P2": ["F"]}}
+
+    with pytest.raises(ValueError, match="schedule-aware service_shortage requires"):
+        service_shortage(
+            [],
+            scenario,
+            schedule=[{"job_id": "P2__F__L1", "product": "P2"}],
+            plant=plant,
+        )
+
+
+def test_partial_canonical_context_fails_instead_of_falling_back():
+    scenario = {"demand_by_product": {"P": 1}}
+    job = _final_job("P__F__L1", "P", "F", 1)
+
+    with pytest.raises(ValueError, match="canonical context is incomplete"):
+        service_shortage([], scenario, jobs_by_id={job.id: job})
+
+    with pytest.raises(ValueError, match="canonical context is incomplete"):
+        service_shortage([], scenario, plant={"routes": {"P": ["F"]}})
+
+
+def test_legacy_unscheduled_only_mode_remains_available_without_schedule():
+    scenario = {"demand_by_product": {"P": 10}}
+    shortage = service_shortage(
+        [
+            {
+                "job_id": "P__FINAL__L1",
+                "product": "P",
+                "qty": 3,
+                "is_service_job": True,
+            }
+        ],
+        scenario,
+    )
+    assert shortage["shortage_by_product"] == {"P": 3.0}
+    assert shortage["total_service_shortage_batches"] == 3.0
