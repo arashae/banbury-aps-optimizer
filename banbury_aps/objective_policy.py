@@ -78,18 +78,18 @@ def service_shortage(
 
     has_jobs = jobs_by_id is not None
     has_plant = plant is not None
-    if has_jobs != has_plant:
-        raise ValueError(
-            "service_shortage canonical context is incomplete: jobs_by_id and plant "
-            "must either both be supplied or both be omitted"
-        )
-
     canonical = has_jobs and has_plant
+
     if schedule is not None and not canonical:
         raise ValueError(
             "schedule-aware service_shortage requires jobs_by_id and plant so Final "
             "output, shared Final inventory, and Final-stage coefficients are "
             "accounted canonically"
+        )
+    if has_jobs != has_plant:
+        raise ValueError(
+            "service_shortage canonical context is incomplete: jobs_by_id and plant "
+            "must either both be supplied or both be omitted"
         )
 
     if canonical:
@@ -138,8 +138,6 @@ def service_shortage(
                 rework_short += qty
 
     if not canonical and schedule is None:
-        # Legacy standalone compatibility: infer routed loss only from explicitly
-        # marked unscheduled Final rows when no generated job universe is available.
         produced = {product: float(demand[product]) for product in demand}
         for row in unscheduled:
             product = str(row.get("product", ""))
@@ -194,7 +192,6 @@ def mark_service_jobs(
     unscheduled: Sequence[Mapping[str, Any]],
     jobs_by_id: Mapping[str, Any],
 ) -> List[Dict[str, Any]]:
-    """Backward-compatible annotation for callers using unscheduled rows alone."""
     out: List[Dict[str, Any]] = []
     for raw in unscheduled:
         row = dict(raw)
@@ -216,7 +213,6 @@ def mark_service_jobs(
 def _production_utility(
     shortage: Mapping[str, Any], scenario: Mapping[str, Any]
 ) -> Dict[str, float]:
-    """Piecewise-linear utility for output above promised demand."""
     policy = scenario.get("production_utility_policy", {})
     target = {
         str(product): int(qty)
@@ -355,12 +351,6 @@ def hierarchical_objective(
     *,
     overtime_cost: float = 0.0,
 ) -> ObjectiveAudit:
-    """Strict operational lexicographic policy.
-
-    1) customer shortage; 2) balance of shortages; 3) useful surplus output;
-    4+) time, shift and soft-policy costs. Later terms can never purchase worse
-    demand service, fairness, or production utility.
-    """
     marked = mark_service_jobs(unscheduled, jobs_by_id)
     shortage = service_shortage(
         marked, scenario, schedule, jobs_by_id, plant
