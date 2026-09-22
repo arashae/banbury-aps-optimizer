@@ -1,10 +1,28 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from math import ceil
+from math import ceil, isfinite
 from typing import Any, Dict, Mapping
 
 from .capacity_policy import expand_shift_tiers
+
+
+def _finite_float(value: Any, field: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be numeric, got {value!r}") from exc
+    if not isfinite(parsed):
+        raise ValueError(f"{field} must be finite, got {value!r}")
+    return parsed
+
+
+def _batch_int(value: Any, field: str) -> int:
+    parsed = _finite_float(value, field)
+    rounded = round(parsed)
+    if abs(parsed - rounded) > 1e-9:
+        raise ValueError(f"{field} must be an integer batch quantity, got {value!r}")
+    return int(rounded)
 
 
 def order_shared_inventory_consumers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
@@ -13,16 +31,18 @@ def order_shared_inventory_consumers(scenario: Mapping[str, Any]) -> Dict[str, A
     demand = dict(out.get("demand_by_product", {}))
     if not demand:
         return out
+
     priority = {
-        str(key): float(value)
+        str(key): _finite_float(value, f"product_priority[{key!r}]")
         for key, value in out.get("product_priority", {}).items()
     }
     dues = {
-        str(key): float(value)
+        str(key): _finite_float(value, f"due_by_product_sec[{key!r}]")
         for key, value in out.get("due_by_product_sec", {}).items()
     }
-    default_due = float(
-        out.get("default_due_sec", out.get("horizon_sec", 0))
+    default_due = _finite_float(
+        out.get("default_due_sec", out.get("horizon_sec", 0)),
+        "default_due_sec",
     )
     original_index = {
         str(product): idx for idx, product in enumerate(demand)
@@ -45,45 +65,59 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """Expand service demand to a finite, route-safe optional production target.
 
     Original customer demand is retained in ``_service_demand_by_product``. The
-    core route generator receives a larger *production target*, so every optional
-    Final lot is accompanied by its required upstream route, aging and precedence.
+    core route generator receives a larger production target, so optional Final
+    output is accompanied by its required upstream route, aging and precedence.
 
-    ``max_production_multiplier`` and ``max_production_by_product`` are genuine
-    upper bounds. ``target_surplus_by_product`` controls the high-value utility
-    band inside that bound; it must never silently enlarge the configured cap.
-
-    Current generator contract: optional surplus requires ``allow_unmet: true``.
-    With ``allow_unmet: false`` every expanded lot would become mandatory, turning
-    capacity-filling output into hard customer demand. Fail fast instead.
-
-    Current objective contract also defines surplus utility only for products with
-    positive customer demand. Positive stock-building targets for a zero-demand
-    product are rejected until a separate inventory-building utility is modeled.
-
-    The function is intentionally idempotent. Already-prepared scenarios are still
-    fully revalidated, including the stored expanded target, before being returned.
+    The function is intentionally idempotent. A scenario carrying the internal
+    ``_service_demand_by_product`` marker is treated as already prepared and its
+    public production target must still agree with the active policy.
     """
     out = deepcopy(dict(scenario))
-    policy = dict(out.get("production_utility_policy", {}))
+    raw_policy = out.get("production_utility_policy", {}) or {}
+    if not isinstance(raw_policy, Mapping):
+        raise ValueError("production_utility_policy must be a mapping")
+    policy = dict(raw_policy)
     enabled = bool(policy.get("enabled", False))
     already_prepared = "_service_demand_by_product" in out
+
     service_source = out.get(
         "_service_demand_by_product", out.get("demand_by_product", {})
     )
+    if not isinstance(service_source, Mapping):
+        raise ValueError("demand_by_product must be a mapping")
     service = {
-        str(product): int(qty) for product, qty in service_source.items()
+        str(product): _batch_int(qty, f"demand_by_product[{product!r}]")
+        for product, qty in service_source.items()
     }
     out["_service_demand_by_product"] = service
 
     if not enabled:
-        # Both the exact model and the independent policy audit read the same
-        # prepared scenario. Zero the marginal utility explicitly so a disabled
-        # policy cannot report/optimize utility merely because usable Final stock
-        # already exceeds service demand.
+        if already_prepared:
+            current_target_source = out.get("demand_by_product", {})
+            if not isinstance(current_target_source, Mapping):
+                raise ValueError("demand_by_product must be a mapping")
+            current_target = {
+                str(product): _batch_int(
+                    qty, f"demand_by_product[{product!r}]"
+                )
+                for product, qty in current_target_source.items()
+            }
+            if current_target != service:
+                raise ValueError(
+                    "Prepared scenario is inconsistent: production utility is "
+                    "disabled but demand_by_product differs from the stored "
+                    "_service_demand_by_product. Re-prepare from the raw scenario "
+                    "instead of mutating internal prepared fields."
+                )
+
+        # Both exact and audit layers read the same prepared scenario. Explicitly
+        # zero marginal utility so disabled production utility cannot value usable
+        # Final stock or accidental surplus.
         policy["enabled"] = False
         policy["surplus_to_target_value"] = 0.0
         policy["surplus_beyond_target_value"] = 0.0
         out["production_utility_policy"] = policy
+        out["demand_by_product"] = dict(service)
         return out
 
     if not bool(out.get("allow_unmet", True)):
@@ -94,23 +128,39 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
             "first stages protect customer service before surplus utility."
         )
 
-    multiplier = float(policy.get("max_production_multiplier", 1.0))
+    multiplier = _finite_float(
+        policy.get("max_production_multiplier", 1.0),
+        "production_utility_policy.max_production_multiplier",
+    )
     if multiplier < 1.0:
         raise ValueError(
             "production_utility_policy.max_production_multiplier must be >= 1"
         )
 
+    explicit_raw = policy.get("max_production_by_product", {}) or {}
+    target_raw = policy.get("target_surplus_by_product", {}) or {}
+    if not isinstance(explicit_raw, Mapping):
+        raise ValueError(
+            "production_utility_policy.max_production_by_product must be a mapping"
+        )
+    if not isinstance(target_raw, Mapping):
+        raise ValueError(
+            "production_utility_policy.target_surplus_by_product must be a mapping"
+        )
+
     explicit = {
-        str(product): int(qty)
-        for product, qty in policy.get(
-            "max_production_by_product", {}
-        ).items()
+        str(product): _batch_int(
+            qty,
+            f"production_utility_policy.max_production_by_product[{product!r}]",
+        )
+        for product, qty in explicit_raw.items()
     }
     target_surplus = {
-        str(product): int(qty)
-        for product, qty in policy.get(
-            "target_surplus_by_product", {}
-        ).items()
+        str(product): _batch_int(
+            qty,
+            f"production_utility_policy.target_surplus_by_product[{product!r}]",
+        )
+        for product, qty in target_raw.items()
     }
 
     if any(quantity < 0 for quantity in explicit.values()):
@@ -146,13 +196,22 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
             + ", ".join(unsupported_zero_demand)
         )
 
-    alpha = float(policy.get("surplus_to_target_value", 0.25))
-    beta = float(policy.get("surplus_beyond_target_value", 0.05))
+    alpha = _finite_float(
+        policy.get("surplus_to_target_value", 0.25),
+        "production_utility_policy.surplus_to_target_value",
+    )
+    beta = _finite_float(
+        policy.get("surplus_beyond_target_value", 0.05),
+        "production_utility_policy.surplus_beyond_target_value",
+    )
     if beta < 0 or alpha < beta:
         raise ValueError(
             "production_utility_policy requires "
             "surplus_to_target_value >= surplus_beyond_target_value >= 0"
         )
+    policy["surplus_to_target_value"] = alpha
+    policy["surplus_beyond_target_value"] = beta
+    policy["max_production_multiplier"] = multiplier
 
     expanded: Dict[str, int] = {}
     for product, demand in service.items():
@@ -175,9 +234,14 @@ def _add_route_safe_surplus_lots(scenario: Mapping[str, Any]) -> Dict[str, Any]:
         expanded[product] = cap
 
     if already_prepared:
+        current_target_source = out.get("demand_by_product", {})
+        if not isinstance(current_target_source, Mapping):
+            raise ValueError("demand_by_product must be a mapping")
         current_target = {
-            str(product): int(qty)
-            for product, qty in out.get("demand_by_product", {}).items()
+            str(product): _batch_int(
+                qty, f"demand_by_product[{product!r}]"
+            )
+            for product, qty in current_target_source.items()
         }
         if current_target != expanded:
             raise ValueError(
