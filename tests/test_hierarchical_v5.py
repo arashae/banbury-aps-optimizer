@@ -29,7 +29,7 @@ def test_auto_small_hierarchical_case_uses_exact_v5_and_proves_all_stages():
     assert result.kpis["engine"] == "highs_lexicographic_v5"
     assert result.kpis["lexicographic_optimal"] is True
     stages = result.kpis["lexicographic_stages"]
-    assert [row["name"] for row in stages] == [
+    expected_stage_names = [
         "total_service_shortage_batches",
         "max_shortage_ratio",
         "negative_production_utility",
@@ -44,11 +44,42 @@ def test_auto_small_hierarchical_case_uses_exact_v5_and_proves_all_stages():
         "sequence_setup_sec",
         "makespan_sec",
     ]
+    assert [row["name"] for row in stages] == expected_stage_names
     assert all(row["proven_optimal"] for row in stages)
     assert result.kpis["solver_selection"]["selected_engine"] == (
         "highs_lexicographic_v5"
     )
     assert result.kpis["validation"]["valid"]
+
+    # The exact model and the independent post-solve policy audit must describe the
+    # same 13-dimensional objective. Stage fixing permits only tiny numerical drift.
+    stage_by_name = {row["name"]: row for row in stages}
+    policy = result.kpis["policy_objective"]
+    exact_to_audit = {
+        "total_service_shortage_batches": float(
+            policy["total_service_shortage_batches"]
+        ),
+        "max_shortage_ratio": float(policy["max_shortage_ratio"]),
+        "negative_production_utility": -float(policy["production_utility"]),
+        "total_tardiness_sec": float(policy["total_tardiness_sec"]),
+        "extension_cost": float(policy["overtime_cost"]),
+        "emergency_batches": float(policy["emergency_batches"]),
+        "c_contamination_batches": float(policy["c_contamination_batches"]),
+        "weighing_relief_violations": float(
+            policy["weighing_relief_violations"]
+        ),
+        "heavy_adjacencies": float(policy["heavy_adjacencies"]),
+        "baseline_machine_changes": float(policy["baseline_machine_changes"]),
+        "baseline_start_deviation_sec": float(
+            policy["baseline_start_deviation_sec"]
+        ),
+        "sequence_setup_sec": float(policy["sequence_setup_sec"]),
+        "makespan_sec": float(policy["makespan_sec"]),
+    }
+    for name, audited_value in exact_to_audit.items():
+        assert stage_by_name[name]["objective_value"] == pytest.approx(
+            audited_value, abs=1e-4
+        ), name
 
 
 def test_explicit_milp_accepts_route_safe_production_utility_under_v5():
