@@ -1,143 +1,120 @@
-# Source Traceability
+# Source Traceability — current v2.5 line
 
-This document maps the supplied project material to model/configuration decisions. It is intended to make it possible to answer: **Where did this rule come from, and where is it implemented?**
+این سند مشخص می‌کند هر rule از کجا آمده و در کجا پیاده‌سازی شده است. اصل مهم: **کد جدید به‌تنهایی plant fact جدید تولید نمی‌کند.** هرجا implementation از source قدیمی عمومی‌تر/سخت‌گیرانه‌تر شده، تفاوت باید صریح بماند تا factory sign-off بگیریم.
 
-When supplied sources conflict, or when code has evolved beyond what a source explicitly states, the difference is not silently reconciled; it is recorded in `DATA_ISSUES.md` and the selected provisional interpretation is explicit.
+## 1. Traceability matrix
 
----
+| Source / موضوع | تفسیر فعلی | محل implementation/config | وضعیت |
+|---|---|---|---|
+| Mixerهای A/B/C | machine set صریح | `plant.yaml: machines` | implemented |
+| route چندمرحله‌ای | ordered product-stage route | `plant.yaml: routes`, `core.py` | implemented |
+| route-stage coefficients | final-equivalent conversion | `route_stage_coefficients` | implemented؛ بعضی نسبت‌ها نیاز به plant sign-off |
+| aging | lag بین stageها | compound `age_after_sec`, precedence | implemented |
+| per-machine mix time | heterogeneous processing | `compounds.*.mix_sec` | implemented؛ بعضی fallbackها unresolved |
+| Final روی A ممنوع | hard eligibility | `eligible_machines` | implemented |
+| BHLVX فقط A | hard eligibility | `eligible_machines` | implemented |
+| C normal/rework rules | machine eligibility policy | `c_normal_compounds`, `c_line_rework_compounds` | implemented |
+| BINVX emergency روی C | explicit scenario switch | `allow_emergency_binvx_on_c` | implemented |
+| line-rework emergency روی B | explicit scenario switch | `allow_emergency_line_rework_on_b` | implemented |
+| priority max batch | hard upper lot-size cap | `max_batches_per_priority`, `lot_limit` | implemented |
+| min/max batch per job | bounded adaptive lot sizing | `lot_sizing_policy`, `lot_sizing.py` | implemented as pre-scheduling exact partition; **not joint MILP** |
+| touching capacity windows | continuous capacity when no priced extension tiers | `continuous_capacity_windows`, `preprocess.py` | implemented |
+| downtime | subtraction from availability | `machine_downtime`, `effective_shifts` | implemented |
+| 420/440/460/480 | optional extension tiers | `shift_extension_policy` | implemented; costs provisional |
+| sequence cleaning/setup | transition capacity | `machine_duration`, `transition_setup` | implemented; matrix calibration pending |
+| special Final spacing | precedence/separation | special final rules | implemented |
+| shared intermediate inventory | deterministic priority/due allocation | scenario preparation + route generation | implemented policy, **not joint allocation optimization** |
+| shared positive Final inventory | one physical stock pool credited once | `service_accounting.py`, exact v5, heuristic service priority, audit | **native parity implemented** |
+| non-unit Final coefficient | final-equivalent conversion | same accounting path | **native parity implemented** |
+| material/weighing readiness | release-time abstraction | `release_by_compound_sec` | implemented abstraction only |
+| blocked material | hard unavailable compound | `blocked_compounds` | implemented |
+| daily/end-of-day demand | current demand scope | `demand_by_product`, due fields | implemented; no explicit intra-day checkpoint model yet |
+| baseline/freeze | committed work preservation | `baseline_schedule`, `freeze_until_sec`, `fixed_jobs` | implemented |
+| in-progress partial WIP | running state with qty remaining | — | **not yet modeled explicitly** |
+| line rework 30% | cap relative to mapped main compound state | `line_rework_daily_fraction` | implemented provisionally; source conflict unresolved |
+| Heavy/Master-2 relief | stateful sequence policy | v3 exact/audit/search logic | implementation exists; **machine scope/semi-heavy semantics unresolved** |
+| service-first lexicographic policy | shortage/fairness dominate lower KPIs | `objective_policy.py`, `milp_v5.py` | implemented; final policy order still needs planner sign-off |
+| route-safe surplus | optional full-route production expansion | `production_utility_policy`, scenario preparation | implemented, but quantity universe is still pre-generated |
+| exact hierarchical solve | staged exact MILPs | `milp_v5.py` | implemented |
+| large-case hierarchical search | candidate portfolio + local/pair/LNS | `optimizer.py`, search modules | implemented |
+| explicit hierarchical heuristic restart ranking | each restart evaluated by v3 key | `optimizer.py` | implemented in v2.5; legacy scalar no longer selects winner for hierarchical explicit heuristic |
 
-## 1. Main supplied project sources
+## 2. Important source conflicts still open
 
-The model was built from the supplied project package, including documents covering:
+موارد زیر plant/data decision هستند و با refactor کد حل نمی‌شوند:
 
-- Banbury planning constraints and program-presentation rules;
-- compound characteristics, machine processing times and daily consumption figures;
-- answers to supplementary data questions;
-- compound production stages/routes and aging requirements;
-- project proposal/objective description;
-- presentation material;
-- Excel parameter/constraint workbook;
-- later objective-function note discussing shortage, coverage, soft constraints and shift-time cost.
+- CIKUX/DIKUX priority cap: 20 یا 30؛
+- routine Master scope روی B؛
+- missing C-specific processing times برای بعضی line reworkها؛
+- تفسیر دقیق BHLVX route ratios؛
+- 30% rework rule در برابر مثال عددی ناسازگار؛
+- daily GJKVW demand نامطمئن؛
+- parent mapping برای ZITVW؛
+- inter-batch gapهای دقیق؛
+- هزینه واقعی extension tiers؛
+- Heavy/Master-2 machine scope و semi-heavy semantics؛
+- emergency routing limits/approval semantics در صورت وجود.
 
-The repository configuration/code is the executable implementation. Source documents remain the evidence/rationale for plant-specific rules; code evolution is not proof that a changed plant rule is factual.
+مرجع backlog:
 
----
+`docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
 
-## 2. Traceability matrix
+## 3. مواردی که قبلاً pending بودند ولی اکنون بسته شده‌اند
 
-| Source topic | Model interpretation | Implementation / config |
-|---|---|---|
-| Three Banbury mixers A/B/C | explicit machine set | `plant.yaml: machines` |
-| Priority is a production lot/job | demand split into executable priorities | `core.py`, lot splitting |
-| Multi-stage compound routes | ordered technology route | `plant.yaml: routes` |
-| 8h aging on routine stages | lag between upstream completion and downstream start | compound `age_after_sec`, precedence constraints |
-| Processing time by compound/mixer | machine-dependent duration | `plant.yaml: compounds.*.mix_sec` |
-| Final not on A | hard eligibility | eligibility policy |
-| BHLVX only A | hard eligibility | eligibility policy |
-| C normal/rework compound restrictions | machine policy | `rules.c_normal_compounds`, `c_line_rework_compounds` |
-| Emergency BINVX on C | explicit switch, not default eligibility | scenario emergency flag |
-| Emergency line-rework on B | explicit switch | scenario emergency flag |
-| Final max 60 / special max 8 | lot-size generation limits | `rules.*max_batches_per_priority` |
-| BHLVX max 11 | lot-size limit | `rules.max_batches_per_priority.BHLVX` |
-| CIKUX/DIKUX 20 vs older 30 note | provisional 20 with documented conflict | `plant.yaml`, `DATA_ISSUES.md` |
-| Special 120-min separation | precedence/separation between generated priorities | `special_final_*` rules |
-| Cleaning rules | embedded and transition setup capacity | `machine_duration`, `transition_setup` |
-| Avoid heavy/semi-heavy consecutively on A | supplied source is A-specific; current v3 Heavy/Master-2 state scope is under reconciliation and must not be inferred as plant-confirmed global policy | `avoid_consecutive_on_A`, `weighing_*`, `DATA_ISSUES.md` |
-| Master-2 relief between heavy work | later implementation interpretation built on weighing policy; exact machine scope/semi-heavy participation still requires plant confirmation | `weighing_heavy_masters`, v3 sequence-state logic, `DATA_ISSUES.md` |
-| Line rework 30% rule | capped requested rework when parent mapping exists | `line_rework_daily_fraction` |
-| Shared BHLVX consumption ratios | route-stage coefficients | `route_stage_coefficients` |
-| Material/weighing readiness | release-time abstraction | `release_by_compound_sec` |
-| Machine unavailable periods | downtime subtraction from calendar | `machine_downtime`, preprocessing |
-| Two-hour/current-plan freeze concept | baseline/fixed jobs / freeze horizon | `baseline_schedule`, `freeze_until_sec`, `fixed_jobs` |
-| Daily/end-of-day demand | current demand scope | `demand_by_product`, due times |
-| Shift-level demand considered future | not currently a hard checkpoint | documented scope |
-| 420/440/460/480 minutes | optional capacity extension tiers | `shift_extension_policy`, capacity/exact policy modules |
-| Higher shift length should cost more | tier cost KPI/objective stage | shift extension policy |
-| Balance deviations/shortages across compounds | normalized shortage fairness | `objective_policy.py`, MILP v5 |
-| Shortage should dominate surplus/secondary benefit | strict lexicographic service-first policy | `hierarchical_v3` |
-| Surplus up to a coverage target may have positive value | implemented only through finite route-safe production expansion after service/fairness; coefficients/target remain provisional | `production_utility_policy`, scenario preparation, v5/audit |
-| Some restrictions can be soft | hard/soft policy separation | operational objective and emergency/sequence penalties |
-| Exact hierarchy rather than one weighted scalar | current research/engineering implementation; not a new plant fact | MILP v5 staged lexicographic solve |
+دو edge domain زیر دیگر نباید در docs به‌عنوان unsupported/guarded معرفی شوند:
 
----
+1. **shared positive Final inventory across multiple demanded products**؛
+2. **non-unit Final-stage route coefficient**.
 
-## 3. Source conflicts intentionally preserved
+اکنون generation/accounting، exact v5، heuristic service-critical logic و independent objective audit از تعریف final-equivalent مشترک استفاده می‌کنند. Regression tests مربوط نیز در repository وجود دارند.
 
-Important unresolved/conflicting points are maintained in `DATA_ISSUES.md`, including:
+این بند فقط به معنی parity نرم‌افزاری است؛ allocation موجودی مشترک هنوز joint optimization نیست.
 
-- 20 vs 30 batch cap for CIKUX/DIKUX;
-- scope of routine Master production on B;
-- missing C-specific times for some line rework;
-- exact BHLVX ratio interpretation;
-- written 30% rework rule vs conflicting numerical example;
-- missing/uncertain daily GJKVW demand in supplied table;
-- unknown parent for ZITVW;
-- missing detailed inter-batch times;
-- uncalibrated 440/460/480 shift-extension costs;
-- exact machine scope and semi-heavy interpretation of the Heavy/Master-2 weighing rule;
-- whether hard due dates require a future native heuristic implementation or remain exact-only operationally.
+## 4. تغییرات v2.5 که plant fact جدید نیستند
 
-These must be resolved from plant owners before autonomous production use when they affect the actual operating domain.
+این‌ها تصمیم engineering/modeling هستند، نه ادعای جدید درباره کارخانه:
 
----
+- exact staged lexicographic v5؛
+- continuous merging of touching windows وقتی extension pricing خاموش است؛
+- bounded adaptive lot partition قبل از solve؛
+- policy-native restart ranking برای explicit hierarchical heuristic؛
+- independent validation hardening؛
+- runtime/capacity instrumentation.
 
-## 4. Objective-note traceability
+برای تبدیل هرکدام به policy تولید، planner/process owner باید contract عملیاتی را تأیید کند.
 
-The later objective note presents three broad alternatives for demand/surplus handling:
+## 5. Proposed next-model contract
 
-1. penalize deviation from demand with shortage more costly than surplus;
-2. reward surplus up to approximately two coverage periods and penalize after;
-3. continue rewarding production after the coverage point to encourage maximum Banbury utilization.
+برای redesign joint، پیش‌نویس فعلی پیشنهاد می‌کند واحد هویتی operation باشد، نه فقط compound:
 
-It also discusses balancing shortages among compounds, modeling some restrictions as soft constraints, and adding cost for longer shift-time options.
+`r = (product, stage)`
 
-The repository does **not** collapse those ideas into one weighted scalar. Current `hierarchical_v3` uses a stricter operational interpretation:
+و quantity variable اصلی:
 
-1. customer-facing shortage first;
-2. normalized shortage fairness second;
-3. only then finite, route-safe surplus utility;
-4. tardiness, shift-extension and lower operational/stability/setup/makespan terms afterward.
+`Q[r,k,m]`
 
-Route-safe surplus is generated through the ordinary full route, so upstream work/aging/precedence are preserved. Utility coefficients and coverage targets are still provisional until calibrated with the plant.
+باشد؛ همراه activation/assignment، start/end، window و sequence variables. دلیل اصلی این است که compound مشترک به‌تنهایی provenance، due و route stage را حفظ نمی‌کند.
 
-The 2026-09-22 audit also identified two service-accounting edge domains—shared positive Final inventory across products and non-unit Final-stage coefficients—where the independent audit is correct but native exact/heuristic parity is still pending. Public solver entry points fail fast for those domains until the implementation is unified.
+این فقط proposal جلسه است و هنوز implementation فعلی را جایگزین نکرده است. مرجع:
 
-See `OBJECTIVE_POLICY_V22.md` and `AUDIT_PROGRESS_2026_09_22_FA.md`.
+`docs/MODEL_FOUNDATION_DRAFT_FA.md`
 
----
+## 6. Literature rule
 
-## 5. Literature traceability
+Literature برای design context استفاده می‌شود، نه برای overwrite کردن ruleهای کارخانه. هر الگوریتم/مدل خارجی باید روی همان plant semantics و frozen scenarioها مقایسه شود.
 
-The external literature review is documented separately in `LITERATURE.md`. Literature is used to support modeling/algorithm-design context, not to overwrite plant-specific operating rules.
+مرجع: `docs/LITERATURE.md`.
 
-Plant documents always control plant-specific eligibility, timing and route assumptions unless explicitly superseded by confirmed factory data.
+## 7. Maintenance rule
 
----
+برای اضافه/تغییر هر operational rule:
 
-## 6. Implementation-vs-source rule
+1. source/owner مشخص شود یا صریحاً engineering assumption نام‌گذاری شود؛
+2. unit و domain ثبت شود؛
+3. config/model change انجام شود؛
+4. regression test اضافه شود؛
+5. validator/audit parity بررسی شود؛
+6. این فایل و `DATA_ISSUES.md`/backlog به‌روزرسانی شوند؛
+7. اگر runtime را تغییر می‌دهد benchmark profile اضافه شود.
 
-A software feature may be stricter, safer or more general than the original note. That does not automatically make the broader interpretation a plant fact.
-
-In particular:
-
-- validator/preflight hardening is an engineering safety choice;
-- exact lexicographic proof machinery is a solver-design choice;
-- phase-admission wall budgeting is an operational-compute choice;
-- a broader Heavy/Master-2 scope requires plant evidence before it can be treated as an authoritative production rule.
-
-Where implementation and source scope differ, `DATA_ISSUES.md` must remain explicit until confirmed.
-
----
-
-## 7. Traceability maintenance rule
-
-When adding a new rule:
-
-1. identify the plant/source basis or mark it as a research/engineering assumption;
-2. document units and owner;
-3. add/modify configuration or code;
-4. add regression/validation coverage;
-5. update this file and `DATA_ISSUES.md` if provisional;
-6. update `MODEL.md` if semantics change.
-
-No operational rule should exist only in conversation history or a code comment.
+هیچ rule مهمی نباید فقط در conversation history یا comment کد باقی بماند.
