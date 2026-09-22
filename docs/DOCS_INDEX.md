@@ -2,6 +2,14 @@
 
 This file is the entry point for repository documentation and identifies the current authoritative sources for model, objective, solver and deployment semantics.
 
+## Current audit / remediation status — 2026-09-22
+
+The active engineering ledger for the present branch is:
+
+- [Current audit progress and remaining work (فارسی)](AUDIT_PROGRESS_2026_09_22_FA.md)
+
+It records the fixes already committed, temporary safety guards, current CI evidence and the remaining P0/P1/P2 work. It is a progress ledger, not a replacement for the authoritative model/objective/solver specifications below.
+
 ## Historical correctness audit — 2026-09-18
 
 The September 18 audit and remediation remain useful historical records:
@@ -18,6 +26,7 @@ They describe defects/fixes at that point in repository history. They do **not**
 | What problem/model is currently implemented? | `MODEL.md`, `MODEL_FA.md` |
 | What is the current operational objective? | `OBJECTIVE_POLICY_V22.md` (filename retained; content is v3) |
 | How do exact v5 and large-instance search work? | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
+| What was fixed in the current audit and what remains? | `AUDIT_PROGRESS_2026_09_22_FA.md` |
 | How is the code structured? | `ARCHITECTURE.md` |
 | Which config field controls what? | `CONFIGURATION.md` |
 | Which data must be collected from the plant? | `DATA_REQUIREMENTS_FA.md` |
@@ -52,7 +61,7 @@ Use these sources in this order when resolving disagreement:
 8. **Plant data acquisition:** `DATA_REQUIREMENTS_FA.md`
 9. **Production release gate:** `DEPLOYMENT_CHECKLIST.md`
 
-Historical benchmark/audit documents never override current model semantics.
+`AUDIT_PROGRESS_2026_09_22_FA.md` records implementation/remediation status and known open work. Historical benchmark/audit documents never override current model semantics.
 
 ---
 
@@ -70,12 +79,15 @@ The operational tuple is service shortage → shortage fairness → route-safe p
 
 Small/medium hierarchical instances can use staged **MILP v5**. It fixes each proved lexicographic stage before solving the next one.
 
-- `OPTIMAL_LEXICOGRAPHIC` = every stage proved under configured proof criteria.
+- `OPTIMAL_LEXICOGRAPHIC` = every stage reached exact proof under the strict criterion, including when approximate closure was merely permitted but not needed.
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` = every stage closed only under an explicitly permitted approximate criterion; exact optimality is not claimed.
 - `LEXICOGRAPHIC_LIMIT_REACHED` = valid incumbent/partial proof only.
 
 ### Large-instance operational mode
 
 Large cases use hierarchical multi-start gap insertion followed by policy-native relocation/cross-machine search, policy-native pair swaps and optional policy-safe LNS.
+
+The hierarchical portfolio now shares one `solver_time_limit_sec` **phase-admission budget**. A phase already admitted is allowed to finish atomically; any overrun is recorded. This is not yet a preemptive hard deadline inside an individual local/LNS phase.
 
 ### Frozen legacy benchmark mode
 
@@ -91,8 +103,12 @@ MILP v4 remains frozen for reproducibility. Its `OPTIMAL` status proves only the
 
 - Route-safe surplus generation currently requires `allow_unmet: true`; otherwise scenario preparation fails fast so optional surplus cannot silently become mandatory demand.
 - Shift-extension tiers share one validated definition across exact and heuristic accounting: zero-cost regular tier, increasing unique extension sizes and nondecreasing costs.
-- Exact service accounting enforces true shortage-vs-surplus complementarity per product; a product cannot simultaneously carry both in the v5 model.
-- Every returned plan must pass the independent validator before operational release.
+- Public scenario/preflight parsing rejects malformed, non-finite and fractional batch/control values instead of silently truncating or propagating them.
+- The independent validator rejects malformed/non-finite output rows, duplicate scheduled/unscheduled IDs and canonical identity/timing/accounting mismatches.
+- `hard_due_dates: true` is currently an exact-feasibility contract: explicit heuristic/hybrid entry points fail fast and `engine: auto` routes the scenario to exact MILP. Native hard-due heuristic support is still open work.
+- Canonical policy auditing correctly handles shared Final inventory and non-unit Final-stage coefficients. **Native exact/heuristic service accounting for those two edge domains is not yet implemented**, so public solve paths currently fail fast rather than silently optimize the wrong service balance. See `AUDIT_PROGRESS_2026_09_22_FA.md`.
+- A solver failure keeps its solver status; `VALIDATION_FAILED` is reserved for a solver-success candidate rejected by the independent validator.
+- Every solver-success plan must pass the independent validator before operational release.
 
 ---
 
@@ -102,26 +118,28 @@ MILP v4 remains frozen for reproducibility. Its `OPTIMAL` status proves only the
 2. `MODEL.md`
 3. `OBJECTIVE_POLICY_V22.md`
 4. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-5. `ARCHITECTURE.md`
-6. `CONFIGURATION.md`
-7. `VALIDATION.md`
-8. `BENCHMARKS.md`
-9. `DATA_ISSUES.md`
-10. `DATA_REQUIREMENTS_FA.md`
-11. `DEPLOYMENT_CHECKLIST.md`
+5. `AUDIT_PROGRESS_2026_09_22_FA.md`
+6. `ARCHITECTURE.md`
+7. `CONFIGURATION.md`
+8. `VALIDATION.md`
+9. `BENCHMARKS.md`
+10. `DATA_ISSUES.md`
+11. `DATA_REQUIREMENTS_FA.md`
+12. `DEPLOYMENT_CHECKLIST.md`
 
 ## Recommended reading order — Persian project/plant team
 
 1. `MODEL_FA.md`
 2. `OBJECTIVE_POLICY_V22.md`
 3. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
-4. `DATA_REQUIREMENTS_FA.md`
-5. `DATA_ISSUES.md`
-6. `OPERATIONS.md`
-7. `VALIDATION.md`
-8. `DEPLOYMENT_CHECKLIST.md`
-9. `SYNTHETIC_BACKTESTING_FA.md`
-10. `SIMULATOR_AGENT_ROADMAP_FA.md`
+4. `AUDIT_PROGRESS_2026_09_22_FA.md`
+5. `DATA_REQUIREMENTS_FA.md`
+6. `DATA_ISSUES.md`
+7. `OPERATIONS.md`
+8. `VALIDATION.md`
+9. `DEPLOYMENT_CHECKLIST.md`
+10. `SYNTHETIC_BACKTESTING_FA.md`
+11. `SIMULATOR_AGENT_ROADMAP_FA.md`
 
 ---
 
@@ -131,11 +149,15 @@ Frozen example scenarios may intentionally retain `legacy_weighted` so historica
 
 Never compare engine-native scalar objective values across different objective modes. Hierarchical plans are compared by their lexicographic policy key and, for exact v5, by the per-stage proof ledger.
 
+The benchmark runner uses the validation already embedded by `solve_auto`; it does not run the full independent validator a second time and inflate the reported wall time.
+
 ---
 
 ## Test/CI reporting rule
 
-Do not infer a test pass from a solver implementation or from a GitHub workflow that failed before executing visible steps. A hosted run with `steps=null`/no logs is an infrastructure failure, not pytest evidence.
+Do not infer a test pass from a solver implementation or from a GitHub workflow that failed before executing visible steps. A hosted run with `steps=[]`/`steps=null`, no runner allocation and no test log is an infrastructure failure, not pytest evidence.
+
+At the 2026-09-22 audit snapshot, the latest observed hosted run on the audited branch failed before any workflow step was created (`runner_id=0`). Therefore the repository must not claim a current full-suite pass until pytest actually executes on a trusted runner.
 
 When reporting current regression status, cite an actually executed trusted test run and its commit. Historical audit test counts remain historical evidence only.
 
