@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import time
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -88,11 +89,7 @@ def _annotate_policy_objective(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> Tuple[float, ...]:
-    """Attach the operational key only to an actual solver incumbent.
-
-    A failed solve must sort after every successful candidate, but an empty/failed
-    result is not a schedule and must not be given a fabricated policy objective.
-    """
+    """Attach the operational key only to an actual solver incumbent."""
     if not result.success:
         result.kpis["policy_objective"] = {
             "available": False,
@@ -143,7 +140,24 @@ def _legacy_hybrid_with_local_search(
 def _hierarchical_hybrid(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> SolveResult:
-    """Generate diverse feasible candidates and improve them with one v3 policy."""
+    """Generate/improve v3 candidates under one shared phase-admission budget.
+
+    A phase already in progress is allowed to finish so it cannot leave a partial
+    schedule state. Once the shared wall-clock budget is exhausted, no additional
+    candidate or improvement phase is admitted. Any overrun by the final admitted
+    phase is recorded explicitly.
+    """
+    portfolio_started = time.perf_counter()
+    wall_budget = max(
+        0.01, float(scenario.get("solver_time_limit_sec", 120.0))
+    )
+
+    def elapsed() -> float:
+        return time.perf_counter() - portfolio_started
+
+    def can_admit() -> bool:
+        return elapsed() < wall_budget
+
     base_seed = int(scenario.get("heuristic_seed", 1405))
     candidate_runs = max(
         1, int(scenario.get("hierarchical_candidate_runs", 12))
@@ -156,17 +170,22 @@ def _hierarchical_hybrid(
     best: SolveResult | None = None
     best_key: Tuple[float, ...] | None = None
     candidate_meta = []
+    phase_log = []
 
     for sample in range(total_candidates):
+        # Always admit candidate zero so the portfolio attempts to produce at least
+        # one incumbent, even with an extremely small configured budget.
+        if sample > 0 and not can_admit():
+            break
+        phase_started = time.perf_counter()
         candidate_scenario = deepcopy(scenario)
-        candidate_scenario["heuristic_seed"] = (
-            base_seed + 104729 * sample
-        )
+        candidate_scenario["heuristic_seed"] = base_seed + 104729 * sample
         candidate_scenario["heuristic_restarts"] = 1
         candidate = heuristic_solve(
             plant, candidate_scenario, restarts=1
         )
         key = _annotate_policy_objective(candidate, plant, scenario)
+        candidate_seconds = time.perf_counter() - phase_started
         candidate_meta.append(
             {
                 "sample": sample,
@@ -174,6 +193,7 @@ def _hierarchical_hybrid(
                 "success": candidate.success,
                 "status": candidate.status,
                 "key": list(key),
+                "wall_seconds": round(candidate_seconds, 6),
             }
         )
         if best is None or key < best_key:
@@ -184,50 +204,95 @@ def _hierarchical_hybrid(
     selected = best
     selected_key = best_key
 
-    if bool(scenario.get("local_search_enabled", True)) and selected.success:
-        improved = improve_schedule_hierarchical(
-            plant, scenario, selected
-        )
-        improved_key = _annotate_policy_objective(
-            improved, plant, scenario
-        )
-        if improved_key <= selected_key:
-            selected = improved
-            selected_key = improved_key
+    improvement_phases = [
+        (
+            "hierarchical_local_search",
+            bool(scenario.get("local_search_enabled", True)),
+            improve_schedule_hierarchical,
+        ),
+        (
+            "hierarchical_pair_swap",
+            bool(scenario.get("pair_swap_enabled", True)),
+            improve_pair_swaps_hierarchical,
+        ),
+        (
+            "large_neighborhood_search",
+            bool(scenario.get("lns_enabled", False)),
+            improve_large_neighborhood,
+        ),
+    ]
 
-    if bool(scenario.get("pair_swap_enabled", True)) and selected.success:
-        swapped = improve_pair_swaps_hierarchical(
-            plant, scenario, selected
-        )
-        swapped_key = _annotate_policy_objective(
-            swapped, plant, scenario
-        )
-        if swapped_key <= selected_key:
-            selected = swapped
-            selected_key = swapped_key
+    for phase_name, enabled, improve in improvement_phases:
+        if not enabled or not selected.success:
+            phase_log.append(
+                {
+                    "phase": phase_name,
+                    "admitted": False,
+                    "reason": "disabled_or_no_successful_incumbent",
+                }
+            )
+            continue
+        if not can_admit():
+            phase_log.append(
+                {
+                    "phase": phase_name,
+                    "admitted": False,
+                    "reason": "shared_wall_budget_exhausted",
+                }
+            )
+            continue
 
-    if bool(scenario.get("lns_enabled", False)) and selected.success:
-        lns_result = improve_large_neighborhood(
-            plant, scenario, selected
+        phase_started = time.perf_counter()
+        candidate = improve(plant, scenario, selected)
+        candidate_key = _annotate_policy_objective(
+            candidate, plant, scenario
         )
-        lns_key = _annotate_policy_objective(
-            lns_result, plant, scenario
+        accepted = candidate_key <= selected_key
+        if accepted:
+            selected = candidate
+            selected_key = candidate_key
+        phase_log.append(
+            {
+                "phase": phase_name,
+                "admitted": True,
+                "accepted": accepted,
+                "wall_seconds": round(
+                    time.perf_counter() - phase_started, 6
+                ),
+                "key": list(candidate_key),
+            }
         )
-        if lns_key <= selected_key:
-            selected = lns_result
-            selected_key = lns_key
 
     _annotate_policy_objective(selected, plant, scenario)
+    portfolio_seconds = elapsed()
+    previous_selected_solve_seconds = float(selected.solve_seconds)
+    # Report the whole portfolio effort, not only the chosen candidate's own timer.
+    selected.solve_seconds = portfolio_seconds
     selected.kpis["hierarchical_candidate_search"] = {
         "candidate_runs": candidate_runs,
         "restarts_per_candidate": per_candidate,
-        "evaluated_candidates": total_candidates,
+        "requested_candidates": total_candidates,
+        "evaluated_candidates": len(candidate_meta),
+        "wall_budget_sec": wall_budget,
+        "portfolio_wall_seconds": round(portfolio_seconds, 6),
+        "budget_exhausted": portfolio_seconds >= wall_budget,
+        "budget_overrun_sec": round(
+            max(0.0, portfolio_seconds - wall_budget), 6
+        ),
+        "budget_semantics": (
+            "shared phase-admission wall budget; an admitted phase finishes "
+            "atomically and any overrun is reported"
+        ),
+        "selected_candidate_internal_solve_seconds": (
+            previous_selected_solve_seconds
+        ),
         "selection_semantics": (
-            "Every constructive restart and every improvement neighborhood is "
-            "evaluated by hierarchical_v3; failed solver results rank after every "
-            "successful incumbent and are not assigned a fabricated policy key."
+            "Every completed candidate/improvement is evaluated by "
+            "hierarchical_v3; failed solver results rank after every successful "
+            "incumbent and are not assigned a fabricated policy key."
         ),
         "selected_key": list(selected_key),
+        "phases": phase_log,
         "candidates": candidate_meta,
     }
     return selected
@@ -320,9 +385,6 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     if result.success:
         _annotate_policy_objective(result, plant, working)
 
-    # Validation is a release boundary for a solver-success candidate. If the
-    # solver itself failed to produce a successful incumbent, validation remains a
-    # diagnostic only and must not overwrite the more informative solver status.
     validation = validate_result(result, plant, working)
     validation["solver_success"] = bool(result.success)
     validation["release_eligible"] = bool(result.success and validation["valid"])
