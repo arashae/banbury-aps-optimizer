@@ -3,6 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from .service_accounting import (
+    allocated_final_inventory_equivalents,
+    scheduled_final_equivalents,
+    service_demand,
+)
+
 
 @dataclass(frozen=True)
 class ObjectiveAudit:
@@ -11,13 +17,43 @@ class ObjectiveAudit:
 
 
 def _row_qty(row: Mapping[str, Any]) -> int:
-    return int(row.get("qty", row.get("qty_batches", 0)) or 0)
+    try:
+        return int(row.get("qty", row.get("qty_batches", 0)) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _service_demand(scenario: Mapping[str, Any]) -> Dict[str, int]:
-    """Demand promised to customers, before optional route-safe surplus lots."""
-    raw = scenario.get("_service_demand_by_product", scenario.get("demand_by_product", {}))
-    return {str(product): int(qty) for product, qty in raw.items() if int(qty) > 0}
+    """Backward-compatible internal alias for the shared service contract."""
+    return service_demand(scenario)
+
+
+def _fallback_final_inventory(
+    demand: Mapping[str, int],
+    scenario: Mapping[str, Any],
+    plant: Mapping[str, Any] | None,
+) -> Dict[str, float]:
+    """Compatibility path for callers that do not provide the generated job universe.
+
+    Public solver/audit paths always provide ``jobs_by_id`` and therefore use the
+    exact allocation inferred from route generation. This fallback preserves the old
+    standalone helper behavior without pretending it is safe for shared Final stock.
+    """
+    final_inventory = {product: 0.0 for product in demand}
+    if plant is None:
+        return final_inventory
+    routes = plant.get("routes", {}) if isinstance(plant, Mapping) else {}
+    usable = scenario.get("usable_inventory", {})
+    for product in demand:
+        route = routes.get(product, []) if isinstance(routes, Mapping) else []
+        if route:
+            try:
+                final_inventory[product] = max(
+                    0.0, float(usable.get(route[-1], 0) or 0)
+                )
+            except (TypeError, ValueError, OverflowError):
+                final_inventory[product] = 0.0
+    return final_inventory
 
 
 def service_shortage(
@@ -27,99 +63,112 @@ def service_shortage(
     jobs_by_id: Mapping[str, Any] | None = None,
     plant: Mapping[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    """Measure customer shortage at the Final stage, without double counting routes.
+    """Measure customer shortage in final-equivalent units without route double count.
 
-    When a schedule is supplied, service is calculated from scheduled Final output.
-    That is essential when optional, route-safe surplus lots exist: leaving an
-    optional lot unscheduled must not look like missing customer demand.
+    The operational path reconstructs the Final inventory actually consumed during
+    lot generation instead of re-reading raw ``usable_inventory``. This matters when
+    multiple products share a Final compound: one physical stock quantity may only be
+    credited once. Final-stage route coefficients are also converted back to customer
+    product equivalents.
     """
-    demand = _service_demand(scenario)
-    # Accepted Final inventory was netted during route generation. It is already
-    # available to customer service and must be credited in the same KPI.
-    final_inventory = {product: 0 for product in demand}
-    if plant is not None:
-        routes = plant.get("routes", {}) if isinstance(plant, Mapping) else {}
-        usable = scenario.get("usable_inventory", {})
-        for product in demand:
-            route = routes.get(product, [])
-            if route:
-                final_inventory[product] = max(0, int(usable.get(route[-1], 0) or 0))
-    produced = dict(final_inventory)
-    direct_short = 0
-    rework_short = 0
+    demand = service_demand(scenario)
 
-    # Direct and rework requirements are demand-facing independently of whether
-    # routed Final output is measured from the completed schedule.
-    for row in unscheduled:
-        product = str(row.get("product", ""))
-        job_id = str(row.get("job_id", ""))
-        qty = _row_qty(row)
-        if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
-            direct_short += qty
-        elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
-            rework_short += qty
-
-    if schedule is not None and jobs_by_id is not None:
-        seen_final_jobs = set()
-        for row in schedule:
-            job_id = str(row.get("job_id", ""))
-            if job_id in seen_final_jobs:
-                continue
-            job = jobs_by_id.get(job_id)
-            if job is None or str(getattr(job, "source", "")) != "route":
-                continue
-            if int(getattr(job, "stage_index", 0)) != int(getattr(job, "stage_count", 1)) - 1:
-                continue
-            product = str(getattr(job, "product", row.get("product", "")))
-            if product in produced:
-                produced[product] += int(getattr(job, "qty", _row_qty(row)))
-                seen_final_jobs.add(job_id)
+    canonical = jobs_by_id is not None and plant is not None
+    if canonical:
+        final_inventory = allocated_final_inventory_equivalents(
+            jobs_by_id, plant, scenario
+        )
+        scheduled_final = scheduled_final_equivalents(
+            schedule or [], jobs_by_id, plant
+        )
     else:
-        # Compatibility path for callers that only have unscheduled rows.
-        produced = dict(demand)
+        final_inventory = _fallback_final_inventory(demand, scenario, plant)
+        scheduled_final = {product: 0.0 for product in demand}
+
+    produced = {
+        product: float(final_inventory.get(product, 0.0))
+        + float(scheduled_final.get(product, 0.0))
+        for product in demand
+    }
+
+    direct_short = 0.0
+    rework_short = 0.0
+    seen_unscheduled = set()
+    for row in unscheduled:
+        job_id = str(row.get("job_id", ""))
+        if job_id and job_id in seen_unscheduled:
+            continue
+        if job_id:
+            seen_unscheduled.add(job_id)
+
+        if canonical:
+            job = jobs_by_id.get(job_id)
+            if job is None:
+                continue
+            source = str(getattr(job, "source", ""))
+            qty = float(getattr(job, "qty", 0))
+            if source == "direct":
+                direct_short += qty
+            elif source == "line_rework":
+                rework_short += qty
+        else:
+            product = str(row.get("product", ""))
+            qty = float(_row_qty(row))
+            if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
+                direct_short += qty
+            elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
+                rework_short += qty
+
+    if not canonical and schedule is None:
+        # Legacy standalone compatibility: infer routed loss only from explicitly
+        # marked unscheduled Final rows when no generated job universe is available.
+        produced = {product: float(demand[product]) for product in demand}
         for row in unscheduled:
             product = str(row.get("product", ""))
-            job_id = str(row.get("job_id", ""))
-            qty = _row_qty(row)
-            if qty <= 0:
-                continue
-            if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
-                continue
-            elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
-                continue
-            elif bool(row.get("is_service_job", False)) and product in produced:
-                produced[product] -= qty
+            if bool(row.get("is_service_job", False)) and product in produced:
+                produced[product] -= float(max(0, _row_qty(row)))
+        final_inventory = {product: 0.0 for product in demand}
+        scheduled_final = {
+            product: max(0.0, produced[product]) for product in demand
+        }
 
     shortage_by_product = {
-        product: max(0, demand[product] - produced.get(product, 0))
+        product: max(0.0, float(demand[product]) - produced.get(product, 0.0))
         for product in demand
     }
     surplus_by_product = {
-        product: max(0, produced.get(product, 0) - demand[product])
+        product: max(0.0, produced.get(product, 0.0) - float(demand[product]))
         for product in demand
     }
     ratios = {
         product: shortage_by_product[product] / max(1, demand[product])
         for product in demand
     }
-    total_shortage = sum(shortage_by_product.values()) + direct_short + rework_short
+    total_shortage = (
+        sum(shortage_by_product.values()) + direct_short + rework_short
+    )
     return {
         "demand_shortage_batches": sum(shortage_by_product.values()),
         "direct_shortage_batches": direct_short,
         "rework_shortage_batches": rework_short,
         "total_service_shortage_batches": total_shortage,
         "scheduled_final_by_product": {
-            product: max(0, produced.get(product, 0) - final_inventory.get(product, 0))
+            product: float(scheduled_final.get(product, 0.0))
             for product in demand
         },
-        "usable_final_inventory_by_product": final_inventory,
+        "usable_final_inventory_by_product": {
+            product: float(final_inventory.get(product, 0.0))
+            for product in demand
+        },
         "service_available_by_product": produced,
         "shortage_by_product": shortage_by_product,
         "surplus_by_product": surplus_by_product,
         "total_surplus_batches": sum(surplus_by_product.values()),
         "shortage_ratio_by_product": ratios,
         "max_shortage_ratio": max(ratios.values(), default=0.0),
-        "mean_shortage_ratio": sum(ratios.values()) / len(ratios) if ratios else 0.0,
+        "mean_shortage_ratio": (
+            sum(ratios.values()) / len(ratios) if ratios else 0.0
+        ),
     }
 
 
@@ -136,7 +185,9 @@ def mark_service_jobs(
         if job is not None:
             source = str(getattr(job, "source", ""))
             if source == "route":
-                is_service = int(getattr(job, "stage_index", 0)) == int(getattr(job, "stage_count", 1)) - 1
+                is_service = int(getattr(job, "stage_index", 0)) == int(
+                    getattr(job, "stage_count", 1)
+                ) - 1
             elif source in {"direct", "line_rework"}:
                 is_service = True
         row["is_service_job"] = is_service
@@ -144,13 +195,10 @@ def mark_service_jobs(
     return out
 
 
-def _production_utility(shortage: Mapping[str, Any], scenario: Mapping[str, Any]) -> Dict[str, float]:
-    """Piecewise-linear utility for output above promised demand.
-
-    The first surplus band (up to the configured coverage target) has a larger
-    marginal value than the deliberately smaller value for output above target.
-    Demand service itself is protected by earlier lexicographic components.
-    """
+def _production_utility(
+    shortage: Mapping[str, Any], scenario: Mapping[str, Any]
+) -> Dict[str, float]:
+    """Piecewise-linear utility for output above promised demand."""
     policy = scenario.get("production_utility_policy", {})
     target = {
         str(product): int(qty)
@@ -179,9 +227,14 @@ def _sequence_and_emergency_metrics(
     from .core import transition_setup
 
     rules = plant.get("rules", {}) if isinstance(plant, Mapping) else {}
-    heavy = set(rules.get("weighing_heavy_masters", rules.get("avoid_consecutive_on_A", [])))
-    semi_heavy = set(rules.get("weighing_semi_heavy_masters", []))
-    c_contamination = set(rules.get("c_contamination_penalty_compounds", ["BINVX"]))
+    heavy = set(
+        rules.get(
+            "weighing_heavy_masters", rules.get("avoid_consecutive_on_A", [])
+        )
+    )
+    c_contamination = set(
+        rules.get("c_contamination_penalty_compounds", ["BINVX"])
+    )
     by_machine: Dict[str, List[Mapping[str, Any]]] = {}
     emergency = 0
     contamination = 0
@@ -225,9 +278,6 @@ def _sequence_and_emergency_metrics(
             if str(getattr(job, "compound_type", "")) == "Master 2":
                 seen_heavy_since_master2 = False
             elif compound in heavy:
-                # The rule concerns a *second heavy* Master. Semi-heavy or other
-                # work neither satisfies the required Master-2 relief nor creates
-                # a violation on its own.
                 if seen_heavy_since_master2:
                     relief_violations += 1
                 seen_heavy_since_master2 = True
@@ -241,25 +291,37 @@ def _sequence_and_emergency_metrics(
     }
 
 
-def _baseline_map(scenario: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+def _baseline_map(
+    scenario: Mapping[str, Any]
+) -> Dict[str, Dict[str, Any]]:
     raw = scenario.get("baseline_schedule", scenario.get("baseline_jobs", {}))
     if isinstance(raw, dict):
         return {str(k): dict(v) for k, v in raw.items()}
     if isinstance(raw, list):
-        return {str(r["job_id"]): dict(r) for r in raw if isinstance(r, dict) and "job_id" in r}
+        return {
+            str(r["job_id"]): dict(r)
+            for r in raw
+            if isinstance(r, dict) and "job_id" in r
+        }
     return {}
 
 
-def _stability_metrics(schedule: Sequence[Mapping[str, Any]], scenario: Mapping[str, Any]) -> Dict[str, float]:
+def _stability_metrics(
+    schedule: Sequence[Mapping[str, Any]], scenario: Mapping[str, Any]
+) -> Dict[str, float]:
     baseline = _baseline_map(scenario)
     machine_changes = 0
     start_deviation = 0.0
     for row in schedule:
         spec = baseline.get(str(row.get("job_id", "")), {})
-        if spec.get("machine") and str(spec.get("machine")) != str(row.get("machine")):
+        if spec.get("machine") and str(spec.get("machine")) != str(
+            row.get("machine")
+        ):
             machine_changes += 1
         if "start_sec" in spec:
-            start_deviation += abs(float(row.get("start_sec", 0)) - float(spec["start_sec"]))
+            start_deviation += abs(
+                float(row.get("start_sec", 0)) - float(spec["start_sec"])
+            )
     return {
         "baseline_machine_changes": float(machine_changes),
         "baseline_start_deviation_sec": float(start_deviation),
@@ -277,18 +339,23 @@ def hierarchical_objective(
 ) -> ObjectiveAudit:
     """Strict operational lexicographic policy.
 
-    1) customer shortage; 2) balance of shortages; 3) useful surplus output
-    (larger marginal value up to target, smaller but positive value beyond);
-    4+) time, shift and soft-policy costs.  Later terms can never purchase worse
+    1) customer shortage; 2) balance of shortages; 3) useful surplus output;
+    4+) time, shift and soft-policy costs. Later terms can never purchase worse
     demand service, fairness, or production utility.
     """
     marked = mark_service_jobs(unscheduled, jobs_by_id)
-    shortage = service_shortage(marked, scenario, schedule, jobs_by_id, plant)
+    shortage = service_shortage(
+        marked, scenario, schedule, jobs_by_id, plant
+    )
     utility = _production_utility(shortage, scenario)
     seq = _sequence_and_emergency_metrics(schedule, jobs_by_id, plant)
     stability = _stability_metrics(schedule, scenario)
-    tardiness = sum(float(r.get("tardiness_sec", 0) or 0) for r in schedule)
-    makespan = max((float(r.get("end_sec", 0) or 0) for r in schedule), default=0.0)
+    tardiness = sum(
+        float(row.get("tardiness_sec", 0) or 0) for row in schedule
+    )
+    makespan = max(
+        (float(row.get("end_sec", 0) or 0) for row in schedule), default=0.0
+    )
     key = (
         float(shortage["total_service_shortage_batches"]),
         float(shortage["max_shortage_ratio"]),
