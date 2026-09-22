@@ -59,6 +59,37 @@ def test_shift_extension_enabled_rejects_truthy_false_string_at_preparation_boun
         prepare_operational_scenario(scenario)
 
 
+def test_falsey_non_mapping_policy_is_not_silently_coerced_to_empty_mapping():
+    scenario = _base()
+    scenario["production_utility_policy"] = []
+
+    with pytest.raises(ValueError, match="production_utility_policy must be a mapping"):
+        prepare_operational_scenario(scenario)
+
+
+def test_falsey_non_mapping_nested_surplus_cap_is_rejected():
+    scenario = _base()
+    scenario["production_utility_policy"] = {
+        "enabled": True,
+        "max_production_multiplier": 1.2,
+        "max_production_by_product": [],
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="production_utility_policy.max_production_by_product must be a mapping",
+    ):
+        prepare_operational_scenario(scenario)
+
+
+def test_falsey_non_mapping_priority_map_is_rejected_during_preparation():
+    scenario = _base()
+    scenario["product_priority"] = []
+
+    with pytest.raises(ValueError, match="product_priority must be a mapping"):
+        prepare_operational_scenario(scenario)
+
+
 def test_real_false_flags_remain_disabled_and_idempotent():
     scenario = _base()
     prepared = prepare_operational_scenario(scenario)
