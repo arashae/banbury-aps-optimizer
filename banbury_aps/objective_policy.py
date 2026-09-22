@@ -33,11 +33,12 @@ def _fallback_final_inventory(
     scenario: Mapping[str, Any],
     plant: Mapping[str, Any] | None,
 ) -> Dict[str, float]:
-    """Compatibility path for callers that do not provide the generated job universe.
+    """Legacy unscheduled-only helper path without a canonical job universe.
 
-    Public solver/audit paths always provide ``jobs_by_id`` and therefore use the
-    exact allocation inferred from route generation. This fallback preserves the old
-    standalone helper behavior without pretending it is safe for shared Final stock.
+    This helper is intentionally not used for schedule-aware accounting. A schedule
+    cannot be interpreted safely without canonical generated jobs because output rows
+    alone do not reliably identify route-Final work, shared inventory allocation, or
+    non-unit Final-stage coefficients.
     """
     final_inventory = {product: 0.0 for product in demand}
     if plant is None:
@@ -65,15 +66,32 @@ def service_shortage(
 ) -> Dict[str, Any]:
     """Measure customer shortage in final-equivalent units without route double count.
 
-    The operational path reconstructs the Final inventory actually consumed during
-    lot generation instead of re-reading raw ``usable_inventory``. This matters when
-    multiple products share a Final compound: one physical stock quantity may only be
-    credited once. Final-stage route coefficients are also converted back to customer
-    product equivalents.
+    Schedule-aware accounting requires the canonical generated-job universe plus
+    plant routes. This is how the operational path avoids double-crediting shared
+    Final stock and converts non-unit Final-stage coefficients correctly.
+
+    A legacy unscheduled-only compatibility mode remains available when ``schedule``
+    is omitted. It uses explicitly marked unscheduled service rows and does not claim
+    to reconstruct scheduled Final output or canonical shared-inventory allocation.
     """
     demand = service_demand(scenario)
 
-    canonical = jobs_by_id is not None and plant is not None
+    has_jobs = jobs_by_id is not None
+    has_plant = plant is not None
+    if has_jobs != has_plant:
+        raise ValueError(
+            "service_shortage canonical context is incomplete: jobs_by_id and plant "
+            "must either both be supplied or both be omitted"
+        )
+
+    canonical = has_jobs and has_plant
+    if schedule is not None and not canonical:
+        raise ValueError(
+            "schedule-aware service_shortage requires jobs_by_id and plant so Final "
+            "output, shared Final inventory, and Final-stage coefficients are "
+            "accounted canonically"
+        )
+
     if canonical:
         final_inventory = allocated_final_inventory_equivalents(
             jobs_by_id, plant, scenario
