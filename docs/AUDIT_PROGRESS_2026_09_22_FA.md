@@ -1,94 +1,225 @@
-# وضعیت نهایی ممیزی — ۲۲ سپتامبر ۲۰۲۶
+# وضعیت فعلی ممیزی و اصلاحات — ۲۲ سپتامبر ۲۰۲۶
 
-این فایل وضعیت مهندسی فعلی Banbury APS را بعد از پیاده‌سازی Exact MILP v5، hardening و native final-equivalent service accounting ثبت می‌کند.
+این فایل **ledger وضعیت** پروژه است؛ نه ادعای Production Readiness و نه جایگزین specificationهای مدل. فهرست جامع مشکل‌ها در `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` و تصمیم‌های مدل بعدی در `MODEL_FOUNDATION_DRAFT_FA.md` / Issue #13 ثبت شده‌اند.
 
-## اصلاحات بسته‌شده
+## تعریف Status
 
-### Solver / Objective
+- **CLOSED**: اصلاح/قرارداد در کد یا مستندات فعلی بسته شده است.
+- **MITIGATED**: رفتار unsafe فعلاً fail-fast/guard شده، ولی formulation نهایی هنوز باز است.
+- **MEETING-BLOCKED**: قبل از تغییر مدل باید Sets / Indices / Parameters / Decision Variables قطعی شوند.
+- **PLANT-BLOCKED**: بدون تأیید کارخانه نباید حدس زده شود.
+- **INFRA-BLOCKED**: مانع CI/runner/evidence است.
+- **OPEN**: کار مهندسی مستقل هنوز باقی است.
 
-- `hierarchical_v3` در Exact MILP v5 به‌صورت staged lexicographic پیاده شده است.
-- Local/Cross-machine/Pair Swap در مسیر Hierarchical مستقیماً با کلید v3 انتخاب می‌شوند.
-- LNS فقط Candidate کامل و non-worsening نسبت به کل Key را قبول می‌کند.
-- Stage بعدی Exact فقط بعد از بسته‌شدن Stage بالاتر باز می‌شود.
-- Fix tolerance مرحله‌ها absolute است.
-- Exact / approximate closure / partial proof سه Status جدا دارند.
+---
 
-### Customer service
+## 1. موارد CLOSED در این audit
 
-- Shortage فقط در سطح customer-facing Final محاسبه می‌شود؛ upstream دوباره شمرده نمی‌شود.
-- Shared positive Final inventory از Job Universe canonical یک‌بار تخصیص داده می‌شود و double-count نمی‌شود.
-- Final-stage coefficient غیر `1.0` در واحد Final-equivalent تبدیل می‌شود.
-- Exact v5، Heuristic service-priority و Independent Audit اکنون همین تعریف واحد را استفاده می‌کنند.
-- Guard موقت مربوط به shared Final / non-unit Final coefficient حذف شده است.
-- Regression مستقل برای Exact و Heuristic هر دو edge-case اضافه شده است.
+### Solver / objective correctness
 
-### Input / validator
+- **A01 — CLOSED:** explicit `engine: heuristic` در objective سلسله‌مراتبی دیگر winner بین restartها را با weighted scalar قدیمی انتخاب نمی‌کند. هر constructive candidate با کل `hierarchical_v3` مقایسه می‌شود.
+- Exact MILP v5 برای `hierarchical_v3` staged lexicographic است و Stage پایین‌تر بعد از Stage اثبات‌نشده باز نمی‌شود.
+- Exact/Approximate/Partial proof statusها از هم جدا هستند.
+- Local/Cross-machine/Pair Swap/LNS در مسیر hierarchical با policy key ارزیابی می‌شوند.
 
-- `NaN/Inf`، batch اعشاری، reference ناشناخته و calendar/config malformed در preflight رد می‌شوند.
-- Scenario preparation idempotent و fail-fast شده است.
-- Shift-extension tier contract متمرکز و validate می‌شود.
-- Validator duplicate/missing/unknown job، identity، quantity، duration، timing، shift, downtime, setup, precedence/aging و frozen commitments را مستقل بررسی می‌کند.
+### Customer-service accounting
 
-### Solver status / timing
+- Shared positive Final inventory double-credit نمی‌شود.
+- Final-stage coefficient غیر `1.0` در Exact v5، Heuristic service-priority و Independent Audit در واحد Final-equivalent یکسان است.
+- Missing upstream دوباره به‌عنوان چند shortage مشتری شمرده نمی‌شود.
 
-- Solver failure با `VALIDATION_FAILED` mask نمی‌شود.
-- Benchmark validation دوباره اجرا نمی‌شود و wall time inflate نمی‌شود.
-- Hierarchical Hybrid یک shared phase-admission wall budget دارد و overrun Phase شروع‌شده را گزارش می‌کند.
-- `hard_due_dates=true` در release line فعلی Exact-only است؛ `auto` Exact را force می‌کند و explicit heuristic/hybrid/local fail-fast می‌شوند.
+### Continuous calendar / lot generation
 
-### Lot/calendar correctness
+- touching/overlapping availability پس از downtime subtraction و در حالت بدون priced extension می‌تواند یک Capacity Block پیوسته باشد.
+- positive gap و downtime bridge نمی‌شوند.
+- bounded adaptive lot partitioning برای min/max batch قبل از scheduling وجود دارد.
+- impossible bounded partition به‌صورت صریح fail می‌شود و undersized remainder ساخته نمی‌شود.
 
-- Downtime normalization قبل از Job Generation انجام می‌شود.
-- ترتیب Lotهای شماره‌دار دیگر با string sort (`L10` قبل `L2`) خراب نمی‌شود.
-- Special Final precedence/spacing روی ترتیب واقعی generation قفل شده است.
+### Lot-policy hardening
 
-## مواردی که دیگر blocker کدی نیستند
+- **M12 — CLOSED:** `lot_sizing_policy` اکنون public preflight ساختاری/دامنه‌ای دارد.
+- `enabled` باید boolean واقعی باشد؛ truthy string پذیرفته نمی‌شود.
+- unknown compound، fractional/non-positive bounds و effective `min > max` fail-fast می‌شوند.
+- package-level exact `banbury_aps.solve(...)` نیز combined public preflight را دور نمی‌زند.
+- **V01 — CLOSED:** independent validation rule صریح `lot_sizing_bounds` برای output quantity وجود دارد.
 
-- Exact hierarchical backend وجود دارد.
-- Route-safe surplus وجود دارد.
-- Shared Final stock و non-unit Final coefficients native هستند.
-- Hard Due contract برای این release line صریح و Exact-only است.
-- CI failure از solver/test failure تفکیک شده است.
+### Documentation correctness
 
-## موارد باز واقعی
+- README، Operations، Validation، Deployment، Source Traceability، Data Issues، Real-Day Protocol و roadmap با v2.5/v5 sync شده‌اند.
+- `MODEL.md`، `MODEL_FA.md` و `CONFIGURATION.md` اکنون خط `v2.5.0-dev` و محدودیت واقعی fixed generated quantities را درست توضیح می‌دهند.
+- `OPTIMIZER_V2.md` historical/superseded علامت‌گذاری شده است.
+- ارائه LaTeX عمداً تا freeze شدن foundation model نهایی نشده است.
 
-### 1. GitHub Actions / Trusted Regression Run — Issue #3
+---
 
-Hosted Actions همچنان قبل از ایجاد Step/Log fail می‌شود (`steps=null`). بنابراین:
+## 2. موارد MITIGATED ولی حل نهایی نشده
 
-- نمی‌توان گفت pytest pass شده؛
-- نمی‌توان گفت pytest fail شده؛
-- قبل از Production Release باید Full Regression Suite واقعاً روی Runner معتبر اجرا و نتیجه برای همان Commit آرشیو شود.
+### M04 — Surplus + shared intermediate inventory
 
-این مسئله Infrastructure است، نه bug شناخته‌شده Solver.
+ریسک: allocation preprocessing ممکن است shared intermediate کمیاب را به optional surplus بدهد قبل از اینکه Service همه Productها joint محافظت شود.
 
-### 2. Heavy/Master-2 Plant Scope — Issue #7
+وضعیت فعلی:
 
-Source تاریخی rule را A-specific توصیف می‌کند، در حالی که interpretation جدید stateful در بخش‌هایی broadتر است. بدون تأیید Plant Owner نباید حدس بزنیم.
+- public preflight این ترکیب unsafe را fail-fast می‌کند؛
+- regression مخصوص Guard اضافه شده است؛
+- رفتار silently wrong مجاز نیست.
 
-تا زمان تأیید:
+راه‌حل نهایی هنوز **M03/M04 joint inventory/material-flow allocation** است.
 
-- restricted `weighing_policy_machines` fail-fast می‌شود؛
-- رفتار broad فعلی نباید به‌عنوان Plant Fact قطعی گزارش شود؛
-- Production Gate برای این rule نیاز به sign-off دارد.
+### Hard Due روی large heuristic
 
-### 3. Production evidence/data
+- قرارداد فعلی Exact-only است؛
+- explicit heuristic/hybrid/local با `hard_due_dates:true` fail-fast می‌شوند؛
+- `auto` exact را force می‌کند.
 
-برای Production Release هنوز لازم است:
+این safe contract است، اما برای Instance بزرگ و SLA سخت هنوز native hard-feasible heuristic/repair نداریم.
 
-- Demand/Due authoritative feed؛
-- Usable Inventory با QC/Aging/Reservation؛
-- WIP و actual completed/in-process state؛
-- Material/Weighing readiness؛
-- Live downtime/calendar؛
-- Setup matrix کامل؛
-- calibration محصول/Surplus/Extension/Emergency؛
-- حداقل 4–8 هفته Historical Replay؛
-- Shadow Planning و ثبت Planner Overrides؛
-- Runtime/SLA روی deployment hardware.
+### Heavy/Master-2
 
-## نتیجه مهندسی
+Restricted scope configuration فعلاً fail-fast می‌شود تا Plant Fact نامشخص silently تفسیر نشود. راه‌حل نهایی به Issue #7 وابسته است.
 
-در محدوده semantics و داده‌هایی که اکنون مدل شده‌اند، bugهای شناخته‌شده audit یا اصلاح شده‌اند یا برای rule کارخانه‌ای نامشخص fail-fast شده‌اند. هیچ edge-domain شناخته‌شده‌ای نباید silently با تعریف متفاوت بین Exact/Heuristic/Audit حل شود.
+---
 
-این به معنی Production Certificate نیست: CI واقعی و Plant/Data validation هنوز Gateهای خارجی ضروری‌اند.
+## 3. MEETING-BLOCKED — P0های اصلی formulation
+
+این موارد را نباید قبل از جلسه foundation با patchهای موضعی حل کنیم، چون تعریف Variable/Index روی همه آن‌ها اثر مستقیم دارد.
+
+### M01/M02 — joint variable lot sizing + scheduling
+
+فعلاً `q_j` در preprocessing تعیین می‌شود. پیشنهاد جلسه:
+
+```text
+Q[r,k,m]
+```
+
+به‌عنوان مقدار batch یک route-operation در priority-slot و mixer، همراه با activation/time/sequence variables.
+
+### M03 — endogenous shared inventory allocation
+
+Allocation فعلی deterministic preprocessing است. پیشنهاد: allocation/flow variable داخل مدل.
+
+### M05/M06 — material flow و precedence semantics
+
+باید مشخص شود downstream فقط بعد از تکمیل کل priority upstream قابل مصرف است یا partial/cumulative transfer مجاز است. بدون این تصمیم، formulation نهایی precedence نباید نوشته شود.
+
+### S01/S02 — time-phased service
+
+مدل فعلی عمدتاً end-of-day است. باید درباره checkpoint/order-level demand تصمیم گرفته شود.
+
+### R01/R02/R03 — running WIP و persistent lot identity
+
+مدل فعلی state کامل `qty_done/qty_remaining/remaining_time` و شناسه lot پایدار مستقل از generated partition ندارد.
+
+### C01/C03 — continuous capacity + overtime pricing
+
+Priced shift extension فعلاً nominal boundary را نگه می‌دارد. Usage-based overtime روی capacity کاملاً پیوسته نیازمند قرارداد جدید است.
+
+---
+
+## 4. OPEN — Solver / engineering مستقل از foundation
+
+### A02/A03 — deadline semantics
+
+Hybrid فعلاً shared **phase-admission** wall budget دارد. Phase شروع‌شده اتمیک تمام می‌شود و ممکن است overrun ایجاد کند. Low-level heuristic نیز hard preemptive deadline داخل یک restart ندارد.
+
+Target:
+
+- shared monotonic deadline؛
+- deadline check بین restart/candidate evaluationها؛
+- Local/Pair/LNS deadline-aware؛
+- ثبت atomic-overrun دقیق؛
+- در صورت نیاز SLA سخت، process boundary قابل terminate.
+
+### A04/A05/A06 — exact runtime / auto-router calibration
+
+هنوز runtime model قابل اتکای hardware-specific برای exact v5 نداریم. job/arc threshold فعلی engineering heuristic است، نه SLA calibrated predictor.
+
+### A08 — infeasibility diagnosis
+
+IIS/conflict-style diagnosis برای توضیح اینکه دقیقاً کدام ruleها infeasibility ساخته‌اند، هنوز وجود ندارد.
+
+### Benchmark evidence
+
+Runtime/capacity tooling وجود دارد، ولی برای current v5 اعداد معتبر فقط بعد از اجرای واقعی روی Commit و Hardware مشخص قابل ادعا هستند.
+
+---
+
+## 5. PLANT-BLOCKED — مواردی که نباید حدس زده شوند
+
+حداقل این موارد باید owner/source/sign-off بگیرند:
+
+- D01: cap واقعی CIKUX/DIKUX = 20 یا 30؛
+- D02: دامنه routine Master روی B؛
+- D03: processing time واقعی Line Rework روی C؛
+- D04: interpretation دقیق BHLVX ratios؛
+- D05: قاعده 30% Rework در برابر مثال 20/60؛
+- D06: GJKVW demand معتبر؛
+- D07: parent mapping برای ZITVW؛
+- D08: Heavy/Master-2 scope و نقش semi-heavy؛
+- D09: emergency routing limit/approval/scope؛
+- D10: contamination soft penalty یا hard prohibition؛
+- inter-batch gap واقعی؛
+- setup/cleaning transition matrix کامل؛
+- overtime/extension cost calibration.
+
+---
+
+## 6. INFRA-BLOCKED — CI / trusted tests
+
+### Issue #3
+
+GitHub Actions در observed runهای اخیر قبل از اجرای Step با این الگو fail شده است:
+
+```text
+steps=[]
+runner_id=0
+```
+
+نتیجه:
+
+- این **pytest failure نیست**؛
+- این **pytest pass هم نیست**؛
+- تغییرات اخیر regression test دارند ولی تا اجرای واقعی نباید pass claim شود.
+
+Production Gate نیازمند اجرای Full Suite روی Runner معتبر و ثبت Commit/Environment است.
+
+---
+
+## 7. Foundation meeting pack آماده است
+
+برای جلسه‌ای که باید Sets / Indices / Parameters / Decision Variables را freeze کند، این فایل‌ها آماده‌اند:
+
+- `MODEL_FOUNDATION_DRAFT_FA.md`
+- `MODEL_FOUNDATION_MEETING_CHEATSHEET_FA.md`
+- `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
+- Issue #13: `Freeze next joint model foundation: quantity, inventory, flow and WIP`
+
+پیشنهاد مرکزی فعلی:
+
+- identity مدل: route-operation `r=(product,stage)`، نه compound تنها؛
+- priority slot: `k`؛
+- mixer: `m`؛
+- quantity decision: `Q[r,k,m]`؛
+- activation/assignment: binary `X`؛
+- start/end: `S/E`؛
+- window/sequence variables جدا برای منطق زمانی و Setup.
+
+دلیل جدا نگه داشتن `X/S/E/sequence` این است که «تعداد batch» به‌تنهایی نمی‌تواند fixed cost، assignment exclusivity، timing و immediate-predecessor setup را مدل کند.
+
+---
+
+## 8. ترتیب پیشنهادی ادامه کار
+
+1. در جلسه، foundation را freeze کنید.
+2. M01/M02: joint lot sizing + scheduling.
+3. M03/M04/M05/M06: joint inventory/material flow + precedence.
+4. S01/S02: service checkpoints.
+5. R01–R03: WIP/persistent identity.
+6. بعد از تثبیت feasibility model، Objective hierarchy را دوباره freeze کنید.
+7. Exact/heuristic/validator parity را برای formulation جدید بازسازی کنید.
+8. Runtime benchmark روی سخت‌افزار هدف اجرا کنید.
+9. Historical replay و Shadow Planning.
+
+## نتیجه فعلی
+
+مدل فعلی نسبت به نسخه‌های قبلی بسیار harden شده و چند bug/contract gap مهم بسته شده‌اند، اما **مدل نهایی هنوز freeze نشده است**. مهم‌ترین P0های باقیمانده دیگر patchهای کوچک نیستند؛ آن‌ها به تعریف بنیادین quantity/route/flow/WIP وابسته‌اند. بنابراین Production Certificate یا ادعای «همه مشکلات مدل حل شده» در این مرحله درست نیست.
