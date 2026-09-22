@@ -107,6 +107,59 @@ def _tiers(policy: Mapping[str, Any]):
     return normalized_extension_tiers(policy)
 
 
+def _validated_nominal_shifts(
+    scenario: Mapping[str, Any], machine: str
+) -> list[dict[str, int]]:
+    """Return chronological, non-overlapping nominal shifts.
+
+    Extension expansion is executed before the ordinary public preflight. Therefore
+    the capacity layer must validate the *regular* calendar before it derives a
+    ``next_start`` endpoint. Otherwise an unsorted or malformed input list could be
+    transformed into apparently valid expanded windows and change capacity silently.
+    """
+    horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
+    regular_by_machine = scenario.get("_regular_shifts") or scenario.get(
+        "shifts", {}
+    )
+    raw_shifts = list(regular_by_machine.get(machine, []))
+    shifts: list[dict[str, int]] = []
+    previous_start = None
+    previous_end = None
+
+    for idx, raw in enumerate(raw_shifts):
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"shifts[{machine!r}][{idx}] must be a mapping, got {raw!r}"
+            )
+        start = _integer_seconds(
+            raw.get("start_sec"), f"shifts[{machine!r}][{idx}].start_sec"
+        )
+        end = _integer_seconds(
+            raw.get("end_sec"), f"shifts[{machine!r}][{idx}].end_sec"
+        )
+        if start < 0 or end <= start:
+            raise ValueError(
+                f"shifts[{machine!r}][{idx}] must satisfy 0 <= start_sec < end_sec"
+            )
+        if horizon > 0 and end > horizon:
+            raise ValueError(
+                f"shifts[{machine!r}][{idx}] ends after horizon_sec={horizon}"
+            )
+        if previous_start is not None and start < previous_start:
+            raise ValueError(
+                f"shifts[{machine!r}] must be ordered chronologically by start_sec"
+            )
+        if previous_end is not None and start < previous_end:
+            raise ValueError(
+                f"shifts[{machine!r}] nominal windows may not overlap"
+            )
+        shifts.append({"start_sec": start, "end_sec": end})
+        previous_start = start
+        previous_end = end
+
+    return shifts
+
+
 def _nominal_capacity_windows(
     scenario: Mapping[str, Any], machine: str
 ):
@@ -115,23 +168,13 @@ def _nominal_capacity_windows(
     tiers = normalized_extension_tiers(policy)
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
     horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
-    regular_by_machine = scenario.get("_regular_shifts") or scenario.get(
-        "shifts", {}
-    )
-    shifts = list(regular_by_machine.get(machine, []))
+    shifts = _validated_nominal_shifts(scenario, machine)
     out = []
     for idx, sh in enumerate(shifts):
-        start = _integer_seconds(
-            sh["start_sec"], f"shifts[{machine!r}][{idx}].start_sec"
-        )
-        regular_end = _integer_seconds(
-            sh["end_sec"], f"shifts[{machine!r}][{idx}].end_sec"
-        )
+        start = int(sh["start_sec"])
+        regular_end = int(sh["end_sec"])
         next_start = (
-            _integer_seconds(
-                shifts[idx + 1]["start_sec"],
-                f"shifts[{machine!r}][{idx + 1}].start_sec",
-            )
+            int(shifts[idx + 1]["start_sec"])
             if idx + 1 < len(shifts)
             else horizon
         )
@@ -151,7 +194,9 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     """Expand regular shifts to the largest allowed extension tier.
 
     The operational objective charges the smallest tier actually used. Expansion
-    is capped at the next nominal shift start and at the planning horizon.
+    is capped at the next nominal shift start and at the planning horizon. Regular
+    shifts are validated here because expansion happens before the normal public
+    input-preflight layer.
     """
     out = deepcopy(dict(scenario))
     policy = out.get("shift_extension_policy", {}) or {}
@@ -162,33 +207,33 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
 
     tiers = normalized_extension_tiers(policy)
     if "_regular_shifts" in out:
+        # Idempotent preparation still re-validates the stored regular calendar so
+        # a caller cannot mutate internal prepared state and bypass the contract.
+        for machine in (out.get("_regular_shifts", {}) or {}):
+            _validated_nominal_shifts(out, str(machine))
         return out
 
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
     horizon = _integer_seconds(out.get("horizon_sec", 0), "horizon_sec")
-    regular = deepcopy(out.get("shifts", {}))
-    out["_regular_shifts"] = regular
+    regular_raw = deepcopy(out.get("shifts", {}))
+    if not isinstance(regular_raw, Mapping):
+        raise ValueError("shifts must be a mapping")
+    out["_regular_shifts"] = regular_raw
     expanded = {}
-    for machine, shifts in regular.items():
+    for machine in regular_raw:
+        shifts = _validated_nominal_shifts(out, str(machine))
         machine_out = []
         for idx, sh in enumerate(shifts):
-            start = _integer_seconds(
-                sh["start_sec"], f"shifts[{machine!r}][{idx}].start_sec"
-            )
-            regular_end = _integer_seconds(
-                sh["end_sec"], f"shifts[{machine!r}][{idx}].end_sec"
-            )
+            start = int(sh["start_sec"])
+            regular_end = int(sh["end_sec"])
             next_start = (
-                _integer_seconds(
-                    shifts[idx + 1]["start_sec"],
-                    f"shifts[{machine!r}][{idx + 1}].start_sec",
-                )
+                int(shifts[idx + 1]["start_sec"])
                 if idx + 1 < len(shifts)
                 else horizon
             )
             end = min(regular_end + max_extra, next_start, horizon)
             machine_out.append({"start_sec": start, "end_sec": end})
-        expanded[machine] = machine_out
+        expanded[str(machine)] = machine_out
     out["shifts"] = expanded
     return out
 
