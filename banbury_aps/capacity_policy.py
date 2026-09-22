@@ -107,6 +107,21 @@ def _tiers(policy: Mapping[str, Any]):
     return normalized_extension_tiers(policy)
 
 
+def _regular_shift_mapping(scenario: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return the authoritative regular calendar without truthiness fallbacks."""
+    raw = (
+        scenario.get("_regular_shifts")
+        if "_regular_shifts" in scenario
+        else scenario.get("shifts", {})
+    )
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, Mapping):
+        field = "_regular_shifts" if "_regular_shifts" in scenario else "shifts"
+        raise ValueError(f"{field} must be a mapping")
+    return raw
+
+
 def _validated_nominal_shifts(
     scenario: Mapping[str, Any], machine: str
 ) -> list[dict[str, int]]:
@@ -118,10 +133,15 @@ def _validated_nominal_shifts(
     transformed into apparently valid expanded windows and change capacity silently.
     """
     horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
-    regular_by_machine = scenario.get("_regular_shifts") or scenario.get(
-        "shifts", {}
-    )
-    raw_shifts = list(regular_by_machine.get(machine, []))
+    regular_by_machine = _regular_shift_mapping(scenario)
+    raw_for_machine = regular_by_machine.get(machine, [])
+    if raw_for_machine is None:
+        raw_for_machine = []
+    if not isinstance(raw_for_machine, Sequence) or isinstance(
+        raw_for_machine, (str, bytes)
+    ):
+        raise ValueError(f"shifts[{machine!r}] must be a list of intervals")
+    raw_shifts = list(raw_for_machine)
     shifts: list[dict[str, int]] = []
     previous_start = None
     previous_end = None
@@ -209,7 +229,8 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     if "_regular_shifts" in out:
         # Idempotent preparation still re-validates the stored regular calendar so
         # a caller cannot mutate internal prepared state and bypass the contract.
-        for machine in (out.get("_regular_shifts", {}) or {}):
+        regular = _regular_shift_mapping(out)
+        for machine in regular:
             _validated_nominal_shifts(out, str(machine))
         return out
 
