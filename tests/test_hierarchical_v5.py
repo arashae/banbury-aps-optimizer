@@ -90,6 +90,43 @@ def test_explicit_milp_accepts_route_safe_production_utility_under_v5():
     )
 
 
+def test_soft_due_tardiness_may_exceed_planning_horizon_without_forcing_shortage():
+    plant = o.load_yaml(ROOT / "plant.yaml")
+    scenario = {
+        "horizon_sec": 10000,
+        "default_due_sec": 10000,
+        "direct_due_sec": 0,
+        "allow_unmet": True,
+        "engine": "milp",
+        "objective_mode": "hierarchical_v3",
+        "solver_time_limit_sec": 30,
+        "lexicographic_mip_rel_gap": 0.0,
+        "shifts": {
+            "A": [{"start_sec": 0, "end_sec": 10000}],
+            "B": [{"start_sec": 0, "end_sec": 10000}],
+            "C": [{"start_sec": 0, "end_sec": 10000}],
+        },
+        "machine_downtime": {"A": [], "B": [], "C": []},
+        "demand_by_product": {},
+        "usable_inventory": {},
+        "due_by_product_sec": {},
+        "direct_requirements": {"GHSUW": 1},
+        "line_rework_requested": {},
+        "main_compound_planned_batches": {},
+        "fixed_jobs": {},
+    }
+
+    result = o.solve_auto(plant, scenario)
+
+    assert result.success
+    assert result.kpis["validation"]["valid"]
+    policy = result.kpis["policy_objective"]
+    assert policy["direct_shortage_batches"] == 0
+    assert len(result.schedule) == 1
+    assert result.schedule[0]["job_id"] == "DIRECT__GHSUW__L1"
+    assert result.schedule[0]["tardiness_sec"] > scenario["horizon_sec"]
+
+
 def _base_for_policy_search():
     return SolveResult(
         status="HEURISTIC_FEASIBLE",
