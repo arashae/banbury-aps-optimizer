@@ -17,11 +17,18 @@
 - Added `docs/MODEL_FOUNDATION_DRAFT_FA.md` with a meeting-ready proposal for Sets / Indices / Parameters / Decision Variables centered on route-operation priority slots and `Q[r,k,m]`.
 - Added `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` with a comprehensive P0/P1/P2 backlog covering model flow, service, WIP, resources, solver, validation, evidence and documentation debt.
 - Fixed explicit hierarchical `engine: heuristic`: constructive restarts are now evaluated independently by the full `hierarchical_v3` policy key instead of letting the low-level legacy weighted scalar select the final restart winner.
-- Added a regression test locking the policy-native explicit hierarchical heuristic selection contract.
-- Synchronized current README, operations, validation, deployment, source traceability, data-issue, real-day validation and simulator-roadmap documents with the current v2.5/v5 service-accounting and solver semantics.
+- Added strict `lot_sizing_policy` public preflight and explicit post-solve `lot_sizing_bounds` validation, including the package-level exact entry point.
+- Locked the fail-fast safety guard for route-safe surplus combined with positive shared intermediate inventory; endogenous shared-inventory allocation remains future model work.
+- Hardened priced shift-extension preparation before ordinary preflight: real boolean enable flag, positive horizon, chronological/non-overlapping nominal shifts, and revalidation of `_regular_shifts` on prepared scenarios.
+- Hardened scenario preparation against Python-truthiness and falsey-structure bugs for `allow_unmet`, continuous capacity, production utility and shift extension.
+- Hardened direct preprocessing APIs so they cannot bypass preparation contracts.
+- Prevented silent preflight masking by rejecting fractional/non-finite shift and downtime timestamps before normalization rather than truncating them with `int()`.
+- Validated freeze/baseline state before frozen jobs are materialized: finite/nonnegative freeze, freeze inside a positive horizon, finite baseline starts and valid baseline/fixed structures.
+- Added focused regressions and contract docs for extension calendars, preparation booleans/structures and direct preprocessing.
+- Synchronized current README, operations, validation, deployment, source traceability, data-issue, real-day validation, core model/configuration specs and simulator-roadmap documents with current v2.5/v5 semantics.
 - Marked `docs/OPTIMIZER_V2.md` explicitly historical/superseded instead of allowing its v2.2 limitations to read as current behavior.
 - Removed obsolete documentation claims that shared positive Final inventory and non-unit Final-stage coefficients are still public-solver fail-fast domains; native final-equivalent parity landed in 2.4.2-dev.
-- No hosted full-suite pass is claimed for the current changes because GitHub Actions again failed before allocating a runner/steps (`steps=[]`, `runner_id=0`).
+- No hosted full-suite pass is claimed for the current changes because GitHub Actions continues to fail before allocating a runner/steps (`steps=[]`, `runner_id=0`).
 
 ## 2.4.2-dev — Native final-equivalent service parity
 

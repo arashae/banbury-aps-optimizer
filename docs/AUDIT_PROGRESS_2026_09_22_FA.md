@@ -43,11 +43,25 @@
 - package-level exact `banbury_aps.solve(...)` نیز combined public preflight را دور نمی‌زند.
 - **V01 — CLOSED:** independent validation rule صریح `lot_sizing_bounds` برای output quantity وجود دارد.
 
+### Input / preparation / preprocessing hardening
+
+- priced Shift Extension قبل از expansion، `enabled` واقعی، horizon مثبت، ترتیب chronological Shiftها، عدم overlap و ساختار `_regular_shifts` را validate می‌کند.
+- Already-prepared scenario نیز regular calendar را دوباره validate می‌کند؛ mutation داخلی نمی‌تواند contract را دور بزند.
+- preparation-sensitive flagهای `allow_unmet`، `continuous_capacity_windows`، `production_utility_policy.enabled` و `shift_extension_policy.enabled` strict boolean هستند؛ `"false"` دیگر True تعبیر نمی‌شود.
+- falsey non-mapping policy مثل `[]` دیگر با الگوی `value or {}` بی‌صدا به mapping خالی تبدیل نمی‌شود.
+- direct public preprocessing یعنی `effective_shifts(...)` و `normalized_scenario(...)` نیز همان boolean/structure contract را enforce می‌کنند.
+- fractional/non-finite Shift یا Downtime دیگر قبل از preflight با `int(...)` truncate نمی‌شود؛ preprocessing آن را صریحاً رد می‌کند.
+- `freeze_until_sec` قبل از materialize شدن Frozen Job باید finite، nonnegative و داخل horizon مثبت باشد.
+- Baseline/Fixed rowهای malformed و baseline start غیر finite قبل از Freeze materialization رد می‌شوند.
+- Priority/Due mapهایی که برای shared-inventory ordering استفاده می‌شوند قبل از sorting ساختاری و عددی validate می‌شوند، حتی در single-product case.
+- regressionهای مستقل برای Calendar extension، Preparation Boolean/Structure و Direct Preprocessing اضافه شده‌اند.
+
 ### Documentation correctness
 
 - README، Operations، Validation، Deployment، Source Traceability، Data Issues، Real-Day Protocol و roadmap با v2.5/v5 sync شده‌اند.
 - `MODEL.md`، `MODEL_FA.md` و `CONFIGURATION.md` اکنون خط `v2.5.0-dev` و محدودیت واقعی fixed generated quantities را درست توضیح می‌دهند.
 - `OPTIMIZER_V2.md` historical/superseded علامت‌گذاری شده است.
+- `EXTENSION_CALENDAR_INPUT_CONTRACT.md` و `PREPARATION_BOOLEAN_CONTRACT.md` قراردادهای جدید قبل از preflight را ثبت می‌کنند.
 - ارائه LaTeX عمداً تا freeze شدن foundation model نهایی نشده است.
 
 ---
