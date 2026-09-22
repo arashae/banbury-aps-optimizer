@@ -128,17 +128,22 @@ allow_approximate_lexicographic_proof: false
 Meaning:
 
 - `lexicographic_mip_rel_gap` — gap requested from HiGHS at each v5 stage;
-- `lexicographic_proof_gap` — maximum reported gap accepted by the APS layer as a proved stage;
+- `lexicographic_proof_gap` — maximum reported gap accepted by the APS layer as a closed/proved stage under the selected proof contract;
 - `lexicographic_fix_tolerance` — numerical tolerance used when fixing an achieved stage optimum before solving the next stage;
-- `allow_approximate_lexicographic_proof` — when false, v5 defaults to a zero requested relative gap even if the legacy `mip_rel_gap` is nonzero.
+- `allow_approximate_lexicographic_proof` — explicit opt-in to approximate stage closure.
 
-Operational default should remain proof-oriented. If approximate stage closure is deliberately enabled, report that configuration alongside the result.
+The default contract is strict. With `allow_approximate_lexicographic_proof: false`, a nonzero `lexicographic_mip_rel_gap` is rejected instead of being silently treated as exact, and a loose `lexicographic_proof_gap` is also rejected. In strict mode v5 requests a zero relative MIP gap and uses only the small numerical proof tolerance.
+
+If approximate closure is deliberately enabled and `lexicographic_proof_gap` is omitted, the requested `lexicographic_mip_rel_gap` becomes the closure threshold. That configuration is recorded in `kpis.lexicographic_proof_contract` and must be reported with results; it is not the same claim as strict exact closure.
+
+All three numerical proof controls must be nonnegative.
 
 ## Exact status semantics
 
-- `OPTIMAL_LEXICOGRAPHIC` — all policy stages reached and proved under the configured criterion.
+- `OPTIMAL_LEXICOGRAPHIC` — all policy stages reached and closed under the configured proof contract.
 - `LEXICOGRAPHIC_LIMIT_REACHED` — feasible incumbent/partial proof only; lower-priority stages after the unproved stage are not optimized.
 - `lexicographic_stages` in result KPIs records per-stage value/status/gap/time/proof.
+- A structurally zero objective component is recorded as `TRIVIAL_ZERO` without consuming another MILP solve.
 
 ## Heuristic construction controls
 
@@ -175,7 +180,7 @@ In hierarchical mode, relocation/cross-machine and pair-swap candidates are sele
 - `lns_destroy_fraction`
 - `lns_seed`
 
-LNS is off by default for immediate replanning. Every repair candidate must preserve or improve the full hierarchical key before acceptance.
+LNS is off by default for immediate replanning. Every repair candidate must preserve or improve the full hierarchical key before acceptance. Its repair path uses the same downtime-normalized effective windows and frozen-job state as the incumbent; it does not regenerate a second, inconsistent calendar.
 
 ---
 
@@ -213,9 +218,22 @@ production_utility_policy:
   surplus_beyond_target_value: 0.05
 ```
 
-When enabled, original customer demand is preserved separately and the production target is expanded to a finite cap before normal route generation. Optional surplus therefore carries the same upstream route/aging/precedence structure as normal production.
+When enabled, original customer demand is preserved separately and the production target is expanded before normal route generation. Optional surplus therefore carries the same upstream route, lot-splitting, aging and precedence structure as normal production.
 
-Exact v5 maximizes the configured piecewise-linear surplus utility only after shortage and shortage fairness have been fixed.
+The production-target contract is intentionally strict:
+
+- `max_production_multiplier >= 1` defines the default finite cap `ceil(demand × multiplier)`;
+- `max_production_by_product[p]`, when supplied, **replaces** that default cap for product `p`; it is a hard maximum, not a hint;
+- an explicit maximum may not be below promised demand;
+- `target_surplus_by_product[p]` is the high-value surplus band and must satisfy `target_surplus <= max_production - demand`; it never enlarges the maximum production cap;
+- unknown product keys fail fast instead of being ignored;
+- `surplus_to_target_value >= surplus_beyond_target_value >= 0`;
+- the current route-generator representation requires `allow_unmet: true` when this policy is enabled, because optional capacity-filling lots must remain optional rather than being converted into hard customer demand;
+- positive stock-building for a product whose customer demand is zero is currently rejected. v3's surplus utility is demand-relative; a separate zero-demand inventory-building utility has not yet been modeled.
+
+Prepared scenarios retain `_service_demand_by_product` and are idempotently revalidated. Mutating the expanded `demand_by_product` independently of service demand/policy is rejected, rather than silently changing the optimization contract.
+
+Exact v5 maximizes the configured piecewise-linear surplus utility only after total shortage and shortage fairness have been fixed. The independent policy audit uses the same service-demand/surplus semantics.
 
 ---
 
@@ -236,6 +254,8 @@ These are the current abstractions for weighing/material readiness.
 - `main_compound_planned_batches`
 
 Missed direct/rework work contributes to total service shortage but not to the routed-product fairness denominator.
+
+Soft due dates remain soft even when lateness is larger than the planning-horizon length; v5 sizes tardiness variables from the actual latest completion plus aging and due time, rather than clipping tardiness to `horizon_sec`.
 
 ---
 
@@ -273,6 +293,8 @@ shift_extension_policy:
 ```
 
 The example costs are relative placeholders unless the plant supplies calibrated values.
+
+Enabled tier definitions are validated centrally: the regular tier must have `extra_sec=0` and zero cost; extension sizes must be unique/increasing; costs must be nonnegative and nondecreasing. This keeps exact tier selection and post-solve accounting semantically identical.
 
 When downtime splits a nominal shift, both the policy audit and exact v5 map effective windows back to the nominal shift by clock time. Exact v5 internalizes tier choice/cost at the extension-cost stage.
 
