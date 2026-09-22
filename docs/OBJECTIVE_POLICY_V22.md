@@ -1,188 +1,156 @@
 # Objective Policy v3 — Service, Balanced Shortage and Useful Capacity
 
-> Filename note: `OBJECTIVE_POLICY_V22.md` is retained for link compatibility; the content below describes the current `hierarchical_v3` policy.
+> The filename `OBJECTIVE_POLICY_V22.md` is retained for link compatibility. This document describes the current `hierarchical_v3` policy.
 
-## Operational policy
+## 1. Lexicographic operational key
 
-Every valid schedule is compared by one strict lexicographic key:
+Every validated successful schedule is compared by one strict key, smaller better:
 
 1. total customer-facing shortage;
 2. maximum normalized shortage across demanded products;
-3. negative route-safe production utility (therefore maximize useful surplus);
+3. negative route-safe production utility;
 4. total tardiness;
-5. 420/440/460/480-minute shift-extension cost;
+5. shift-extension tier cost;
 6. emergency-assignment batches;
 7. C-contamination batches;
 8. weighing-relief violations;
-9. direct heavy-to-heavy adjacency;
+9. heavy-heavy adjacency;
 10. baseline machine changes;
 11. baseline start-time deviation;
-12. sequence-dependent setup/cleaning time;
+12. sequence-dependent setup/cleaning;
 13. makespan.
 
-A lower-priority component can never compensate a worse earlier component. This ordering is the shared intended contract used by the independent `objective_policy.py` audit, exact MILP v5, policy-native local/pair-swap search, LNS acceptance and benchmark reporting.
+A later component can never compensate a worse earlier one. Exact v5, hierarchical candidate ranking, policy-native local/pair search, LNS acceptance and independent policy audit all use this ordering.
 
-The current audit/open-work ledger is `AUDIT_PROGRESS_2026_09_22_FA.md`.
+## 2. Customer service in final-equivalent units
 
-## Customer-service accounting
+For demanded product `p`:
 
-For demanded product `p`, define all customer-facing quantities in **final-equivalent product units**:
-
-- `d_p`: promised customer demand;
-- `I_p^F`: accepted usable Final inventory actually allocated to product `p` by canonical route generation, converted to final-equivalent units;
-- `Q_p^F`: scheduled Final output for product `p`, converted to final-equivalent units using the Final-stage route coefficient.
-
-Then:
+- `d_p` — promised customer demand;
+- `I_p` — usable Final inventory actually allocated to `p` during canonical job generation, in product-equivalent units;
+- `Q_p` — scheduled Final output converted to product-equivalent units using the Final-stage coefficient.
 
 ```text
-short_p   = max(0, d_p - I_p^F - Q_p^F)
-surplus_p = max(0, I_p^F + Q_p^F - d_p)
+short_p   = max(0, d_p - I_p - Q_p)
+surplus_p = max(0, I_p + Q_p - d_p)
 ```
 
-Total service shortage is the sum of routed Final shortage plus missed direct and line-rework requirements. Upstream Master jobs are not counted again as customer shortage. This prevents route double counting.
+Total service shortage is routed Final shortage plus missed direct and line-rework requirements. Missing upstream route stages are not counted again as customer shortage.
 
-### Why allocated inventory, not raw inventory, matters
+### Shared Final inventory
 
-Shared usable inventory is consumed deterministically during route generation. Therefore the independent service audit must reconstruct the quantity that was **actually allocated to each product** from the canonical generated job universe. Reading `usable_inventory[final_compound]` independently for every product would double-credit one shared Final stock quantity.
+A physical Final stock pool is consumed only once during route generation. Product-specific allocated stock is reconstructed from the canonical generated job universe, so shared positive Final inventory is not credited to every product using that Final.
 
-The same principle applies to route coefficients: if the Final-stage coefficient is not one compound batch per one product-equivalent batch, raw Final job quantity is not itself customer-equivalent output.
+### Route coefficients
 
-`banbury_aps/service_accounting.py` centralizes these conversions for the independent policy audit.
-
-### Current native-solver parity guard
-
-The independent audit now handles:
-
-- shared positive Final inventory across demanded products;
-- non-unit Final-stage route coefficients.
-
-Native exact-v5 service constraints and heuristic service-critical construction do **not yet** implement both edge domains with the same final-equivalent semantics. Public solve entry points therefore fail fast for those domains rather than allowing the solver to optimize one service definition and the audit to score another.
-
-This is a temporary implementation guard, not a business assumption. It may be removed only after exact, heuristic and independent-audit crafted regressions agree.
-
-## Shortage balance
+`route_stage_coefficients[p][c]` is physical stage-compound batches per one final-equivalent product batch. If the Final coefficient is `gamma_pF`, a scheduled Final lot of `q` physical batches contributes:
 
 ```text
-r_p = short_p / max(1, d_p)
-fairness_loss = max_p r_p
+q / gamma_pF
 ```
 
-After total shortage has been minimized/proved, the policy minimizes this worst normalized shortage ratio. Thus a product with a small demand cannot silently absorb a much larger service fraction loss merely because its absolute batch count is small.
+product-equivalent batches.
 
-## Piecewise-linear production utility
+This conversion is now native in:
 
-Let `s_p = surplus_p`, let `k_p` be the approved surplus target, and let `0 <= beta <= alpha`.
+- exact-v5 shortage/surplus constraints;
+- heuristic service-critical lot selection;
+- independent policy audit.
+
+## 3. Shortage fairness
 
 ```text
-U_p = alpha * min(s_p, k_p) + beta * max(0, s_p - k_p)
-U   = sum_p U_p
+ratio_p = short_p / max(1,d_p)
+fairness_loss = max_p ratio_p
 ```
 
-The policy minimizes `-U` only after shortage and shortage fairness have been fixed. The template uses relative placeholder values pending plant calibration.
+After total shortage is protected, the policy minimizes the worst normalized product shortage.
 
-This is intentionally **surplus utility only**. Demand service is represented by the two earlier shortage stages rather than being mixed into the production-utility number.
+## 4. Piecewise-linear production utility
 
-## Route-safe surplus
+For surplus `s_p`, approved target `k_p`, and `0 <= beta <= alpha`:
 
-When `production_utility_policy.enabled` is true, scenario preparation keeps original customer demand in `_service_demand_by_product` and expands only the production target to a finite cap. Standard route generation then creates every required upstream Master, aging and precedence relation. Final-only surplus shortcuts are not created.
+```text
+U_p = alpha * min(s_p,k_p)
+      + beta * max(0,s_p-k_p)
+U = sum_p U_p
+```
 
-- `max_production_multiplier` or `max_production_by_product` supplies the finite cap.
-- `target_surplus_by_product` defines `k_p`.
-- current generator contract requires `allow_unmet: true`; otherwise optional expanded route lots would become mandatory and preparation fails fast.
+The objective minimizes `-U` only after shortage/fairness are fixed. Demand service is not mixed into production utility.
 
-The production target and customer-service demand are therefore separate concepts.
+## 5. Route-safe optional production
 
-## Shift extension
+When `production_utility_policy.enabled` is true:
 
-If extension policy is enabled, each nominal production shift chooses one configured capacity tier. Effective solver windows may be split by downtime, but tier accounting is mapped back to the nominal shift by clock time.
+- original promised demand is retained in `_service_demand_by_product`;
+- only the finite production target is expanded;
+- normal route generation creates the complete upstream route, lot splitting, aging and precedence for optional surplus.
 
-Tier validation requires:
+Current contract requires `allow_unmet: true` so expanded capacity-fill lots stay optional.
 
-- a zero-cost regular tier with `extra_sec=0`;
-- finite, nonnegative values;
-- unique increasing extension sizes;
-- nondecreasing costs.
+## 6. Shift extension
 
-Exact MILP v5 contains tier-selection binaries and minimizes tier cost at stage 5. Heuristic/hybrid candidates are audited by the same nominal-shift accounting definition.
+Each nominal shift may choose one configured extension tier. Downtime can split a nominal shift into several effective windows, but usage/cost is mapped back to the nominal shift.
 
-## Soft operational rules
+Tier definitions require a zero-cost regular tier, finite/nonnegative values, increasing unique extension sizes and nondecreasing costs.
 
-Current configuration distinguishes:
+## 7. Emergency/contamination policy
 
-- Heavy Masters: `BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX`;
-- Semi-heavy Masters: `BHTUX, CIKUX, BINVX, BIRUX, CIQUX`.
+Lower-priority metrics include authorized emergency assignments and configured contamination-sensitive work on C. They are soft objective terms only when the corresponding emergency route is technically authorized.
 
-The current v3 implementation contains two separate lower-priority concepts:
+## 8. Heavy/Master-2 policy caveat
 
-1. a stateful Heavy/Master-2 relief violation;
-2. immediate heavy-to-heavy adjacency.
+Current v3 implementation contains:
 
-### Scope caveat — unresolved plant semantics
+- a stateful Heavy-since-last-Master-2 relief metric;
+- a separate immediate heavy-heavy adjacency metric.
 
-Supplied source traceability explicitly describes an earlier preference to avoid heavy/semi-heavy work consecutively **on mixer A**. The newer implementation introduced a Heavy-since-last-Master-2 state and parts of exact/audit logic currently apply that state more broadly across mixer paths.
+Historical supplied source wording is mixer-A-specific and includes semi-heavy language. Exact machine scope and semi-heavy participation remain unresolved plant facts (issue #7 / `DATA_ISSUES.md`). Restricted `weighing_policy_machines` configuration is therefore rejected rather than silently ignored.
 
-That broader scope is **not yet confirmed as a plant fact**. The exact machine scope and the role of semi-heavy recipes are recorded as unresolved in `DATA_ISSUES.md`. Until confirmed, benchmark/report language should describe this as the current implementation interpretation, not as a verified factory rule.
+## 9. Tardiness and hard due dates
 
-C emergency/contamination metrics are evaluated from actual assignment decisions; BINVX-on-C is feasible only when the scenario explicitly enables it.
+Soft due dates are optimized at stage 4.
 
-All these terms are lower priority than service/fairness/production/tardiness/extension stages.
+With `hard_due_dates: true`, due becomes a feasibility constraint. Exact MILP enforces it; explicit heuristic/hybrid/local hard-due entry points fail fast; `engine: auto` forces exact.
 
-## Tardiness and hard due dates
+## 10. Stability
 
-Tardiness is stage 4 when due dates are soft.
+After higher-priority service/time/policy stages, replanning penalizes:
 
-`hard_due_dates: true` changes the contract: the due bound becomes feasibility rather than a soft objective trade-off. Current public behavior is:
+- baseline machine changes;
+- absolute baseline start-time deviation.
 
-- exact MILP enforces `end + age <= due` for a present due job;
-- explicit heuristic/hybrid entry points fail fast because every insertion/rebuild/local move does not yet natively enforce the upper bound;
-- `engine: auto` forces the exact path instead of silently weakening hard due into soft tardiness.
+Frozen work is hard-fixed rather than merely penalized.
 
-Native heuristic hard-due support remains open work unless the project intentionally adopts exact-only hard due as the permanent contract.
+## 11. Exact proof semantics
 
-## Exact proof semantics — MILP v5
+MILP v5 solves the 13 objective levels sequentially. A lower level is exposed only after the higher level closes under the configured proof contract. Closed higher stages are fixed with an absolute numerical tolerance.
 
-`banbury_aps/milp_v5.py` solves the 13 policy components sequentially. After each stage closes under the configured criterion, a tight fixing constraint is added before the next objective is solved.
+Public labels:
 
-The exact backend uses one shared wall-clock budget across stages.
+- `OPTIMAL_LEXICOGRAPHIC` — all stages satisfy exact proof criteria;
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED` — all stages closed only under explicitly permitted approximate criteria;
+- `LEXICOGRAPHIC_LIMIT_REACHED` — valid incumbent/partial proof, no lower-stage optimization after the unclosed stage.
 
-Public proof labels distinguish exact proof from approximate closure:
+Approximate permission does not downgrade a genuinely exact zero-gap closure.
 
-- `OPTIMAL_LEXICOGRAPHIC`: every stage actually satisfies the exact proof criterion;
-- `APPROXIMATE_LEXICOGRAPHIC_CLOSED`: every stage closed only under an explicitly permitted approximate criterion; exact optimality is not claimed;
-- `LEXICOGRAPHIC_LIMIT_REACHED`: a feasible incumbent/partial proof exists but the current stage was not closed; lower stages are not optimized afterward.
+## 12. Large-instance search semantics
 
-`allow_approximate_lexicographic_proof: true` is permission. If every stage still reaches the exact gap criterion, exact status is retained.
+The hierarchical hybrid evaluates completed successful candidates with this same v3 key. Policy-native relocation/cross-machine moves, pair swaps and LNS acceptance use the same ordering.
 
-`lexicographic_stages` records the stage ledger.
+The portfolio uses a shared phase-admission wall budget. A phase already admitted finishes atomically; preemptive interruption inside a running neighborhood is future work.
 
-## Large-instance search semantics
+## 13. Release boundary
 
-For instances above exact-size thresholds, the hierarchical hybrid generates feasible gap-insertion candidates and ranks every completed candidate by this same v3 key.
+A solver objective is not a release certificate. Every solver-success plan must pass independent validation. Failed solver results retain their original status rather than being masked by post-validation.
 
-Relocation/cross-machine local search and pair swap are policy-native: completed moves are selected by the lexicographic key rather than first being filtered by the historical weighted scalar. LNS acceptance uses the same key.
+## 14. What is not yet a plant fact
 
-### Shared wall budget
+The objective ordering is implemented, but parameter values and some soft-rule semantics still require plant calibration/confirmation, especially:
 
-The hierarchical portfolio uses `solver_time_limit_sec` as a shared **phase-admission wall budget**:
+- extension tier costs;
+- product priority/surplus targets;
+- Heavy/Master-2 scope;
+- emergency/contamination policy interpretation.
 
-- candidate zero is always attempted;
-- after the budget expires, no additional candidate or improvement phase is admitted;
-- an already-admitted phase finishes atomically so a partial schedule state is never returned;
-- any overrun by that final phase is reported;
-- `solve_seconds` reports the whole portfolio wall time.
-
-This is not yet a preemptive deadline inside one running local-search or LNS phase. Strict-SLA inner-loop interruption is separate open work.
-
-## Solver failure, validation and release
-
-A failed solver result is not a schedule candidate and is not assigned a fabricated policy key.
-
-After `solve_auto(...)`:
-
-- solver-success + valid independent validation => release-eligible candidate;
-- solver-success + invalid validation => `VALIDATION_FAILED`;
-- solver failure/infeasibility keeps its original solver status, with validation retained only as diagnostics.
-
-## Replanning
-
-Replanning is not another objective or model. The caller sends the normal solver an updated scenario containing remaining demand, live availability/downtime/material state, the previous `baseline_schedule`, and `freeze_until_sec` (or explicit fixed rows). The same generator, objective policy, exact/hybrid portfolio and independent validator are used for the first plan and every replan.
+Historical/synthetic results must not be presented as current factory savings without real replay/shadow evidence.
