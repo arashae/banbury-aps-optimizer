@@ -28,7 +28,7 @@ from banbury_aps.hierarchical_search import (
 )
 from banbury_aps.lns import improve_large_neighborhood
 from banbury_aps.objective_policy import hierarchical_objective
-from banbury_aps.preprocess import feasible_machines
+from banbury_aps.preprocess import feasible_machines, normalized_scenario
 from banbury_aps.scenario_policy import prepare_operational_scenario
 
 
@@ -54,7 +54,7 @@ _VALID_ENGINES = {
 def estimate_exact_complexity(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Estimate exact-MILP sequencing size before building the full model."""
+    """Estimate exact-MILP sequencing size on the solver-ready job universe."""
     jobs, _, _, _ = generate_jobs(plant, scenario)
     machine_candidates = {machine: 0 for machine in plant["machines"]}
     assignments = 0
@@ -224,7 +224,12 @@ def _hierarchical_hybrid(
 
 
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    working = prepare_operational_scenario(scenario)
+    # Establish one canonical solver state before *any* job generation. This keeps
+    # lot splitting, complexity estimation, heuristic construction, local search,
+    # exact solving and validation on the same downtime/freeze/shared-stock job
+    # universe. Re-normalization inside lower layers is intentionally idempotent.
+    prepared = prepare_operational_scenario(scenario)
+    working = normalized_scenario(prepared)
     engine = str(working.get("engine", "auto")).lower()
     objective_mode = str(
         working.get("objective_mode", "hierarchical_v3")
@@ -315,6 +320,7 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "requested_engine": engine,
             "selected_engine": selected_engine,
             "objective_mode": objective_mode,
+            "scenario_semantics": "prepared_and_normalized_before_job_generation",
             "exact_job_threshold": int(
                 working.get("exact_job_threshold", 40)
             ),
@@ -442,13 +448,10 @@ def main():
         scenario["solver_log"] = True
 
     result = solve_auto(plant, scenario)
-    validation = validate_result(result, plant, scenario)
-    result.kpis["validation"] = validation
-    if not validation["valid"]:
-        result.success = False
-        result.message += (
-            f" | VALIDATION FAILED with {validation['error_count']} error(s)"
-        )
+    # solve_auto already validates against the exact prepared/normalized scenario
+    # used to generate this job universe. Re-validating against the raw YAML can
+    # falsely reject valid surplus lots, shift extensions or downtime-split IDs.
+    validation = result.kpis.get("validation", {})
 
     write_outputs(result, args.out)
     with open(
