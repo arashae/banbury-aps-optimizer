@@ -124,26 +124,31 @@ def _policy_errors(
 def validate_lot_sizing_policy(
     plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """Validate lot-sizing policy structure before job generation.
+    """Validate lot-sizing policy structure and merged effective bounds.
 
-    ``lot_sizing.py`` remains the authoritative resolver of effective bounds. This
-    function moves malformed-policy detection to public preflight and adds strict
-    checks that Python truthiness must not turn values such as ``"false"`` into an
-    enabled policy accidentally.
+    ``lot_sizing.py`` remains the authoritative resolver. This function moves bad
+    policy detection to public preflight, rejects truthy non-boolean enable flags,
+    validates cross-layer plant/scenario overrides and, when the surrounding plant
+    state is usable, resolves the policy against the same technical/calendar hard
+    maximum used by generation.
     """
-    compound_map = plant.get("compounds", {}) if isinstance(plant, Mapping) else {}
+    plant_map = plant if isinstance(plant, Mapping) else {}
+    scenario_map = scenario if isinstance(scenario, Mapping) else {}
+    compound_map = plant_map.get("compounds", {})
     compounds = set(map(str, compound_map)) if isinstance(compound_map, Mapping) else set()
-    rules = plant.get("rules", {}) if isinstance(plant, Mapping) else {}
+    rules = plant_map.get("rules", {})
     rules = rules if isinstance(rules, Mapping) else {}
 
+    base_policy = rules.get("lot_sizing_policy")
+    scenario_policy = scenario_map.get("lot_sizing_policy")
     errors = _policy_errors(
-        rules.get("lot_sizing_policy"),
+        base_policy,
         field="rules.lot_sizing_policy",
         compounds=compounds,
     )
     errors.extend(
         _policy_errors(
-            scenario.get("lot_sizing_policy") if isinstance(scenario, Mapping) else None,
+            scenario_policy,
             field="scenario.lot_sizing_policy",
             compounds=compounds,
         )
@@ -151,20 +156,16 @@ def validate_lot_sizing_policy(
     if errors:
         return errors
 
-    # After structural checks, resolve the merged plant+scenario policy for every
-    # referenced compound. This catches cross-layer combinations such as a scenario
-    # minimum above the plant/scenario configured maximum before model construction.
+    base_policy = base_policy or {}
+    scenario_policy = scenario_policy or {}
     referenced: set[str] = set()
-    for source in (
-        rules.get("lot_sizing_policy", {}) or {},
-        scenario.get("lot_sizing_policy", {}) or {},
-    ):
+    for source in (base_policy, scenario_policy):
         by_compound = source.get("by_compound", {}) if isinstance(source, Mapping) else {}
         if isinstance(by_compound, Mapping):
             referenced.update(map(str, by_compound))
 
-    # Defaults apply to all compounds, so check all known compounds when either
-    # layer configures a default bound or enables/disables the policy explicitly.
+    # A default or enabled flag changes every compound, so validate the merged
+    # effective interval for every known compound in that case.
     has_defaults = any(
         isinstance(source, Mapping)
         and any(
@@ -175,23 +176,24 @@ def validate_lot_sizing_policy(
                 "default_max_batches_per_job",
             )
         )
-        for source in (
-            rules.get("lot_sizing_policy", {}) or {},
-            scenario.get("lot_sizing_policy", {}) or {},
-        )
+        for source in (base_policy, scenario_policy)
     )
     if has_defaults:
         referenced.update(compounds)
 
     for compound in sorted(referenced & compounds):
-        # Use a very large technical ceiling here so preflight validates the merged
-        # policy interval itself without pretending to solve calendar feasibility.
+        try:
+            hard_max = lot_limit(compound, dict(plant_map), dict(scenario_map))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # The legacy structural preflight owns broken machine/calendar/master
+            # data. Avoid replacing its more specific diagnostics here.
+            continue
         try:
             lot_size_bounds(
                 compound,
-                dict(plant),
-                dict(scenario),
-                hard_max=10**9,
+                dict(plant_map),
+                dict(scenario_map),
+                hard_max=hard_max,
             )
         except (TypeError, ValueError) as exc:
             errors.append(
@@ -199,6 +201,7 @@ def validate_lot_sizing_policy(
                     "rule": "lot_sizing_policy_bounds",
                     "detail": str(exc),
                     "compound": compound,
+                    "technical_hard_max": hard_max,
                 }
             )
 
@@ -245,9 +248,10 @@ def validate_result_lot_bounds(
             if isinstance(row, Mapping):
                 rows.append((kind, row))
 
+    compound_map = plant.get("compounds", {}) if isinstance(plant, Mapping) else {}
     for kind, row in rows:
         compound = str(row.get("compound", ""))
-        if compound not in plant.get("compounds", {}):
+        if compound not in compound_map:
             continue
         raw_qty = row.get("qty_batches", row.get("qty"))
         qty = _positive_int(raw_qty)
@@ -262,8 +266,8 @@ def validate_result_lot_bounds(
                 scenario,
                 hard_max=hard_max,
             )
-        except (TypeError, ValueError):
-            # Input preflight owns malformed policy errors.
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # Input preflight owns malformed policy/master/calendar errors.
             continue
         if not enabled:
             minimum = 1
