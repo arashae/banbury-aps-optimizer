@@ -34,6 +34,8 @@ PROFILES: dict[str, dict[str, Any]] = {
         "engine": "milp",
         "objective_mode": "hierarchical_v3",
         "lexicographic_mip_rel_gap": 0.0,
+        "lexicographic_proof_gap": 1.0e-9,
+        "allow_approximate_lexicographic_proof": False,
     },
     "hierarchical_auto": {
         "engine": "auto",
@@ -76,6 +78,7 @@ def one_run(
     validation = aps.validate_result(result, plant, scenario)
     elapsed = time.perf_counter() - started
     kpis = result.kpis
+    policy = kpis.get("policy_objective", {})
     return {
         "profile": profile,
         "objective_mode": scenario["objective_mode"],
@@ -89,21 +92,42 @@ def one_run(
         "engine_revision": kpis.get("engine_revision"),
         "mip_gap": result.mip_gap,
         "objective_value": result.objective,
-        "policy_objective": kpis.get("policy_objective", {}),
+        "policy_objective": policy,
+        # Primary operational service metrics. These intentionally differ from raw
+        # unscheduled work: upstream stages and optional surplus are not customer
+        # shortage and must not contaminate the benchmark headline.
+        "service_shortage_batches": policy.get(
+            "total_service_shortage_batches"
+        ),
+        "max_shortage_ratio": policy.get("max_shortage_ratio"),
+        "production_utility": policy.get("production_utility"),
         "lexicographic_optimal": kpis.get("lexicographic_optimal"),
         "lexicographic_stages": kpis.get("lexicographic_stages"),
+        "lexicographic_proof_contract": kpis.get(
+            "lexicographic_proof_contract"
+        ),
         "solver_selection": kpis.get("solver_selection", {}),
         "requested_batches": kpis.get("requested_batches"),
         "unscheduled_batches": kpis.get("unscheduled_batches"),
         "mandatory_unscheduled_batches": kpis.get(
             "mandatory_unscheduled_batches"
         ),
-        "total_tardiness_sec": kpis.get("total_tardiness_sec"),
-        "sequence_setup_sec": kpis.get("sequence_setup_sec"),
-        "makespan_sec": kpis.get("makespan_sec"),
-        "baseline_machine_changes": kpis.get("baseline_machine_changes"),
-        "baseline_start_deviation_sec": kpis.get(
-            "baseline_start_deviation_sec"
+        "total_tardiness_sec": policy.get(
+            "total_tardiness_sec", kpis.get("total_tardiness_sec")
+        ),
+        "sequence_setup_sec": policy.get(
+            "sequence_setup_sec", kpis.get("sequence_setup_sec")
+        ),
+        "makespan_sec": policy.get(
+            "makespan_sec", kpis.get("makespan_sec")
+        ),
+        "baseline_machine_changes": policy.get(
+            "baseline_machine_changes",
+            kpis.get("baseline_machine_changes"),
+        ),
+        "baseline_start_deviation_sec": policy.get(
+            "baseline_start_deviation_sec",
+            kpis.get("baseline_start_deviation_sec"),
         ),
         "frozen_jobs": kpis.get("frozen_jobs"),
         "n_jobs": kpis.get("n_jobs"),
@@ -128,8 +152,8 @@ def markdown(payload: dict[str, Any]) -> str:
         "",
         "## Summary",
         "",
-        "| Profile | Policy | Valid runs | Fully proven | Median seconds | Median shortage | Median tardiness (s) | Median setup (s) | Median makespan (s) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Profile | Policy | Valid runs | Fully proven | Median seconds | Median service shortage | Median worst shortage ratio | Median production utility | Median tardiness (s) | Median setup (s) | Median makespan (s) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, summary in payload["summary"].items():
         lines.append(
@@ -137,7 +161,9 @@ def markdown(payload: dict[str, Any]) -> str:
             f"{summary['valid_runs']}/{summary['runs']} | "
             f"{summary['fully_proven_runs']}/{summary['runs']} | "
             f"{summary['median_wall_seconds']} | "
-            f"{summary['median_unscheduled_batches']} | "
+            f"{summary['median_service_shortage_batches']} | "
+            f"{summary['median_max_shortage_ratio']} | "
+            f"{summary['median_production_utility']} | "
             f"{summary['median_tardiness_sec']} | "
             f"{summary['median_setup_sec']} | "
             f"{summary['median_makespan_sec']} |"
@@ -146,9 +172,10 @@ def markdown(payload: dict[str, Any]) -> str:
         "",
         "## Rules",
         "",
+        "- The headline shortage metric is `policy_objective.total_service_shortage_batches`; raw `unscheduled_batches` is retained only as a diagnostic because it can include upstream or optional work.",
         "- Compare engine-native objective values only inside the same objective mode.",
         "- `legacy_exact` proves global optimality only for the frozen weighted MILP when status is `OPTIMAL` and the reported gap is zero.",
-        "- `hierarchical_exact` is globally lexicographic-optimal only when status is `OPTIMAL_LEXICOGRAPHIC` and every recorded stage has `proven_optimal: true`.",
+        "- `hierarchical_exact` is lexicographic-optimal only when status is `OPTIMAL_LEXICOGRAPHIC` and every recorded stage has `proven_optimal: true` under its recorded proof contract.",
         "- `LEXICOGRAPHIC_LIMIT_REACHED` is a feasible partial-proof result, not a global-optimality certificate.",
         "- Hierarchical hybrid/LNS profiles are compared by `policy_objective.lexicographic_key`, never by the legacy scalar diagnostic.",
         "- Every accepted run must have `valid: true` from the independent validator.",
@@ -215,6 +242,15 @@ def main() -> None:
             "median_wall_seconds": med(
                 [row["wall_seconds_including_validation"] for row in rows]
             ),
+            "median_service_shortage_batches": med(
+                [row["service_shortage_batches"] for row in rows]
+            ),
+            "median_max_shortage_ratio": med(
+                [row["max_shortage_ratio"] for row in rows]
+            ),
+            "median_production_utility": med(
+                [row["production_utility"] for row in rows]
+            ),
             "median_unscheduled_batches": med(
                 [row["unscheduled_batches"] for row in rows]
             ),
@@ -239,6 +275,9 @@ def main() -> None:
             "repetitions": args.repetitions,
             "profiles": names,
             "timing_scope": "solve_auto plus independent validation",
+            "primary_shortage_metric": (
+                "policy_objective.total_service_shortage_batches"
+            ),
         },
         "summary": summary,
         "records": records,
