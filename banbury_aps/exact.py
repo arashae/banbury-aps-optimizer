@@ -3,41 +3,53 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from .core import SolveResult
-from .milp_v4 import solve as _solve_milp
+from .milp_v4 import solve as _solve_legacy_milp
+from .milp_v5 import solve as _solve_lexicographic_milp
 from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
 from .scenario_policy import prepare_operational_scenario
 
 
-def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    """Solve HiGHS MILP v4 under the shared operational scenario policy.
+_HIERARCHICAL_MODES = {
+    "hierarchical",
+    "hierarchical_v2",
+    "hierarchical_v3",
+    "lexicographic",
+    "lexicographic_v2",
+    "lexicographic_v3",
+}
 
-    MILP v4 still optimizes the legacy weighted scalar objective. The strict
-    hierarchical operational objective is currently enforced by the hybrid
-    candidate-selection layer in optimizer.solve_auto().
+
+def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
+    """Solve the requested exact MILP under one operational scenario policy.
+
+    ``legacy_weighted`` routes to the frozen HiGHS MILP v4 benchmark.
+    Hierarchical/lexicographic modes route to staged exact MILP v5.  v5 enters a
+    lower-priority stage only after the preceding stage is proved optimal, so an
+    interrupted solve returns a partial-proof status rather than a false global
+    optimality claim.
     """
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
-    result = _solve_milp(plant, normalized_scenario(prepared))
+    working = normalized_scenario(prepared)
+    objective_mode = str(
+        prepared.get("objective_mode", "hierarchical_v3")
+    ).lower()
+
+    if objective_mode in _HIERARCHICAL_MODES:
+        result = _solve_lexicographic_milp(plant, working)
+        result.kpis["engine"] = "highs_lexicographic_v5"
+        result.kpis["engine_revision"] = "v5"
+        return result
+
+    result = _solve_legacy_milp(plant, working)
     result.kpis["engine"] = "highs_milp_v2"
     result.kpis["engine_revision"] = "v4"
 
-    if str(prepared.get("objective_mode", "hierarchical_v2")).lower() in {
-        "hierarchical",
-        "hierarchical_v2",
-        "lexicographic",
-        "lexicographic_v2",
-    }:
-        result.kpis["objective_compatibility_warning"] = (
-            "MILP v4 proves optimality for the legacy weighted scalar objective, "
-            "not for hierarchical_v2. Use auto/hybrid for operational hierarchical "
-            "selection until exact v5 implements staged lexicographic solves."
-        )
-
     if bool(prepared.get("shift_extension_policy", {}).get("enabled", False)):
         result.kpis["shift_extension_exact_warning"] = (
-            "MILP v4 can use expanded shift capacity but does not yet internalize "
-            "tier cost in its exact objective. Operational auto mode therefore "
-            "routes hierarchical_v2 through the hybrid policy engine."
+            "Legacy MILP v4 can use expanded shift capacity but does not "
+            "internalize tier cost. Use a hierarchical objective_mode to route "
+            "the same instance through staged exact MILP v5."
         )
     return result
