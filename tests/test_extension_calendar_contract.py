@@ -31,6 +31,22 @@ def _scenario(shifts):
     }
 
 
+def test_extension_rejects_non_boolean_enabled_before_truthiness_can_expand():
+    scenario = _scenario([{"start_sec": 0, "end_sec": 25200}])
+    scenario["shift_extension_policy"]["enabled"] = "false"
+
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        prepare_operational_scenario(scenario)
+
+
+def test_extension_requires_positive_horizon_before_expansion():
+    scenario = _scenario([{"start_sec": 0, "end_sec": 25200}])
+    scenario["horizon_sec"] = 0
+
+    with pytest.raises(ValueError, match="horizon_sec must be a positive integer"):
+        prepare_operational_scenario(scenario)
+
+
 def test_extension_rejects_unsorted_nominal_shifts_before_expansion():
     scenario = _scenario(
         [
