@@ -875,8 +875,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         scenario.get("lexicographic_mip_rel_gap", default_stage_gap)
     )
     proof_gap = float(scenario.get("lexicographic_proof_gap", 1e-9))
+    # This is an ABSOLUTE objective-value tolerance, not a relative fraction of
+    # the achieved stage value. Relative scaling would let a later stage degrade a
+    # high-magnitude earlier objective (for example tardiness) by whole seconds.
     fix_tolerance = max(
-        1e-9,
+        0.0,
         float(scenario.get("lexicographic_fix_tolerance", 1e-7)),
     )
     stage_log: List[Dict[str, Any]] = []
@@ -897,6 +900,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "mip_gap": 0.0,
                     "proven_optimal": True,
                     "solve_seconds": 0.0,
+                    "fix_tolerance_abs": 0.0,
                 }
             )
             continue
@@ -988,7 +992,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             all_proven = False
             break
 
-        tolerance = fix_tolerance * max(1.0, abs(value))
+        tolerance = fix_tolerance
+        stage_log[-1]["fix_tolerance_abs"] = tolerance
         builder.add(
             dict(expression),
             value - tolerance,
