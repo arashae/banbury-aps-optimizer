@@ -95,3 +95,18 @@ def test_already_prepared_regular_calendar_is_revalidated_after_mutation():
 
     with pytest.raises(ValueError, match="ordered chronologically"):
         expand_shift_tiers(tampered)
+
+
+def test_already_prepared_regular_calendar_must_remain_a_mapping():
+    scenario = _scenario(
+        [
+            {"start_sec": 0, "end_sec": 25200},
+            {"start_sec": 28800, "end_sec": 54000},
+        ]
+    )
+    prepared = expand_shift_tiers(scenario)
+    tampered = deepcopy(prepared)
+    tampered["_regular_shifts"] = "corrupt"
+
+    with pytest.raises(ValueError, match="_regular_shifts must be a mapping"):
+        expand_shift_tiers(tampered)
