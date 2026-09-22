@@ -20,7 +20,6 @@ import optimizer as aps
 
 
 PROFILES: dict[str, dict[str, Any]] = {
-    # Frozen reproducibility baselines.
     "legacy_exact": {
         "engine": "milp",
         "objective_mode": "legacy_weighted",
@@ -29,7 +28,6 @@ PROFILES: dict[str, dict[str, Any]] = {
         "engine": "hybrid",
         "objective_mode": "legacy_weighted",
     },
-    # Operational v3 portfolio.
     "hierarchical_exact": {
         "engine": "milp",
         "objective_mode": "hierarchical_v3",
@@ -41,8 +39,6 @@ PROFILES: dict[str, dict[str, Any]] = {
         "engine": "auto",
         "objective_mode": "hierarchical_v3",
     },
-    # Force the heuristic path so base-vs-LNS remains a meaningful equal-path
-    # comparison even on scenarios small enough for exact v5.
     "hierarchical_base": {
         "engine": "hybrid",
         "objective_mode": "hierarchical_v3",
@@ -75,8 +71,16 @@ def one_run(
     scenario.update(PROFILES[profile])
     started = time.perf_counter()
     result = aps.solve_auto(plant, scenario)
-    validation = aps.validate_result(result, plant, scenario)
     elapsed = time.perf_counter() - started
+
+    # solve_auto owns the canonical prepared/normalized scenario and already runs
+    # the independent release validator exactly once. Re-validating here used to
+    # duplicate work, distort wall time, and risk evaluating against a separately
+    # prepared state. Fallback is retained only for compatibility with old results.
+    validation = result.kpis.get("validation")
+    if not isinstance(validation, dict):
+        validation = aps.validate_result(result, plant, scenario)
+
     kpis = result.kpis
     policy = kpis.get("policy_objective", {})
     return {
@@ -87,15 +91,13 @@ def one_run(
         "status": result.status,
         "success": result.success,
         "valid": bool(validation.get("valid")),
+        "release_eligible": bool(validation.get("release_eligible", False)),
         "validator_errors": validation.get("errors", []),
         "engine": kpis.get("engine"),
         "engine_revision": kpis.get("engine_revision"),
         "mip_gap": result.mip_gap,
         "objective_value": result.objective,
         "policy_objective": policy,
-        # Primary operational service metrics. These intentionally differ from raw
-        # unscheduled work: upstream stages and optional surplus are not customer
-        # shortage and must not contaminate the benchmark headline.
         "service_shortage_batches": policy.get(
             "total_service_shortage_batches"
         ),
@@ -178,7 +180,7 @@ def markdown(payload: dict[str, Any]) -> str:
         "- `hierarchical_exact` is lexicographic-optimal only when status is `OPTIMAL_LEXICOGRAPHIC` and every recorded stage has `proven_optimal: true` under its recorded proof contract.",
         "- `LEXICOGRAPHIC_LIMIT_REACHED` is a feasible partial-proof result, not a global-optimality certificate.",
         "- Hierarchical hybrid/LNS profiles are compared by `policy_objective.lexicographic_key`, never by the legacy scalar diagnostic.",
-        "- Every accepted run must have `valid: true` from the independent validator.",
+        "- Every accepted run must have solver success, `valid: true`, and `release_eligible: true` from the single independent release validation performed by `solve_auto`.",
         "- Replanning acceptance additionally requires frozen-job preservation and zero downtime overlap; inspect `benchmark.json`.",
     ]
     return "\n".join(lines) + "\n"
@@ -226,7 +228,9 @@ def main() -> None:
         summary[name] = {
             "objective_mode": PROFILES[name]["objective_mode"],
             "runs": len(rows),
-            "valid_runs": sum(bool(row["valid"]) for row in rows),
+            "valid_runs": sum(
+                bool(row["valid"] and row["release_eligible"]) for row in rows
+            ),
             "fully_proven_runs": sum(
                 bool(row.get("lexicographic_optimal"))
                 or (
@@ -274,7 +278,9 @@ def main() -> None:
             "platform": platform.platform(),
             "repetitions": args.repetitions,
             "profiles": names,
-            "timing_scope": "solve_auto plus independent validation",
+            "timing_scope": (
+                "one solve_auto call including its single independent release validation"
+            ),
             "primary_shortage_metric": (
                 "policy_objective.total_service_shortage_batches"
             ),
