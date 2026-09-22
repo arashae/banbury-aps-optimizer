@@ -13,8 +13,10 @@ import optimizer as o
 def _base_direct_scenario(quantity: int):
     return {
         "horizon_sec": 4000,
-        "default_due_sec": 4000,
-        "direct_due_sec": 4000,
+        # GHSUW carries an 8h post-process aging time. Keep the due point well
+        # beyond this tiny calendar regression so we test window semantics only.
+        "default_due_sec": 40000,
+        "direct_due_sec": 40000,
         "allow_unmet": False,
         "engine": "milp",
         "objective_mode": "legacy_weighted",
@@ -40,8 +42,6 @@ def test_touching_windows_form_one_continuous_capacity_block():
         {"start_sec": 1000, "end_sec": 2000},
     ]
     scenario["horizon_sec"] = 2000
-    scenario["default_due_sec"] = 2000
-    scenario["direct_due_sec"] = 2000
 
     jobs, *_ = o.generate_jobs(plant, scenario)
     assert [job.qty for job in jobs] == [10]
@@ -63,8 +63,6 @@ def test_real_downtime_remains_a_hard_gap_inside_continuous_mode():
         {"start_sec": 1000, "end_sec": 2000},
     ]
     scenario["horizon_sec"] = 2000
-    scenario["default_due_sec"] = 2000
-    scenario["direct_due_sec"] = 2000
     scenario["machine_downtime"]["B"] = [
         {"start_sec": 900, "end_sec": 1100}
     ]
