@@ -23,6 +23,20 @@ def _integer_seconds(value: Any, field: str) -> int:
     return int(rounded)
 
 
+def _positive_horizon(scenario: Mapping[str, Any]) -> int:
+    horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
+    if horizon <= 0:
+        raise ValueError("horizon_sec must be a positive integer when shift extension is enabled")
+    return horizon
+
+
+def _extension_enabled(policy: Mapping[str, Any]) -> bool:
+    value = policy.get("enabled", False)
+    if not isinstance(value, bool):
+        raise ValueError("shift_extension_policy.enabled must be a boolean")
+    return value
+
+
 def normalized_extension_tiers(policy: Mapping[str, Any]):
     """Return one validated shift-extension tier definition.
 
@@ -132,7 +146,7 @@ def _validated_nominal_shifts(
     ``next_start`` endpoint. Otherwise an unsorted or malformed input list could be
     transformed into apparently valid expanded windows and change capacity silently.
     """
-    horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
+    horizon = _positive_horizon(scenario)
     regular_by_machine = _regular_shift_mapping(scenario)
     raw_for_machine = regular_by_machine.get(machine, [])
     if raw_for_machine is None:
@@ -161,7 +175,7 @@ def _validated_nominal_shifts(
             raise ValueError(
                 f"shifts[{machine!r}][{idx}] must satisfy 0 <= start_sec < end_sec"
             )
-        if horizon > 0 and end > horizon:
+        if end > horizon:
             raise ValueError(
                 f"shifts[{machine!r}][{idx}] ends after horizon_sec={horizon}"
             )
@@ -185,9 +199,13 @@ def _nominal_capacity_windows(
 ):
     """Return nominal shift windows with their maximum extension endpoints."""
     policy = scenario.get("shift_extension_policy", {})
+    if not isinstance(policy, Mapping):
+        raise ValueError("shift_extension_policy must be a mapping")
+    if not _extension_enabled(policy):
+        return []
     tiers = normalized_extension_tiers(policy)
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
-    horizon = _integer_seconds(scenario.get("horizon_sec", 0), "horizon_sec")
+    horizon = _positive_horizon(scenario)
     shifts = _validated_nominal_shifts(scenario, machine)
     out = []
     for idx, sh in enumerate(shifts):
@@ -222,10 +240,11 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
     policy = out.get("shift_extension_policy", {}) or {}
     if not isinstance(policy, Mapping):
         raise ValueError("shift_extension_policy must be a mapping")
-    if not bool(policy.get("enabled", False)):
+    if not _extension_enabled(policy):
         return out
 
     tiers = normalized_extension_tiers(policy)
+    horizon = _positive_horizon(out)
     if "_regular_shifts" in out:
         # Idempotent preparation still re-validates the stored regular calendar so
         # a caller cannot mutate internal prepared state and bypass the contract.
@@ -235,7 +254,6 @@ def expand_shift_tiers(scenario: Mapping[str, Any]) -> Dict[str, Any]:
         return out
 
     max_extra = max(int(t.get("extra_sec", 0)) for t in tiers)
-    horizon = _integer_seconds(out.get("horizon_sec", 0), "horizon_sec")
     regular_raw = deepcopy(out.get("shifts", {}))
     if not isinstance(regular_raw, Mapping):
         raise ValueError("shifts must be a mapping")
@@ -273,7 +291,7 @@ def overtime_tier_usage(
     policy = scenario.get("shift_extension_policy", {}) or {}
     if not isinstance(policy, Mapping):
         raise ValueError("shift_extension_policy must be a mapping")
-    if not bool(policy.get("enabled", False)):
+    if not _extension_enabled(policy):
         return 0.0, {
             "enabled": False,
             "used_shifts": [],
@@ -281,6 +299,7 @@ def overtime_tier_usage(
         }
 
     tiers = normalized_extension_tiers(policy)
+    _positive_horizon(scenario)
     used = []
     total_cost = 0.0
     rows_by_nominal = {}
