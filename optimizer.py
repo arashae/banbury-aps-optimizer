@@ -298,6 +298,40 @@ def _hierarchical_hybrid(
     return selected
 
 
+def _hierarchical_constructive_portfolio(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> SolveResult:
+    """Run explicit heuristic mode without falling back to legacy restart ranking.
+
+    ``heuristic_solve`` still has a backward-compatible weighted scalar used to pick
+    the best result when it performs several internal restarts. That behavior is
+    correct for legacy mode but is not the selection contract for hierarchical_v3.
+
+    For an explicit hierarchical ``engine: heuristic`` request, therefore run one
+    constructive restart per candidate and let the same full v3 policy key used by
+    the hybrid portfolio choose the incumbent. Improvement neighborhoods are disabled
+    so the engine remains a constructive-heuristic request rather than silently
+    becoming hybrid/local search.
+    """
+    working = deepcopy(scenario)
+    requested_restarts = max(1, int(working.get("heuristic_restarts", 80)))
+    working["hierarchical_candidate_runs"] = 1
+    working["hierarchical_restarts_per_candidate"] = requested_restarts
+    working["local_search_enabled"] = False
+    working["pair_swap_enabled"] = False
+    working["lns_enabled"] = False
+    result = _hierarchical_hybrid(plant, working)
+    result.kpis.setdefault("hierarchical_candidate_search", {})
+    result.kpis["hierarchical_candidate_search"].update(
+        {
+            "mode": "constructive_only",
+            "requested_engine": "heuristic",
+            "requested_heuristic_restarts": requested_restarts,
+        }
+    )
+    return result
+
+
 def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     prepared = prepare_operational_scenario(scenario)
     working = normalized_scenario(prepared)
@@ -335,8 +369,16 @@ def solve_auto(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
     if engine == "heuristic":
-        result = heuristic_solve(plant, working)
-        selected_engine = "heuristic"
+        result = (
+            _hierarchical_constructive_portfolio(plant, working)
+            if hierarchical
+            else heuristic_solve(plant, working)
+        )
+        selected_engine = (
+            "hierarchical_heuristic_portfolio"
+            if hierarchical
+            else "heuristic"
+        )
 
     elif engine in {"hybrid", "matheuristic", "local"}:
         result = (
