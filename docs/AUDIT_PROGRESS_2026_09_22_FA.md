@@ -1,286 +1,466 @@
 # وضعیت ممیزی، اصلاحات و کارهای باقی‌مانده — ۲۲ سپتامبر ۲۰۲۶
 
-این سند snapshot وضعیت branch `feature/hierarchical-v3-exact-v5` بعد از دور جدید audit و hardening است. هدفش این است که هیچ اصلاح یا محدودیت مهم فقط در conversation history باقی نماند.
+این سند ledger مهندسی branch `feature/hierarchical-v3-exact-v5` است: چه چیزی اصلاح شده، چه guardهایی عمداً فعال‌اند، کدام semantics authoritative شده و چه چیزهایی هنوز واقعاً باز است.
 
-**Head قبل از ایجاد این سند:** `dd40120c4c3e965b5ab2b97a60a50aebee48c380`
+این فایل جای specificationهای authoritative را نمی‌گیرد. در اختلاف semantics از این ترتیب استفاده شود:
 
-این سند جای `MODEL.md`، `OBJECTIVE_POLICY_V22.md` یا `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` را نمی‌گیرد. آن‌ها همچنان authoritative semantics هستند. این فایل یک ledger مهندسی از «چه چیزی اصلاح شد / چه چیزی هنوز باز است» است.
+1. `MODEL.md` / `MODEL_FA.md`
+2. `OBJECTIVE_POLICY_V22.md`
+3. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+4. `CONFIGURATION.md`
+5. code + regression evidence
 
 ---
 
-## 1. اصلاحات انجام‌شده در این دور
+# 1. اصلاحات انجام‌شده در audit فعلی
 
-### 1.1 Hard-due routing و قرارداد feasibility
+## 1.1 Hard-due feasibility contract
 
-- برای `hard_due_dates=true` مسیر exact به‌صورت صریح تست شد و auto routing در حال حاضر hard-due را به exact MILP می‌فرستد تا heuristic نتواند soft tardiness را به‌جای hard feasibility جا بزند.
-- regression مخصوص explicit heuristic rejection و auto exact routing اضافه شد.
-- commitهای مرتبط: `301285b`, به‌همراه تست‌های correctness موجود.
+مشکل: heuristic قدیمی Tardiness را soft optimize می‌کرد و اگر `hard_due_dates=true` به همان مسیر می‌رفت، ممکن بود Candidate سریع بسازد ولی Due Hard را فقط validator آخر رد کند.
 
-**وضعیت:** ایمن به‌صورت fail-fast/exact-routing؛ native hard-due داخل heuristic هنوز باز است.
+اصلاح:
 
-### 1.2 Independent validator hardening
+- exact MILP hard due را به‌صورت feasibility upper bound enforce می‌کند؛
+- explicit `heuristic/hybrid/matheuristic/local` با Hard Due فعلاً Fail Fast می‌شوند؛
+- `engine:auto` برای Hard Due مستقل از exact-size threshold، Exact را force می‌کند؛
+- regression برای heuristic rejection و auto exact forcing اضافه شده است.
 
-Validator از یک check ساده به release gate دفاعی ارتقا پیدا کرد:
+commit مرتبط: `301285b` و regressionهای correctness.
 
-- malformed/non-mapping rows را reject می‌کند؛
-- `NaN`/`Inf` و numeric payload خراب را crash نمی‌کند و error گزارش می‌دهد؛
-- duplicate scheduled و duplicate unscheduled را تشخیص می‌دهد؛
-- coverage duplication/missing/unknown job را بررسی می‌کند؛
-- canonical identity شامل compound/product/stage/quantity و در صورت وجود type/source را کنترل می‌کند؛
-- `duration_sec`, `ready_after_age_sec`, `due_sec`, `tardiness_sec`, `shift_index` و زمان‌های start/end را با canonical job و calendar تطبیق می‌دهد؛
-- frozen-job identity را سخت‌گیرانه‌تر بررسی می‌کند؛
-- regression mutation برای validator اضافه شد.
+### تصمیم release-line
 
-commitهای مرتبط:
+برای **نسخه فعلی** Hard Due رسماً **Exact-only contract** است. Native hard-due heuristic support می‌تواند enhancement آینده باشد، اما نبود آن دیگر ambiguity مستنداتی نیست و نباید با fallback soft پنهان شود.
 
-- `551ced0` — harden independent schedule validation
-- `c018c97` — validator mutation regressions
-- `b9d0196` — optional unscheduled stage compatibility fix
+**وضعیت:** بسته برای contract فعلی.
 
-**وضعیت:** بسته برای edge-caseهای فعلی؛ بعد از هر تغییر output schema باید این validator هم sync شود.
+---
 
-### 1.3 Scenario-policy hardening
+## 1.2 Independent validator hardening
 
-`prepare_operational_scenario(...)` و surplus preparation سخت‌گیرانه‌تر شدند:
+Validator از check ساده به release gate دفاعی ارتقا یافت:
 
-- batch quantityهای fractional دیگر silent `int(...)` truncate نمی‌شوند؛
-- `NaN/Inf` در priority/due/multiplier/utility values رد می‌شوند؛
-- prepared scenario دوباره revalidate می‌شود و mutation ناسازگار در `_service_demand_by_product` یا production target قبول نمی‌شود؛
-- production cap، target surplus و zero-demand stock-building guardها حفظ و سخت‌تر شدند؛
-- disabled utility policy نمی‌تواند stale utility value وارد policy key کند.
+- malformed/non-mapping row؛
+- missing/duplicate scheduled ID؛
+- duplicate unscheduled ID؛
+- overlap scheduled/unscheduled coverage؛
+- unknown/missing canonical job؛
+- product/compound/stage/quantity identity؛
+- optional type/source identity؛
+- `NaN`/`Inf` و numeric payload خراب؛
+- start/end/duration؛
+- `ready_after_age_sec`؛
+- due/tardiness؛
+- shift index؛
+- eligibility؛
+- lot limit؛
+- effective calendar/downtime؛
+- machine sequence/setup؛
+- release؛
+- route precedence/aging/spacing؛
+- frozen identity/machine/start؛
+- batch accounting.
 
-commitهای مرتبط:
+برای unscheduled row، fieldهای legacy مثل `stage` اجباری نیستند؛ اگر output شوند باید صحیح باشند.
 
-- `502c115` — harden scenario policy parsing/idempotence
-- `850540b` — scenario-policy regression coverage
+commitها:
 
-**وضعیت:** بسته برای malformed-policy inputs شناخته‌شده.
+- `551ced0` — validator hardening
+- `c018c97` — mutation regressions
+- `b9d0196` — optional unscheduled-stage compatibility
 
-### 1.4 Shift-extension capacity policy hardening
+**وضعیت:** بسته برای output contract فعلی.
 
-- tier values باید finite و معتبر باشند؛
-- regular zero-cost tier contract حفظ شد؛
-- extra seconds باید unique/increasing و cost nondecreasing باشد؛
-- nominal shift windowها و horizon malformed fail-fast می‌شوند؛
-- regression برای `NaN/Inf` و malformed tiers اضافه شد.
+---
 
-commitهای مرتبط:
+## 1.3 Scenario-policy hardening
+
+- Batch Fractional دیگر silent `int(...)` truncate نمی‌شود؛
+- `NaN/Inf` در priority/due/multiplier/utility رد می‌شود؛
+- prepared scenario مجدداً validate می‌شود؛
+- mutation ناسازگار `_service_demand_by_product` / expanded target رد می‌شود؛
+- production cap/target surplus/zero-demand stock-building guardها سخت‌تر شدند؛
+- disabled utility policy نمی‌تواند stale utility وارد key کند.
+
+commitها:
+
+- `502c115`
+- `850540b`
+
+**وضعیت:** بسته برای malformed policy inputهای شناخته‌شده.
+
+---
+
+## 1.4 Shift-extension policy hardening
+
+- Tier values باید finite/nonnegative باشند؛
+- regular tier = `extra_sec=0,cost=0`؛
+- `extra_sec` یکتا و increasing؛
+- cost nondecreasing؛
+- malformed nominal shift/horizon fail-fast؛
+- regression برای non-finite/malformed tier اضافه شد.
+
+commitها:
 
 - `d1281ab`
 - `7a43539`
 
-**وضعیت:** بسته برای validation contract فعلی.
+**وضعیت:** بسته.
 
-### 1.5 Preflight بازنویسی/سخت‌گیری
+---
 
-Preflight دیگر نباید خودش روی input بد crash کند یا typo را تا solver عبور دهد. checkها توسعه پیدا کردند برای:
+## 1.5 Preflight structural hardening
+
+Preflight توسعه یافت تا قبل از Job Generation typo/reference/range خراب را بگیرد:
 
 - non-finite temporal/solver controls؛
 - integer-like batch quantities؛
-- unknown machine در shifts/downtime/rules/eligibility overrides؛
-- unknown compound/product references؛
+- unknown machine در shifts/downtime/rules/eligibility؛
+- unknown compound/product reference؛
 - route-stage coefficient روی compound خارج از route؛
-- invalid batch limits و objective weights؛
-- priority/due maps با product ناشناخته؛
-- malformed calendar intervals؛
-- compound mapهای scenario با key/value نامعتبر.
+- invalid batch limits / objective weights؛
+- priority/due product typo؛
+- malformed calendar؛
+- malformed scenario compound maps.
 
-commitهای مرتبط:
+commitها:
 
-- `67d4a92` — structural preflight hardening
-- `082fc26` — regression tests for references/ranges
+- `67d4a92`
+- `082fc26`
 
-**وضعیت:** بخش عمده بسته؛ باید همراه اضافه‌شدن هر config جدید توسعه یابد.
+**وضعیت:** بسته برای schema فعلی؛ هر config جدید باید test/preflight خودش را اضافه کند.
 
-### 1.6 Service accounting canonicalization
+---
 
-یک inconsistency مهم پیدا شد: policy audit قبلاً usable Final inventory را مستقیم از `usable_inventory` برای هر product credit می‌کرد. در routeهایی که Final مشترک دارند، یک stock می‌توانست دوبار credit شود. همچنین Final-stage coefficient غیر۱ به final-equivalent درست تبدیل نمی‌شد.
+## 1.6 Canonical service accounting
 
-اصلاحات:
+مشکل مهم audit:
 
-- ماژول مشترک `banbury_aps/service_accounting.py` اضافه شد؛
-- allocation واقعی Final inventory از canonical generated job universe infer می‌شود؛
+1. Audit قبلی `usable_inventory[Final]` را برای هر Product مستقل credit می‌کرد؛ اگر Final مشترک بود یک stock می‌توانست چندبار حساب شود.
+2. Final-stage coefficient غیر۱ به customer-equivalent تبدیل نمی‌شد.
+3. Direct/Rework shortage می‌توانست به payload output row وابسته باشد.
+
+اصلاح:
+
+- `banbury_aps/service_accounting.py` اضافه شد؛
+- Final inventory allocation واقعی از canonical generated job universe reconstruct می‌شود؛
 - scheduled Final output به final-equivalent تبدیل می‌شود؛
-- direct/rework shortage از canonical job quantity خوانده می‌شود، نه payload قابل‌دستکاری output row؛
-- `objective_policy.py` به accounting مشترک وصل شد؛
-- regressions برای shared Final stock، coefficient غیر۱ و tampered direct row اضافه شد.
+- direct/rework shortage از canonical Job Quantity می‌آید؛
+- `objective_policy.py` به accounting مشترک متصل شد؛
+- regression برای shared Final، Final coefficient و tampered direct row اضافه شد.
 
-commitهای مرتبط:
+commitها:
 
-- `7676873` — shared service-accounting helper
-- `3e0c2a2` — canonical policy audit integration
-- `d92de5b`, `42ca544` — regression coverage
+- `7676873`
+- `3e0c2a2`
+- `d92de5b`
+- `42ca544`
 
-**guard موقت:** exact/heuristic هنوز native support کامل برای shared Final positive stock بین چند product و Final-stage coefficient غیر۱ ندارند. تا refactor solverها، public solve path این domain را fail-fast می‌کند تا جواب غلط silently تولید نشود.
+### Guard موقت Solver
 
-commitهای guard:
+Native exact-v5 و heuristic service logic هنوز در دو edge domain زیر parity کامل ندارند:
+
+- Positive usable Final inventory مشترک بین چند demanded Product؛
+- Final-stage coefficient غیر `1.0`.
+
+برای جلوگیری از Silent Wrong Optimization، public exact/heuristic solve فعلاً این domainها را Fail Fast می‌کند.
+
+Guard commitها:
 
 - `b3b468d`
 - `7a6d4f7`
 - `c18b1f8`
 
-**وضعیت:** audit/accounting درست شده؛ native exact + heuristic implementation برای برداشتن guard هنوز باز است.
+**وضعیت:** Independent audit درست؛ Native Exact/Heuristic parity هنوز P0 باز است.
 
-### 1.7 Solver-status semantics
+---
 
-مشکل: اگر solver خودش `INFEASIBLE`/`LIMIT`/`ERROR` برگرداند، post-validator نباید آن status را با `VALIDATION_FAILED` mask کند.
+## 1.7 Solver-status semantics
+
+مشکل: Solver `INFEASIBLE/LIMIT/ERROR` ممکن بود بعداً با `VALIDATION_FAILED` mask شود.
 
 اصلاح:
 
-- policy objective فقط برای incumbent موفق محاسبه می‌شود؛
-- failed solve یک policy key ساختگی نمی‌گیرد؛
-- validation روی failed solve diagnostic باقی می‌ماند؛
-- فقط candidateای که solver آن را موفق دانسته ولی independent validator رد می‌کند به `VALIDATION_FAILED` تبدیل می‌شود؛
-- `release_eligible` و solver-success semantics صریح‌تر شدند.
+- Failed solve Policy Key ساختگی نمی‌گیرد؛
+- Validation برای failed solve diagnostic است؛
+- Solver Status اصلی حفظ می‌شود؛
+- فقط Solver-success candidate که validator رد می‌کند `VALIDATION_FAILED` می‌شود؛
+- Release eligibility = Solver Success + Validator Valid.
 
-commitهای مرتبط:
+commitها:
 
 - `e3d14be`
 - `80ac24f`
 
 **وضعیت:** بسته.
 
-### 1.8 Benchmark validation/timing semantics
+---
 
-مشکل: benchmark بعد از `solve_auto(...)` دوباره `validate_result(...)` اجرا می‌کرد؛ در حالی که `solve_auto` خودش validation release gate دارد. این باعث double validation و runtime inflation می‌شد.
+## 1.8 Benchmark double-validation / timing
+
+مشکل: benchmark بعد از `solve_auto(...)` دوباره full validator اجرا می‌کرد و Wall Time را inflate می‌کرد.
 
 اصلاح:
 
-- benchmark validation embedded در result را reuse می‌کند؛
-- timing scope به end-to-end `solve_auto` تغییر کرد؛
-- regression benchmark sync شد.
+- benchmark از `result.kpis.validation` استفاده می‌کند؛
+- timing یک اجرای کامل `solve_auto` است؛
+- regression sync شد.
 
-commitهای مرتبط:
+commitها:
 
 - `eba1a41`
 - `b3dafdc`
 
 **وضعیت:** بسته.
 
-### 1.9 Exact lexicographic proof semantics
+---
 
-مشکل: `allow_approximate_lexicographic_proof=true` قبلاً حتی وقتی همه stageها واقعاً با gap≈0 حل می‌شدند، نتیجه را approximate label می‌کرد.
+## 1.9 Exact proof semantics
+
+مشکل: `allow_approximate_lexicographic_proof=true` حتی اگر همه Stageها واقعاً gap≈0 بودند Result را approximate label می‌کرد.
 
 اصلاح:
 
-- approximate opt-in فقط اجازه closure تقریبی است؛
-- اگر تمام stageها واقعاً exact proof داشته باشند، `OPTIMAL_LEXICOGRAPHIC` و exact flags حفظ می‌شوند؛
-- اگر closure فقط با gap غیرصفر ممکن شده باشد، status/flags approximate باقی می‌مانند.
+- Opt-in فقط permission است؛
+- Exact proof واقعی همچنان `OPTIMAL_LEXICOGRAPHIC` می‌ماند؛
+- approximate closure واقعی `APPROXIMATE_LEXICOGRAPHIC_CLOSED` است؛
+- partial proof = `LEXICOGRAPHIC_LIMIT_REACHED`.
 
-commitهای مرتبط:
+commitها:
 
 - `c4273c8`
 - `ef6b8f4`
 
-**وضعیت:** بسته برای semantics فعلی proof contract.
+**وضعیت:** بسته.
 
-### 1.10 Hierarchical hybrid shared wall budget
+---
 
-مشکل audit قدیمی: multi-start + local search + pair swap + LNS budget سراسری نداشتند و `solve_seconds` فقط زمان candidate انتخاب‌شده را نشان می‌داد.
+## 1.10 Hierarchical hybrid shared wall budget
+
+مشکل: Multi-start + Local + Pair + LNS بودجه سراسری نداشت و `solve_seconds` فقط timer Candidate منتخب را نشان می‌داد.
 
 اصلاح در `dd40120`:
 
-- کل hierarchical portfolio یک `solver_time_limit_sec` مشترک برای **phase admission** دارد؛
-- candidate صفر همیشه اجازه شروع دارد تا حداقل یک incumbent attempt وجود داشته باشد؛
-- بعد از اتمام budget فاز جدید شروع نمی‌شود؛
-- فازی که شروع شده atomic تمام می‌شود تا state ناقص ندهد؛
-- overrun فاز آخر صریحاً گزارش می‌شود؛
-- تعداد requested/evaluated candidates، per-phase time و budget exhaustion ثبت می‌شود؛
-- `result.solve_seconds` اکنون portfolio wall time را report می‌کند.
+- `solver_time_limit_sec` به shared **phase-admission budget** تبدیل شد؛
+- Candidate صفر همیشه Attempt می‌شود؛
+- بعد از Exhaustion هیچ Phase جدید شروع نمی‌شود؛
+- Phase شروع‌شده atomic تمام می‌شود؛
+- Overrun آخرین Phase ثبت می‌شود؛
+- requested/evaluated candidates و per-phase time ثبت می‌شود؛
+- `solve_seconds` کل Portfolio Wall Time است.
 
-**محدودیت باقی‌مانده:** hard interruption وسط یک local/LNS phase هنوز وجود ندارد؛ budget از نوع admission budget است، نه preemptive deadline.
+**محدودیت:** interrupt وسط یک Local/LNS Phase هنوز preemptive نیست.
 
----
-
-## 2. کارهایی که هنوز باز هستند
-
-ترتیب زیر priority ادامه audit است.
-
-### P0 — قبل از merge
-
-1. **Native service accounting در exact v5 و heuristic**
-   - shared positive Final inventory بین چند product باید بدون fail-fast guard درست مدل شود؛
-   - Final-stage coefficient غیر۱ باید در exact shortage/surplus constraints و heuristic service-critical logic به final-equivalent تبدیل شود؛
-   - بعد از regression exact/audit/heuristic agreement، guard موقت برداشته شود.
-
-2. **Hard-due native heuristic support یا تثبیت قرارداد exact-only**
-   - اگر heuristic باید hard due را پشتیبانی کند، insertion/rebuild/local-search باید due upper bound را داخل feasibility enforce کنند؛
-   - در غیر این صورت docs/config باید exact-only بودن آن را authoritative اعلام کنند. در وضعیت فعلی exact-only guard امن‌تر است.
-
-3. **Trusted full regression execution**
-   - GitHub Actions run روی head `dd40120` نیز قبل از اجرای هر step شکست خورده است؛ job `106669379073` دارای `steps=[]`, `runner_id=0` است.
-   - این **pytest failure نیست** ولی **هیچ test-pass claim هم نمی‌دهد**.
-   - branch نباید تا اجرای واقعی test suite روی runner قابل اعتماد merge شود.
-
-4. **Documentation sync برای تغییرات این دور**
-   - `VALIDATION.md`: test count قدیمی `29` و validator description باید sync شود؛
-   - `CHANGELOG.md`: hardeningهای 22 Sep و budget semantics اضافه شود؛
-   - `DOCS_INDEX.md`: این progress ledger و guardهای جدید لینک شوند؛
-   - `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`: shared admission budget و proof semantics نهایی sync شوند؛
-   - `CONFIGURATION.md`: hard-due routing/unsupported service-accounting domains و budget semantics روشن شوند؛
-   - `MODEL.md`/`MODEL_FA.md` و `OBJECTIVE_POLICY_V22.md`: final-equivalent accounting/guard فعلی با کد همگام شود؛
-   - `BENCHMARKS.md`, `OPERATIONS.md`, `DEPLOYMENT_CHECKLIST.md`, `DATA_ISSUES.md` برای status فعلی بررسی و در صورت نیاز update شوند.
-
-### P1 — correctness / model consistency
-
-5. **Heavy/Master-2 rule scope**
-   - بعضی docs تاریخی rule را A-specific نوشته‌اند؛ v5/audit جدید sequence state را بر هر machine اعمال می‌کند.
-   - باید از source traceability/plant evidence معلوم شود rule واقعاً global است یا mixer-specific؛ بدون evidence نباید semantics حدس زده شود.
-
-6. **Validator / exact / heuristic parity audit کامل**
-   - eligibility, setup, heavy-relief, emergency routing, shift tiers, freeze, hard due و service accounting برای tiny crafted cases سه‌طرفه compare شوند.
-
-7. **Unscheduled reinsertion / shortage recovery neighborhoods**
-   - local/pair search عمدتاً schedule موجود را rearrange می‌کنند؛ re-admission کارهای unscheduled هنوز محدود است.
-   - LNS/repair باید بتواند در صورت آزادشدن ظرفیت، service-critical dropped work را دوباره وارد کند بدون تخریب higher-priority policy components.
-
-8. **Preemptive wall-clock deadline در neighborhoodهای سنگین**
-   - shared admission budget اکنون وجود دارد؛ interrupt امن داخل local/LNS هنوز وجود ندارد.
-   - برای SLA سخت، neighborhood functions باید deadline-aware iteration limits داشته باشند.
-
-### P2 — evidence / deployment
-
-9. **Re-benchmark current branch**
-   - benchmarkهای قدیمی v1/v2/legacy نباید به v2.4/v5 نسبت داده شوند؛
-   - بعد از green tests، small exact, stress hybrid, LNS و disruption benchmark با commit SHA جدید rerun شوند.
-
-10. **Historical plant replay 4–8 هفته**
-    - بدون داده واقعی هیچ claim کارخانه‌ای درباره savings/service/runtime پذیرفته نیست.
-
-11. **Plant-data gaps**
-    - BOM/material availability واقعی، QC/hold/expiry، aging-floor/pallet capacity، live WIP، manpower/skill و calibration هزینه‌های overtime/emergency هنوز نیاز به داده authoritative دارند.
+**وضعیت:** P0 runtime accounting بسته؛ preemptive inner deadline یک P1 enhancement است.
 
 ---
 
-## 3. وضعیت CI در زمان این snapshot
+## 1.11 Documentation reconciliation
 
-آخرین run مشاهده‌شده برای head `dd40120`:
+بعد از درخواست صریح اینکه همه اصلاحات و کارهای باقیمانده document شوند، ابتدا این ledger ایجاد شد و سپس authoritative docs با code contract فعلی sync شدند.
+
+commitهای documentation:
+
+- `5120107` — ایجاد ledger اولیه `AUDIT_PROGRESS_2026_09_22_FA.md`
+- `5cc2227` — `DOCS_INDEX.md`
+- `adbbb3d` — `VALIDATION.md`
+- `313a78d` — `CHANGELOG.md`
+- `b89569f` — `DATA_ISSUES.md`
+- `16bd050` — `SOURCE_TRACEABILITY.md`
+- `ab2b183` — `OBJECTIVE_POLICY_V22.md`
+- `04b94ec` — `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`
+- `4468cac` — `CONFIGURATION.md`
+- `0c51c7e` — `MODEL.md`
+- `0da5ebc` — `MODEL_FA.md`
+- `6c37711` — `OPERATIONS.md`
+- `a73c260` — `DEPLOYMENT_CHECKLIST.md`
+- `14107d0` — `BENCHMARKS.md`
+- `4b448a1` — `README.md`
+
+مهم‌ترین اصلاحات مستنداتی:
+
+- حذف static current test-count claim؛
+- `hierarchical_v2` → `hierarchical_v3` در runbook/current docs؛
+- حذف claim قدیمی «MILP v5 هنوز future است»؛
+- حذف claim قدیمی «route-safe surplus هنوز پیاده نشده»؛
+- ثبت Hard Due exact-only contract؛
+- ثبت Final-equivalent accounting و Solver guard؛
+- ثبت exact/approximate proof distinction؛
+- ثبت Hybrid phase-admission budget؛
+- ثبت solver-status preservation؛
+- ثبت Heavy/Master-2 scope conflict به‌عنوان unresolved plant semantics.
+
+**وضعیت:** docs اصلی authoritative sync شده‌اند. هنوز چند historical/secondary document باید در sweep نهایی بررسی شوند تا متن قدیمی باقی نماند.
+
+---
+
+# 2. مسائل واقعاً باز
+
+## P0 — قبل از merge/release
+
+### P0.1 Native service-accounting parity
+
+باید exact v5 و heuristic را به canonical final-equivalent accounting متصل کنیم تا Guard موقت برداشته شود:
+
+- shared positive Final inventory بین Productها؛
+- non-unit Final-stage coefficient؛
+- exact shortage/surplus balance؛
+- heuristic service-critical quantity؛
+- regression سه‌طرفه Exact / Heuristic / Independent Audit.
+
+تا قبل از آن Guard باید روشن بماند.
+
+### P0.2 Trusted full regression execution
+
+آخرین Hosted CI مشاهده‌شده در زمان audit:
 
 - workflow run: `35704289401`
-- conclusion: `failure`
 - job: `106669379073`
 - `steps=[]`
 - `runner_id=0`
 
-بنابراین نتیجه فعلی فقط این است که hosted runner قبل از اجرای stepها allocate نشده/شکست خورده. **نه می‌توان گفت تست‌ها fail شده‌اند و نه می‌توان گفت pass شده‌اند.**
+یعنی Runner قبل از اجرای Test تخصیص نگرفته/Job قبل از Stepها fail شده است.
+
+نتیجه مجاز:
+
+- نمی‌توان گفت pytest fail شده؛
+- نمی‌توان گفت pytest pass شده؛
+- branch تا اجرای trusted full suite نباید merge/release-ready اعلام شود.
+
+### P0.3 Heavy/Master-2 plant-scope decision
+
+Evidence فعلی:
+
+- Source Traceability Rule تاریخی را A-specific ثبت کرده؛
+- `plant.yaml` alias تاریخی `avoid_consecutive_on_A` دارد؛
+- parts of exact v5/objective audit، Heavy-since-Master2 state را broader اعمال می‌کنند؛
+- نقش Semi-heavy نیز بین wording تاریخی و implementation جدید دقیقاً یکسان نیست.
+
+این مورد را نمی‌توان با حدس code-review resolve کرد. Plant Owner باید تأیید کند:
+
+1. Scope فقط A است یا هر Mixer مجاز؟
+2. Semi-heavy چه نقشی دارد؟
+
+تا آن زمان Production Gate باید بسته بماند یا این metric از deployment decision scope formally exclude شود.
 
 ---
 
-## 4. قانون ادامه‌کار از این نقطه
+## P1 — correctness/performance enhancement
 
-برای هر fix بعدی:
+### P1.1 Validator / exact / heuristic parity matrix
 
-1. ابتدا authoritative docs/source traceability بررسی شود؛
-2. bug/contract با یک regression قابل‌بازتولید تعریف شود؛
-3. fix کوچک و مستقل commit شود؛
-4. regression همان fix commit شود؛
-5. این ledger و docs authoritative در صورت تغییر semantics sync شوند؛
-6. هیچ `OPTIMAL`, `VALID`, `CI passed`, runtime یا benchmark claim بدون evidence همان commit نوشته نشود.
+Tiny crafted scenarios برای این contractها سه‌طرفه compare شوند:
+
+- eligibility/emergency؛
+- setup؛
+- freeze؛
+- shift tiers؛
+- hard due؛
+- service accounting؛
+- Heavy rule بعد از plant confirmation.
+
+### P1.2 Unscheduled reinsertion
+
+Local/Pair Search عمدتاً scheduled incumbent را rearrange می‌کند. Neighborhoodی لازم است که در صورت آزادشدن ظرفیت، service-critical dropped work را دوباره وارد Schedule کند بدون بدترکردن Levelهای بالاتر.
+
+### P1.3 Preemptive wall-clock deadline
+
+Shared admission budget وجود دارد، ولی Local/LNS inner loop هنوز وسط Phase قطع نمی‌شود. برای SLA سخت باید Deadline به Neighborhood Loopها propagate شود.
+
+### P1.4 Secondary-document sweep
+
+Historical/secondary docs مثل:
+
+- `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md`
+- `OPTIMIZER_V2.md`
+- synthetic historical reports
+- presentation material
+
+باید فقط برای stale wording sweep شوند؛ historical resultها نباید rewrite شوند، فقط scope/version label باید واضح بماند.
 
 ---
 
-## 5. نتیجه snapshot
+## P2 — production evidence/data
 
-تا head `dd40120` چند دسته باگ correctness/reporting/input validation بسته شده‌اند و branch از نظر fail-fast و observability بسیار سخت‌گیرانه‌تر از audit اولیه است. مهم‌ترین technical debt باز، **برداشتن guard موقت service accounting از طریق native exact/heuristic support**، **حل قرارداد hard-due heuristic**، **رفع ambiguity قانون Heavy/Master-2** و **گرفتن یک full trusted test execution** است.
+### P2.1 Re-benchmark current audited branch
 
-تا بسته‌شدن P0ها این branch برای merge نهایی/production release آماده اعلام نمی‌شود.
+بعد از Trusted Green Regression Run:
+
+- small exact v5؛
+- stress hierarchical hybrid؛
+- base vs LNS؛
+- disruption/freeze؛
+- hard-due cases؛
+- service-accounting edge cases بعد از guard removal
+
+با Commit SHA/Environment/Proof Ledger rerun شوند.
+
+### P2.2 Historical plant replay
+
+حداقل 4–8 هفته داده واقعی:
+
+- Demand/Due؛
+- usable inventory + QC/Aging؛
+- material readiness؛
+- live downtime/calendar؛
+- WIP/Baseline؛
+- actual start/end/quantity؛
+- planner override reason.
+
+بدون این داده claim کارخانه‌ای درباره savings/service/runtime مجاز نیست.
+
+### P2.3 Data gaps
+
+- BOM/raw material؛
+- QC/Hold/Expiry؛
+- pallet/aging-floor؛
+- labor/skill؛
+- complete setup matrix؛
+- calibrated overtime/emergency/surplus values.
+
+---
+
+# 3. مواردی که دیگر blocker مبهم نیستند
+
+## Hard Due
+
+برای release line فعلی قرارداد Exact-only authoritative شده است. Native Heuristic Hard Due optional future enhancement است، نه fallback پنهان.
+
+## Route-safe surplus
+
+Feature Route-safe Surplus وجود دارد؛ مسئله فعلی نبود Feature نیست، بلکه calibration و دو edge-domain service-accounting parity است.
+
+## Exact hierarchical solver
+
+MILP v5 وجود دارد. بحث فعلی Proof Semantics/Domain Parity/Runtime Evidence است، نه نبود exact hierarchical backend.
+
+## CI
+
+Infrastructure failure ثبت شده و دیگر نباید به‌عنوان test failure یا pass تعبیر شود.
+
+---
+
+# 4. قاعده ادامه‌کار
+
+برای هر Fix بعدی:
+
+1. authoritative source/config/code بررسی شود؛
+2. bug یا contract با regression کوچک تعریف شود؛
+3. Fix مستقل commit شود؛
+4. regression مستقل/همراه commit شود؛
+5. اگر semantics تغییر کرد docs authoritative sync شوند؛
+6. هیچ `OPTIMAL`, `VALID`, `CI passed`, runtime یا benchmark claim بدون evidence همان commit نوشته نشود؛
+7. rule کارخانه‌ای از code behavior استنتاج نشود؛ Plant Fact نیاز به source/owner دارد.
+
+---
+
+# 5. وضعیت فعلی برای merge
+
+در این snapshot، branch از نظر input hardening، validator، status reporting، proof labeling، benchmark timing و hybrid runtime accounting نسبت به شروع audit بسیار سخت‌گیرانه‌تر شده است.
+
+اما **merge/release-ready اعلام نمی‌شود** تا حداقل:
+
+1. Native service-accounting parity P0 بسته یا deployment domain formally محدود شود؛
+2. Full Regression Suite واقعاً روی Runner معتبر اجرا شود؛
+3. Heavy/Master-2 scope برای deployment از Plant Owner resolve یا formally excluded شود.
+
+تا آن زمان Fail-fast guardها باید باقی بمانند و خروجی در shadow/pilot decision-support scope بماند.
