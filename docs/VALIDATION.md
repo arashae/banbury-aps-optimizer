@@ -9,18 +9,29 @@ The project uses four validation layers:
 3. **independent post-solve schedule validation**;
 4. **historical/shadow operational validation**.
 
+The current audit/remediation ledger is `AUDIT_PROGRESS_2026_09_22_FA.md`.
+
 ---
 
 ## 1. Input/preflight validation
 
-Before optimization, the public API checks scenario/master consistency. Examples include:
+Before optimization, the public API checks scenario/master consistency. The current preflight is deliberately defensive and rejects malformed data before model construction rather than depending on solver behavior.
 
-- unknown products/compounds;
-- malformed/overlapping availability windows;
-- invalid fixed-job specifications;
-- unsupported policy combinations;
-- invalid coverage-policy activation;
-- basic range/type checks.
+Checks include, among others:
+
+- unknown products, compounds and machines;
+- references to compounds outside a configured route;
+- unknown machine references in shifts, downtime and eligibility/rule maps;
+- malformed, negative or overlapping availability windows;
+- invalid fixed/frozen-job specifications;
+- invalid batch/lot limits;
+- non-integer batch quantities where the model requires batch counts;
+- non-finite values such as `NaN`/`Inf` in time, priority, coefficient or solver-control fields;
+- invalid route-stage coefficients;
+- invalid objective/policy ranges;
+- unsupported policy combinations.
+
+Scenario preparation is also revalidated when called on an already-prepared scenario. Mutating service demand and expanded production target independently is rejected rather than silently trusted.
 
 Failing early is preferable to returning a mathematically valid answer to a malformed plant state.
 
@@ -28,29 +39,20 @@ Failing early is preferable to returning a mathematically valid answer to a malf
 
 ## 2. Automated regression suite
 
-The branch currently contains **29 regression tests** spanning:
+The suite spans core scheduling, exact/hybrid dispatch, objective/proof semantics, replanning, inventory allocation, input hardening, output mutation tests, pair/local/LNS search, time bounds, synthetic generation and benchmark/reporting behavior.
 
-- small exact solve behavior;
-- large stress feasibility;
-- local-search non-degradation/improvement;
-- pair-swap improvement;
-- lot-size/special spacing;
-- machine eligibility;
-- gap insertion around frozen jobs;
-- machine downtime;
-- baseline/freeze preservation;
-- exact downtime/freeze behavior;
-- preflight rejection cases;
-- shared intermediate inventory ordering;
-- precedence-bound propagation;
-- deterministic synthetic generation;
-- generated-scenario solve/validation;
-- operational objective/service-shortage accounting;
-- shortage hierarchy semantics;
-- shift-extension tier accounting;
-- nominal-shift tier accounting after downtime splits;
-- direct hierarchical evaluation of every constructive restart;
-- coverage-policy fail-fast behavior.
+Important recent regression categories include:
+
+- exact hard-due routing and feasibility;
+- malformed/non-finite output mutation rejection;
+- duplicate scheduled/unscheduled coverage;
+- canonical output identity/KPI fields;
+- malformed scenario-policy and shift-tier values;
+- cross-reference/finite-range preflight validation;
+- canonical service accounting for shared Final inventory and Final-stage coefficients;
+- solver-status preservation when a solve itself fails;
+- single-validation benchmark timing;
+- exact proof retained when approximate closure was merely permitted but not used.
 
 Run locally:
 
@@ -59,95 +61,185 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
+### Test-count rule
+
+Do **not** maintain a static "N/N tests passed" number in this document unless it comes from an actually executed run at the referenced commit. The suite evolves frequently and a file-count or historical pass count is not current execution evidence.
+
 ### CI caveat
 
-The private GitHub hosted runner has repeatedly returned failed jobs with `steps=null`, meaning no visible workflow step was allocated/executed. Therefore repository documentation must not claim a current `29/29 CI pass` unless a normal trusted runner actually executes pytest.
+At the 2026-09-22 audit snapshot, the latest observed private GitHub Actions job on the branch failed before a runner/step was allocated: `steps=[]`, `runner_id=0`, with no pytest log. This is an infrastructure failure, not evidence that pytest failed, but it is also not evidence that pytest passed.
 
-A CI-infrastructure failure is different from a test failure, but it is still a release risk that must be visible.
+No current full-suite pass should be claimed until the suite actually executes on a trusted runner and the commit/result are recorded.
 
 ---
 
 ## 3. Independent schedule validator
 
-`validate_result(...)` checks the returned schedule independently of the construction/optimization logic.
+`validate_result(...)` reconstructs the canonical job universe and checks the returned schedule independently of construction/search logic.
 
-The validator checks at least:
+The validator is intentionally defensive: malformed rows are reported as validation errors instead of causing the validator itself to crash.
+
+### Output structure and identity
+
+It checks:
+
+- scheduled/unscheduled rows are mappings;
+- non-empty job IDs;
+- duplicate scheduled job IDs;
+- duplicate unscheduled job IDs;
+- no job appears in both scheduled and unscheduled sets;
+- every generated job is covered exactly once unless the result itself is a failed diagnostic;
+- no unknown output job ID;
+- canonical compound/product/stage/quantity identity;
+- optional type/source identity when emitted.
+
+For unscheduled rows, legacy/minimal output shape remains accepted where fields such as `stage` were never part of that row schema; if such an optional identity field is emitted, it must be correct.
+
+### Numeric integrity
+
+Scheduled numerical fields must be finite and internally consistent. The validator checks, where applicable:
+
+- `start_sec` and `end_sec`;
+- `duration_sec` against both `end-start` and canonical machine duration;
+- `ready_after_age_sec`;
+- `due_sec`;
+- `tardiness_sec`;
+- `shift_index`;
+- integer-like batch quantities.
+
+`NaN` and `Inf` cannot pass by exploiting comparison semantics.
 
 ### Demand/accounting
-- requested work;
+
+It checks:
+
+- generated requested work;
 - scheduled work;
-- unscheduled work;
-- lot quantities and duplicate/missing IDs.
+- explicitly unscheduled work;
+- batch accounting across the canonical job universe;
+- mandatory jobs are not silently placed in the unscheduled set.
+
+Business-level service shortage is separately audited by the canonical hierarchical objective/service-accounting layer; the validator's batch accounting is job-universe conservation, not a replacement for product-level service metrics.
 
 ### Machine policy
-- machine eligibility;
-- emergency-routing policy;
-- processing duration consistency.
+
+It checks:
+
+- machine eligibility under the same emergency/configuration switches;
+- canonical processing duration;
+- lot-size/priority limits.
 
 ### Calendar/capacity
-- effective shift containment;
-- downtime exclusion;
-- machine overlap;
-- required setup/separation between consecutive priorities.
+
+It checks:
+
+- effective shift/window containment;
+- downtime exclusion through the effective calendar;
+- sequence-dependent setup/separation between consecutive jobs on the same machine;
+- no invalid machine overlap implied by those ordered timing/setup constraints.
 
 ### Technology flow
-- route predecessor presence when downstream work is scheduled;
+
+It checks:
+
+- downstream work cannot exist without its generated predecessor;
 - precedence order;
-- aging lag;
-- special 120-minute spacing.
+- aging/spacing lag;
+- configured special same-compound spacing.
 
-### Lot policy
-- configured maximum priority size;
-- special Final lot caps;
-- line-rework lot cap.
+### Due dates
 
-### Replanning
-- fixed/frozen job machine;
-- fixed/frozen start time;
-- no displacement of committed work.
+For soft due dates, reported tardiness must agree with canonical completion-after-aging timing.
 
-A result with validator errors is **invalid**, even when the underlying solver reported success.
+If `hard_due_dates: true`, the independent validator also checks:
+
+```text
+end_sec + age_after_sec <= due_sec
+```
+
+Current public solver contract routes hard-due scenarios to exact MILP; explicit heuristic/hybrid hard-due entry points fail fast until native heuristic due-bound enforcement is implemented.
+
+### Replanning/frozen work
+
+It checks:
+
+- every referenced frozen job still exists in the generated universe;
+- frozen jobs remain scheduled;
+- frozen mixer and start time;
+- configured frozen identity fields such as product/compound/stage/quantity/end/duration.
 
 ---
 
-## 4. Objective-policy validation
+## 4. Solver status and release semantics
 
-For `hierarchical_v2`, correctness is not only feasibility. We also regression-test objective semantics.
+`solve_auto(...)` embeds the validator result in `result.kpis["validation"]`.
 
-Key requirements:
+Two cases are intentionally different:
 
-- upstream missing Master priorities must not double-count one downstream product shortage;
-- total demand-facing shortage must dominate all lower-level KPIs;
+1. **Solver returned a successful candidate, validator rejects it:**
+   - `success` becomes `False`;
+   - status becomes `VALIDATION_FAILED`;
+   - the candidate is not release eligible.
+
+2. **Solver itself did not return a successful incumbent:**
+   - original solver status (`INFEASIBLE`, limit/error status, etc.) is preserved;
+   - validator output is diagnostic only;
+   - the failed/empty result is not assigned a fabricated hierarchical policy key.
+
+`release_eligible` therefore requires both solver success and validator validity.
+
+---
+
+## 5. Objective-policy validation
+
+For `hierarchical_v3`, correctness is not only feasibility. Regression tests also protect business-objective semantics.
+
+Key requirements include:
+
+- upstream missing Master jobs must not double-count one downstream product shortage;
+- total customer-facing shortage dominates every lower-level KPI;
 - shortage fairness is based on normalized product shortage;
-- lower setup/makespan cannot compensate for worse demand service;
-- every constructive restart is compared by the hierarchical key before legacy scalar pruning can discard it;
-- shift-extension cost is calculated from the smallest used tier;
+- setup/makespan improvements cannot compensate for worse service;
+- every completed constructive restart is compared by the hierarchical key rather than being pre-pruned by the legacy weighted scalar;
+- shift-extension cost is calculated from the smallest used nominal tier;
 - downtime-split effective windows map back to the correct nominal shift for tier costing;
-- unsupported surplus/coverage policy must fail rather than silently approximate.
+- direct/rework shortage uses canonical job quantities, not mutable output payloads;
+- shared Final inventory is not double-credited by the independent policy audit;
+- Final-stage route coefficients are converted to customer-equivalent output by the independent policy audit.
 
-These tests are critical because a perfectly feasible schedule can still optimize the wrong business objective.
+### Current service-accounting solver guard
+
+The independent policy audit already handles shared positive Final inventory and non-unit Final-stage coefficients correctly. Native exact-v5 and heuristic service balance/search do not yet implement those two edge domains consistently, so public solve entry points currently **fail fast** for them. This is safer than allowing the solver and audit to optimize different service definitions.
+
+The guard may be removed only after exact, heuristic and independent-audit regression tests agree on crafted cases.
 
 ---
 
-## 5. Benchmark validation
+## 6. Exact proof validation
 
-Two frozen hand-written benchmark families are kept intentionally:
+MILP v5 records one proof row per lexicographic stage.
 
-### Small exact benchmark
-- objective mode: `legacy_weighted`;
-- used to validate the exact MILP path and historical exact reference;
-- exact status must not be extrapolated to hierarchical_v2.
+Important public distinctions:
 
-### Large stress benchmark
-- objective mode frozen to `legacy_weighted` for reproducibility of prior search/local-search comparisons;
-- validates large-instance feasibility, sequencing rules and post-optimization behavior;
-- not a factory-performance claim.
+- `OPTIMAL_LEXICOGRAPHIC`: every stage actually meets the exact proof criterion;
+- `APPROXIMATE_LEXICOGRAPHIC_CLOSED`: all stages closed under an explicitly permitted approximate gap but exact optimality is not claimed;
+- `LEXICOGRAPHIC_LIMIT_REACHED`: feasible partial proof; lower stages are not exposed after an unproved higher stage.
+
+`allow_approximate_lexicographic_proof: true` is permission to accept approximate closure; it does **not** force an exact zero-gap solve to be mislabeled approximate.
+
+---
+
+## 7. Benchmark validation
+
+Frozen hand-written benchmark families may intentionally retain `legacy_weighted` for historical reproducibility. Current operational profiles use hierarchical semantics and must not be compared by engine-native scalar values across modes.
+
+The benchmark runner uses the validation already produced by `solve_auto(...)`. It does not execute `validate_result(...)` a second time, so reported end-to-end wall time is not inflated by duplicate full validation.
 
 Synthetic benchmarks are documented separately in `SYNTHETIC_BACKTESTING.md`.
 
 ---
 
-## 6. Synthetic stress validation
+## 8. Synthetic stress validation
 
 The deterministic synthetic suite uses seed `1405` and cycles through:
 
@@ -164,7 +256,7 @@ Synthetic data are useful for regression, edge-condition coverage, reproducibili
 
 ---
 
-## 7. Deliberate negative tests
+## 9. Deliberate negative tests
 
 Production validation must include scenarios that are supposed to fail or leave unmet work.
 
@@ -177,13 +269,15 @@ Examples:
 - impossible frozen sequence;
 - excessive demand;
 - no capacity without overtime extension;
-- coverage enabled before route-safe coverage generation exists.
+- hard due date impossible inside available capacity;
+- malformed/non-finite input;
+- unsupported service-accounting domain while the temporary guard remains active.
 
 A model that only succeeds on easy scenarios is not validated.
 
 ---
 
-## 8. Historical replay protocol
+## 10. Historical replay protocol
 
 Before production use, replay at least 4–8 weeks of historical operation with frozen input snapshots.
 
@@ -194,7 +288,7 @@ For each day compare model vs actual/planner plan on:
 - maximum product shortage ratio;
 - tardiness / downstream starvation risk;
 - setup/cleaning time;
-- undesirable heavy adjacency;
+- undesirable heavy/weighing behavior under the confirmed plant scope;
 - emergency routing;
 - shift extension/overtime tier;
 - mixer utilization;
@@ -203,11 +297,11 @@ For each day compare model vs actual/planner plan on:
 - solve time / time to first feasible plan;
 - planner override count and reason.
 
-Do not aggregate away per-product failures. A good global service percentage can hide one badly underserved compound.
+Do not aggregate away per-product failures. A good global service percentage can hide one badly underserved product.
 
 ---
 
-## 9. Replanning acceptance
+## 11. Replanning acceptance
 
 For every disruption replay:
 
@@ -222,29 +316,32 @@ The archived compatibility runner's old freeze failure is preserved as a negativ
 
 ---
 
-## 10. Performance validation
+## 12. Performance validation
 
 Measure on target hardware, not only development machines.
 
-Record preprocessing time, time to first feasible schedule, total solve/search time, exact MILP gap when applicable, generated jobs, feasible assignments, sequence alternatives, local-search evaluations and accepted moves.
+Record preprocessing time, time to first feasible schedule, total portfolio wall time, exact MILP gap/proof ledger when applicable, generated jobs, feasible assignments, sequence alternatives, local-search evaluations and accepted moves.
+
+The hierarchical hybrid currently uses one shared **phase-admission wall budget**. A phase that has already started may finish beyond that budget and the overrun is recorded. This is not a preemptive deadline inside an individual neighborhood, so a strict SLA still requires deadline-aware inner loops.
 
 Operational SLA should be agreed for normal, peak and disruption cases.
 
 ---
 
-## 11. Production release gates
+## 13. Production release gates
 
 A model version can be considered for operational release only when:
 
 1. P0 master-data conflicts are resolved or formally accepted;
-2. the regression suite passes on a trusted runner;
-3. validator errors are zero on all released schedules;
-4. historical replay is completed;
-5. disruption/replanning acceptance is passed;
-6. objective-policy behavior is reviewed with planners;
-7. shift-extension/soft-constraint costs are calibrated or explicitly marked relative;
-8. runtime meets the target-machine SLA;
-9. shadow planning is completed;
-10. manual rollback/override process exists.
+2. the regression suite passes on a trusted runner at the release commit;
+3. validator errors are zero on all released solver-success schedules;
+4. temporary solver-domain guards are either intentionally accepted/documented or replaced by native implementations;
+5. historical replay is completed;
+6. disruption/replanning acceptance is passed;
+7. objective-policy behavior is reviewed with planners;
+8. shift-extension/soft-constraint costs are calibrated or explicitly marked relative;
+9. runtime meets the target-machine SLA;
+10. shadow planning is completed;
+11. manual rollback/override process exists.
 
-See `DEPLOYMENT_CHECKLIST.md` for the operational sign-off checklist.
+See `DEPLOYMENT_CHECKLIST.md` and `AUDIT_PROGRESS_2026_09_22_FA.md` for the operational sign-off and current open-work ledger.
