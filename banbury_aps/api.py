@@ -7,12 +7,24 @@ from .heuristic import heuristic_solve as _heuristic_solve
 from .local_search import improve_schedule as _improve_schedule
 from .preflight import assert_valid_inputs
 from .preprocess import normalized_scenario
+from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
+from .service_accounting import assert_solver_service_accounting_supported
 from .validation import validate_result as _validate_result
 
 
 def _working(scenario: Dict[str, Any]) -> Dict[str, Any]:
     return normalized_scenario(prepare_operational_scenario(scenario))
+
+
+def _reject_hard_due_heuristic(scenario: Dict[str, Any], operation: str) -> None:
+    """Keep hard due dates on the exact feasibility path until natively supported."""
+    if bool(scenario.get("hard_due_dates", False)):
+        raise ValueError(
+            f"{operation} does not yet support hard_due_dates=true as a native "
+            "feasibility constraint. Use engine='milp' or engine='auto'; auto "
+            "routes hard-due scenarios to the exact MILP backend."
+        )
 
 
 def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
@@ -28,6 +40,9 @@ def heuristic_solve(
     """Public heuristic entry point with policy, downtime and freeze normalization."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
+    assert_solver_rule_scope_supported(plant)
+    assert_solver_service_accounting_supported(plant, prepared)
+    _reject_hard_due_heuristic(prepared, "heuristic_solve")
     return _heuristic_solve(
         plant, normalized_scenario(prepared), restarts=restarts
     )
@@ -49,9 +64,9 @@ def _refresh_machine_kpis(
             "jobs": len(rows),
             "processing_sec": round(processing, 3),
             "available_sec": available,
-            "processing_utilization": round(processing / available, 4)
-            if available
-            else 0,
+            "processing_utilization": (
+                round(processing / available, 4) if available else 0
+            ),
         }
     result.kpis["by_machine"] = by_machine
 
@@ -62,6 +77,9 @@ def improve_schedule(
     """Public local-search entry point with shared operational policy semantics."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
+    assert_solver_rule_scope_supported(plant)
+    assert_solver_service_accounting_supported(plant, prepared)
+    _reject_hard_due_heuristic(prepared, "improve_schedule")
     result = _improve_schedule(plant, prepared, base)
     _refresh_machine_kpis(result, plant, prepared)
     if result.status == "HEURISTIC_LOCAL_IMPROVED":

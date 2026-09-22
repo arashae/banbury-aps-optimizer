@@ -1,223 +1,243 @@
 # Banbury APS Architecture
 
-This repository separates **plant truth**, **scenario state**, **optimization/search**, and **independent validation**. The goal is to make every operational assumption visible and replaceable without hiding policy inside a solver.
+This repository separates **plant truth**, **scenario state**, **objective policy**, **solver/search**, and **independent validation**. The design goal is one operational meaning across every solution method, with proof strength varying by engine rather than objective semantics silently changing.
 
 ## 1. Architectural layers
 
 ```text
-Plant master data + Scenario state
-              |
-              v
-      Preflight validation
-              |
-              v
-  Calendar / freeze preprocessing
-              |
-              v
- Route expansion + inventory netting
-              |
-              v
-      Generated priorities/jobs
-              |
-       +------+-------+
-       |              |
-       v              v
- Exact MILP v4   Operational Hybrid
- legacy weighted  hierarchical_v2
-       |              |
-       +------+-------+
-              v
-     Independent validator
-              |
-              v
-       CSV / JSON / KPIs
+Plant master data + live Scenario state
+                 |
+                 v
+        Preflight / policy guards
+                 |
+                 v
+  Route-safe target + shared-stock order
+  shift tiers + downtime + freeze/fixed state
+                 |
+                 v
+       Route-aware job generation
+                 |
+                 v
+     Bounds / assignment / arc pruning
+                 |
+          +------+-------+
+          |              |
+          v              v
+ Exact MILP v5      Hierarchical Hybrid
+ hierarchical_v3    hierarchical_v3
+  staged proofs      multi-start +
+                     policy-native LS/
+                     pair swap + LNS
+          |              |
+          +------+-------+
+                 v
+       Independent validator
+                 |
+                 v
+        CSV / JSON / proof KPIs
 ```
 
-The same generated jobs and plant-policy helpers are used across solver paths. Exact and heuristic engines are therefore alternatives for solving/constructing schedules, not separate plant models.
+A separate frozen branch of the portfolio remains available for historical reproducibility:
+
+```text
+legacy_weighted -> exact MILP v4 or legacy hybrid
+```
+
+The legacy branch is not used to claim operational-v3 optimality.
 
 ---
 
 ## 2. Code layout
 
-### Domain and policy
+### Domain and shared policy
 
-- `banbury_aps/core.py` — domain objects, route expansion, lot splitting, processing/setup policy and base job generation.
-- `banbury_aps/preflight.py` — fail-fast validation of master/scenario data.
-- `banbury_aps/preprocess.py` — downtime subtraction, freeze/baseline normalization, feasible-machine helpers.
-- `banbury_aps/scenario_policy.py` — operational scenario preparation including shared-inventory ordering and shift-extension policy.
-- `banbury_aps/objective_policy.py` — demand-facing shortage accounting, shortage-balance metrics and lexicographic operational objective.
-- `banbury_aps/capacity_policy.py` — 420/440/460/480 capacity-tier expansion and usage accounting.
+- `banbury_aps/core.py` — domain objects, route expansion, lot splitting, processing/setup policy and generated jobs.
+- `banbury_aps/preflight.py` — fail-fast master/scenario validation.
+- `banbury_aps/scenario_policy.py` — route-safe production target, shared-inventory ordering and common state preparation.
+- `banbury_aps/capacity_policy.py` — validated 420/440/460/480 tier contract, calendar expansion and nominal-shift usage accounting.
+- `banbury_aps/preprocess.py` — downtime subtraction, freeze/baseline normalization and feasible-machine helpers.
+- `banbury_aps/objective_policy.py` — authoritative demand-facing service accounting and `hierarchical_v3` comparison key.
+- `banbury_aps/time_bounds.py` — safe precedence-based earliest/latest propagation.
 
 ### Exact path
 
-- `banbury_aps/exact.py` — public exact-engine wrapper.
-- `banbury_aps/milp_v4.py` — current sparse SciPy/HiGHS exact formulation.
-- `banbury_aps/time_bounds.py` — safe precedence-based earliest/latest bound propagation used to prune impossible MILP choices.
-- older `milp*.py` modules remain historical/development references and are not the authoritative exact backend.
+- `banbury_aps/exact.py` — exact dispatcher by objective semantics.
+- `banbury_aps/milp_v5.py` — staged exact hierarchical-v3 SciPy/HiGHS model.
+- `banbury_aps/milp_v4.py` — frozen exact legacy-weighted benchmark.
+- older `milp*.py` modules are historical/development references.
 
 ### Large-instance operational path
 
 - `banbury_aps/heuristic.py` — precedence-aware multi-start gap-insertion constructor.
-- `banbury_aps/local_search.py` — constraint-guided insertion/relocation improvement.
-- `banbury_aps/swap_search.py` — pair-swap neighborhood.
-- `optimizer.py` — engine selection, hierarchical candidate comparison, CLI and output writing.
+- `banbury_aps/hierarchical_search.py` — policy-native same-machine relocation, cross-machine relocation and pair swap.
+- `banbury_aps/lns.py` — policy-safe related-neighborhood destroy/repair.
+- `banbury_aps/local_search.py` and `swap_search.py` — legacy scalar neighborhoods retained for `legacy_weighted` compatibility and shared feasibility reconstruction.
+- `optimizer.py` — auto routing, candidate portfolio, final policy audit, validation gate, CLI and output writing.
 
 ### Safety and interface
 
-- `banbury_aps/validation.py` — independent post-solve constraint audit.
-- `banbury_aps/api.py` — public wrappers that apply preflight and scenario-policy preprocessing consistently.
+- `banbury_aps/validation.py` — independent post-solve hard-constraint audit.
+- `banbury_aps/api.py` — public wrappers applying shared scenario preparation/preflight.
 - `banbury_aps/__init__.py` — stable package exports.
 
-### Data/testing
+### Benchmark/testing
 
-- `plant.yaml` — slow-changing plant master/policy.
-- `scenario_template.yaml` — editable operational scenario contract.
-- `examples/` — frozen benchmark scenarios.
-- `scripts/generate_synthetic_suite.py` — deterministic synthetic scenario generator.
-- `scripts/run_synthetic_backtest.py` — replay/backtest runner.
-- `tests/` — regression tests.
-- `synthetic/` — frozen synthetic manifests/representative scenarios/reference results.
+- `scripts/run_solver_benchmark.py` — profile-separated legacy/v5/hybrid benchmark runner with proof ledger capture.
+- `tests/` — regressions for exact routing/proofs, objective semantics, tier accounting, replanning and search behavior.
+- `synthetic/` and synthetic scripts — deterministic stress/backtest framework.
 
 ---
 
-## 3. Configuration boundary
+## 3. One operational objective contract
 
-The architecture intentionally separates:
+The operational contract is `hierarchical_v3`, compared lexicographically:
 
-### `plant.yaml`
-Technical rules that should change rarely:
+1. total demand-facing shortage;
+2. maximum normalized shortage;
+3. negative route-safe surplus utility;
+4. tardiness;
+5. shift-extension cost;
+6. emergency assignment;
+7. C contamination;
+8. weighing-relief violations;
+9. heavy adjacency;
+10. baseline machine changes;
+11. baseline start deviation;
+12. setup/cleaning;
+13. makespan.
 
-- routes;
-- compound/mixer processing times;
-- aging;
-- machine eligibility;
-- priority-size rules;
-- cleaning/setup rules;
-- rework rules;
-- documented soft preferences.
+`objective_policy.py` is the external/audit implementation of this contract. MILP v5 models the same components internally. Hierarchical local search and LNS evaluate candidates with the same key.
 
-### Scenario YAML
-State that can change every planning run:
-
-- demand/due;
-- usable inventory;
-- material release;
-- downtime;
-- current baseline/freeze;
-- emergency switches;
-- product priority;
-- objective mode;
-- optional capacity-extension policy;
-- solver/search controls.
-
-This boundary is essential for auditability: changing today's demand must not mutate plant physics, and correcting a plant rule must not require rewriting solver code.
+This removes the old architectural mismatch where v4 could prove one scalar objective while operational selection used another hierarchy.
 
 ---
 
-## 4. Operational objective architecture
+## 4. Exact-v5 architecture
 
-The project now distinguishes two objective layers.
+MILP v5 reuses the sparse hard-feasibility structure of v4 but adds exact linear policy variables and solves objectives in stages.
 
-### Operational `hierarchical_v2`
+After each stage is proved optimal, v5 adds a tight fixing constraint before exposing the next lower-priority objective. All stages share one wall-clock budget.
 
-Candidate schedules are compared by a lexicographic tuple whose top levels are demand shortage and shortage balance. Lower-level KPIs cannot compensate for worse service.
+Status semantics:
 
-This policy lives outside the exact MILP so it can also evaluate heuristic/local-search/simulator solutions consistently.
+- `OPTIMAL_LEXICOGRAPHIC` — every stage was reached and proved under configured proof criteria.
+- `LEXICOGRAPHIC_LIMIT_REACHED` — valid incumbent/partial proof; lower stages after the unproved stage are not optimized.
 
-### Exact `legacy_weighted`
+`lexicographic_stages` is the machine-readable proof ledger.
 
-MILP v4 retains the historical weighted scalar objective for reproducible exact benchmarking. `OPTIMAL` applies to that formulation only.
+### Service/surplus modeling
 
-This deliberate separation prevents an exact-solver status from being misinterpreted as proof for a different operational objective.
+For each demanded product, v5 models shortage and surplus from the same signed Final-service balance and uses a binary service-side variable so a product cannot simultaneously report shortage and surplus. This is important because surplus utility is optimized after shortage/fairness; the formulation must preserve the true `max(0,·)` semantics rather than allowing algebraic cancellation.
 
----
+### Shift tiers
 
-## 5. Shared inventory preprocessing
+Exact tier binaries and heuristic audit use the same validated tier definition from `capacity_policy.py`. Costs must be nondecreasing with extension size, and downtime-fragmented windows map back to their nominal shift.
 
-Shared intermediate inventory is allocated before route expansion using operational ordering:
+### Weighing state
 
-1. `product_priority` descending;
-2. due time ascending;
-3. original input order.
-
-The reason for doing this before `generate_jobs` is that the generated upstream workload itself depends on which product consumed the shared stock.
+v5 propagates a binary “heavy seen since last Master 2” state along each mixer path. Heavy work sets it, Master 2 clears it, and semi-heavy/other work carries it. A heavy job entered with the state already set records one relief violation.
 
 ---
 
-## 6. Calendar architecture
+## 5. Large-instance architecture
 
-Nominal shifts first pass through `capacity_policy.py` expansion (if enabled), then downtime subtraction. The resulting effective windows are the only windows seen by job generation/solver/validator.
+The constructive scheduler remains optimized for fast feasibility: fixed rows first, predecessor-ready jobs, feasible holes on eligible machines, and controlled randomized diversification.
 
-This makes lot-size derivation, solver capacity and validation use the same calendar semantics.
+The completed schedules are then compared by the full v3 policy key.
 
----
+Unlike the pre-v5 path, relocation/cross-machine and pair-swap candidate **selection itself** is now policy-native. A move that improves an earlier operational component is not discarded merely because a historical scalar diagnostic worsens.
 
-## 7. Replanning architecture
-
-Replanning is modeled as a state update, not a separate scheduling problem:
-
-- previous schedule becomes `baseline_schedule`;
-- near-term committed work becomes frozen using `freeze_until_sec`;
-- started/non-movable work can be explicitly fixed;
-- capacity/material state is updated;
-- only flexible future work is rescheduled.
-
-This design is intentionally compatible with a future event-driven simulator: the simulator will update system state at events while the same policy/eligibility/validator modules remain reusable.
+LNS fixes the incumbent complement, destroys a related movable neighborhood, repairs it through the same feasibility-aware constructor, and accepts only a non-worse v3 key.
 
 ---
 
-## 8. Search architecture
+## 6. Auto routing
 
-Large cases use three layers:
+`solve_auto(...)` estimates generated jobs and directed sequencing scale.
 
-1. multi-start feasible construction;
-2. insertion/relocation local search;
-3. pair-swap improvement.
+- hierarchical + below exact thresholds -> MILP v5;
+- hierarchical + above thresholds -> hierarchical hybrid;
+- legacy weighted + below thresholds -> MILP v4;
+- legacy weighted + above thresholds -> legacy hybrid.
 
-For `hierarchical_v2`, alternative incumbents are evaluated with the strict policy key. Local improvement is never allowed to worsen an earlier service criterion merely to improve setup/makespan.
-
----
-
-## 9. Validation boundary
-
-The validator is intentionally independent of search logic. A bug in a constructor should therefore be detectable by a separate implementation of operational checks.
-
-The validator is a release gate, not a diagnostic convenience. Any `valid: false` schedule is non-releasable.
+This is a solver-selection decision, not an objective-policy decision.
 
 ---
 
-## 10. Design principles
+## 7. Scenario-preparation boundary
 
+The same preparation path is used for first planning and replanning:
+
+1. preserve customer demand and optionally build a finite route-safe surplus target;
+2. deterministically order shared-inventory consumers;
+3. validate/expand shift-extension tiers;
+4. subtract downtime;
+5. merge baseline/freeze and explicit fixed state;
+6. generate jobs and precedence.
+
+A current safety guard requires route-safe surplus policy to use `allow_unmet: true`; otherwise expanded surplus lots would be interpreted by the present generator as hard mandatory demand. The system fails fast instead of silently changing policy meaning.
+
+---
+
+## 8. Replanning architecture
+
+Replanning remains a state update, not a second model:
+
+- previous plan -> `baseline_schedule`;
+- near-term commitments -> `freeze_until_sec` / fixed jobs;
+- completed/WIP and remaining demand/inventory updated;
+- downtime/material releases updated;
+- same preparation, solver portfolio and validator called again.
+
+Frozen commitments are hard. Stability metrics for movable work are lower-priority operational objectives.
+
+---
+
+## 9. Independent validation boundary
+
+The validator is deliberately separate from solver/search code and checks generated-job accounting, eligibility, duration/lot limits, effective calendars, overlap/setup, release, route precedence/aging/special spacing and fixed/frozen identity/machine/start preservation.
+
+A solver `success=True` is not sufficient for publication. `solve_auto` converts the public result to `VALIDATION_FAILED` when hard validator errors remain.
+
+---
+
+## 10. Reproducibility boundary
+
+Frozen example scenarios remain `legacy_weighted` where needed to preserve historical v4 comparisons. Operational-v5 experiments override objective mode via explicit benchmark profiles rather than silently rewriting the frozen fixtures.
+
+Benchmark profiles separate:
+
+- `legacy_exact`;
+- `legacy_hybrid`;
+- `hierarchical_exact`;
+- `hierarchical_auto`;
+- forced-hybrid `hierarchical_base`;
+- forced-hybrid `hierarchical_lns`.
+
+Engine-native scalar values are never compared across objective modes.
+
+---
+
+## 11. Design principles
+
+- **One plant/state semantics** across engines.
+- **One operational objective contract** across exact and large-search paths.
+- **Proof status is explicit**; time-limited incumbents are not mislabeled optimal.
 - **Plant policy outside solver internals** where practical.
-- **One scenario semantics** across exact, heuristic, local search and validation.
-- **No silent data assumptions**: provisional values are documented.
+- **No silent unsafe target expansion**.
 - **Service before secondary optimization**.
-- **Validation independent of construction**.
-- **Fast feasible replanning before expensive proof** for large operational cases.
-- **Reproducibility**: benchmark scenarios freeze objective mode and seed-sensitive settings.
-- **Explicit model boundaries**: unsupported coverage/surplus is rejected rather than approximated incorrectly.
-- **Future simulator reuse**: state/action logic should call existing eligibility, duration, setup and validation layers rather than reimplement plant rules.
+- **Independent validation before release**.
+- **Frozen legacy behavior for reproducibility, not as current policy**.
+- **Future simulator reuse** through shared eligibility/duration/setup/objective/validator layers.
 
 ---
 
-## 11. Future architecture: event-driven decision engine
+## 12. Future event-driven decision engine
 
-Planned extension:
+The intended simulator/agent extension remains:
 
 ```text
 State -> Feasible Action Generator -> Policy/Agent -> Transition -> Next Event
 ```
 
-State should contain mixer status, WIP, aging inventory, remaining shift capacity, demand, material readiness, downtime and frozen commitments.
-
-Actions should be masked by plant constraints and represented approximately as `(mixer, compound/priority, batch_count)` plus explicit wait/capacity-extension actions when appropriate.
-
-Candidate policies can then be compared under the same objective/validator:
-
-- deterministic KPI/dispatch policy;
-- look-ahead/beam search;
-- rollout/MCTS;
-- RL with action masking;
-- hybrid search/learning.
-
-The simulator is an extension of the current architecture, not a replacement for the plant model.
+State can contain mixer status, WIP, aging inventory, remaining shift capacity, demand, material readiness, downtime and commitments. Candidate policies — deterministic dispatch, beam/look-ahead, rollout/MCTS, RL with action masking or hybrid learning/search — should all be evaluated by the same operational objective and independent validator rather than reimplementing plant rules.

@@ -1,5 +1,84 @@
 # Changelog
 
+## 2.4.1-dev — 2026-09-22 correctness hardening and audit remediation
+
+### Input and output correctness
+
+- Hardened scenario/preflight parsing so malformed, non-finite (`NaN`/`Inf`) and non-integer batch inputs fail before model construction instead of being silently truncated or leaking into comparisons.
+- Expanded reference validation for machine/product/compound/rule maps, route-stage coefficients, batch limits, shifts and downtime.
+- Hardened shift-extension tier validation and prepared-scenario idempotence checks.
+- Reworked the independent schedule validator into a defensive release gate that detects malformed rows, non-finite timing values, duplicate scheduled/unscheduled IDs, canonical identity mismatches, timing/KPI inconsistencies and frozen-row mutations.
+- Kept minimal legacy unscheduled-row shape compatible: optional identity fields such as `stage` are checked when emitted rather than required unconditionally.
+
+### Service accounting
+
+- Added centralized `banbury_aps/service_accounting.py` for canonical customer-equivalent Final accounting.
+- Independent hierarchical policy auditing now reconstructs the Final inventory actually allocated by job generation, preventing one shared Final stock quantity from being credited independently to multiple products.
+- Final-stage route coefficients are converted to customer-equivalent units in the independent audit.
+- Direct/rework shortage is derived from canonical generated jobs rather than mutable output-row quantities.
+- Identified a native-solver parity gap: exact v5 and heuristic service construction do not yet support shared positive Final inventory across demanded products or non-unit Final-stage coefficients with the same semantics. Public exact/heuristic solve paths therefore fail fast for these edge domains until native support and three-way regression agreement are implemented.
+
+### Solver/status/proof semantics
+
+- Hard due dates are treated as feasibility constraints. Current public heuristic/hybrid entry points reject `hard_due_dates: true`; `engine: auto` forces the exact MILP path rather than silently weakening the contract to soft tardiness.
+- A solver failure now preserves its informative solver status. `VALIDATION_FAILED` is reserved for a solver-success candidate rejected by the independent validator.
+- Failed/empty solver results are no longer assigned a fabricated hierarchical policy objective.
+- Exact approximate-proof opt-in is now permission rather than forced labeling: if all lexicographic stages actually satisfy the exact gap criterion, `OPTIMAL_LEXICOGRAPHIC` and exact-proof flags are preserved even when approximate closure was allowed.
+
+### Hybrid runtime semantics
+
+- Added one shared `solver_time_limit_sec` phase-admission budget to the hierarchical multi-start/local/pair/LNS portfolio.
+- Candidate zero is always attempted; after the shared budget expires no new phase is admitted.
+- An already-admitted phase finishes atomically so no partial schedule state is returned; any final-phase overrun is reported explicitly.
+- Hierarchical search KPIs now report requested/evaluated candidates, per-candidate/per-phase wall time, budget exhaustion/overrun and selected-candidate internal time.
+- `SolveResult.solve_seconds` for the hierarchical portfolio now reports end-to-end portfolio wall time rather than only the selected candidate's own internal timer.
+- This is an admission budget, not yet a preemptive hard deadline inside a running local/LNS neighborhood.
+
+### Benchmark/reporting
+
+- The benchmark runner now reuses the independent validation already embedded by `solve_auto(...)`; it no longer runs the full validator a second time and inflates wall time.
+- Benchmark timing metadata now reflects the actual end-to-end `solve_auto` scope.
+- Added/updated regressions for validator mutation attacks, preflight references/ranges, scenario/capacity policies, service accounting, status preservation, benchmark validation and exact proof semantics.
+
+### Audit/documentation status
+
+- Added `docs/AUDIT_PROGRESS_2026_09_22_FA.md` as the current remediation/open-work ledger.
+- Updated `DOCS_INDEX.md` and `VALIDATION.md` to record current safety guards, release semantics and CI evidence rules.
+- The hosted GitHub Actions jobs observed during this audit still fail before any workflow step is created (`steps=[]`, `runner_id=0`). This changelog therefore makes **no current full-suite pass claim**. A trusted executed pytest run is still a P0 merge gate.
+- The Heavy/Master-2 soft-rule machine scope remains under source/implementation reconciliation: supplied traceability describes the original consecutive-heavy preference on mixer A, while parts of v5/audit currently apply the state more broadly. This must be resolved explicitly rather than silently guessed.
+
+---
+
+## 2.4.0-dev — Exact hierarchical MILP v5 + policy-native search
+
+### Exact solver
+
+- Added `banbury_aps/milp_v5.py`, a staged SciPy/HiGHS exact backend for the operational `hierarchical_v3` policy.
+- The exact stages are solved in policy order: demand-facing shortage → maximum normalized shortage → route-safe surplus utility → tardiness → shift-extension tier cost → emergency assignment → C contamination → weighing-relief violations → heavy adjacency → baseline machine changes → baseline start deviation → sequence setup → makespan.
+- A lower-priority stage is entered only after the preceding stage is proved optimal under the configured proof tolerance.
+- Each proven stage is fixed before the next stage. A time-limited/unproved stage returns a valid partial-proof incumbent with `LEXICOGRAPHIC_LIMIT_REACHED`; it is never mislabeled globally optimal.
+- Full proof is reported as `OPTIMAL_LEXICOGRAPHIC` with `lexicographic_optimal: true` and a per-stage proof record.
+- Added demand-facing Final service accounting and separate direct/rework shortage. The 2.4.1 audit later identified and guarded two edge domains requiring native parity work: shared positive Final stock across products and non-unit Final-stage coefficients.
+- Added exact piecewise-linear route-safe production utility, exact 420/440/460/480 nominal-shift tier selection, emergency/C-contamination objectives, sequence-state modeling for Master-2 weighing relief, heavy adjacency, replanning stability, setup and makespan.
+- Kept MILP v4 frozen as the reproducibility backend for `legacy_weighted`.
+
+### Solver portfolio
+
+- `engine: auto` now routes small/medium hierarchical cases to exact v5 when the job/arc thresholds permit; large cases still use the hierarchical hybrid path.
+- `engine: milp` now dispatches by objective semantics: `legacy_weighted` → v4, hierarchical/lexicographic modes → v5.
+- Added policy-native relocation, cross-machine relocation and pair-swap neighborhoods. Candidate selection itself now uses the full `hierarchical_v3` key instead of a legacy weighted scalar surrogate.
+- Existing LNS remains policy-safe and uses the same hierarchical acceptance contract.
+- Independent `validate_result(...)` remains the release boundary for every exact or heuristic result.
+
+### Benchmarking and tests
+
+- Added a `hierarchical_exact` benchmark profile with per-stage proof capture.
+- Changed `hierarchical_base` and `hierarchical_lns` benchmark profiles to force the hybrid path, keeping base-vs-LNS comparisons meaningful even on instances small enough for v5.
+- Added regression tests for exact-v5 auto routing, all-stage proof reporting, explicit MILP with route-safe production utility, and a policy-native local-search case where the hierarchical winner is intentionally worse under the old scalar score.
+- Updated `scenario_template.yaml` with exact proof controls: `lexicographic_mip_rel_gap`, `lexicographic_proof_gap`, `lexicographic_fix_tolerance`, and the explicit approximate-proof opt-in.
+
+---
+
 ## 2.2.0-dev — Objective semantics + documentation consolidation
 
 ### Operational model
@@ -32,11 +111,11 @@
 - Added `docs/SIMULATOR_AGENT_ROADMAP_FA.md` defining future event-driven state/action/event architecture and the recommended Greedy → Look-ahead/Beam → MCTS → RL path.
 - Updated README/documentation links and corrected the module map.
 
-### Testing / CI status
+### Testing / CI status (historical section)
 
-- The branch contains **29 regression tests** across core scheduling, replanning, inventory allocation, pair swap, time bounds, synthetic generation, objective/capacity policy and hierarchical candidate-search semantics.
-- New tests specifically cover nominal-shift overtime accounting after downtime splitting and direct hierarchical evaluation of every constructive restart.
-- The private hosted GitHub Actions runner has repeatedly failed before allocating visible workflow steps (`steps=null`); therefore this changelog does not claim a current hosted `29/29` pass without a trusted test execution.
+- At that point in branch history, the repository contained 29 regression tests across core scheduling, replanning, inventory allocation, pair swap, time bounds, synthetic generation, objective/capacity policy and hierarchical candidate-search semantics.
+- New tests specifically covered nominal-shift overtime accounting after downtime splitting and direct hierarchical evaluation of every constructive restart.
+- The private hosted GitHub Actions runner was already failing before allocating visible workflow steps (`steps=null`); this historical section did not claim a hosted `29/29` pass.
 
 ---
 
