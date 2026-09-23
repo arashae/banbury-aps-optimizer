@@ -120,6 +120,15 @@ def improve_schedule_hierarchical(
     scheduled_ids = set(assignment)
     fixed_ids = set(frozen_job_specs(scenario))
     unscheduled = list(base.unscheduled)
+    # Setup is not an evaluation; re-check immediately before the initial
+    # feasibility/objective reconstruction can begin.
+    if deadline_reached(deadline):
+        return _deadline_skipped(
+            base,
+            kpi_name="hierarchical_local_search",
+            deadline=deadline,
+            started_perf=started_perf,
+        )
 
     current = _policy_eval(
         plant, scenario, scheduled_ids, sequences, assignment, unscheduled
@@ -395,6 +404,13 @@ def improve_pair_swaps_hierarchical(
     scheduled_ids = set(assignment)
     fixed_ids = set(frozen_job_specs(scenario))
     unscheduled = list(base.unscheduled)
+    if deadline_reached(deadline):
+        return _deadline_skipped(
+            base,
+            kpi_name="hierarchical_pair_swap",
+            deadline=deadline,
+            started_perf=started_perf,
+        )
 
     current = _policy_eval(
         plant, scenario, scheduled_ids, sequences, assignment, unscheduled
