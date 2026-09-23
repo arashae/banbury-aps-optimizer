@@ -223,6 +223,21 @@ def improve_large_neighborhood(
         + 7919
     )
 
+    # Normalization/job regeneration is setup; do not begin the incumbent audit
+    # after the deadline has elapsed.
+    if deadline_reached(deadline):
+        out = deepcopy(base)
+        snapshot = budget_snapshot(deadline, started_perf=started_perf)
+        snapshot["budget_exhausted"] = True
+        out.kpis["large_neighborhood_search"] = {
+            "enabled": True,
+            "attempted": False,
+            "iterations": 0,
+            "reason": "deadline_expired_before_initial_evaluation",
+            "search_budget": snapshot,
+        }
+        return out
+
     incumbent = base
     incumbent_key = _policy_key(
         incumbent, jobs_by_id, plant, working
@@ -270,6 +285,9 @@ def improve_large_neighborhood(
         candidate = heuristic_solve(
             plant, repair_scenario, restarts=1
         )
+        if candidate.status == "TIME_LIMIT_NO_INCUMBENT":
+            budget_exhausted = True
+            break
         candidate_key = _policy_key(
             candidate, jobs_by_id, plant, working
         )
