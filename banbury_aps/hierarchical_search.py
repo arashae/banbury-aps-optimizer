@@ -14,6 +14,28 @@ from .preprocess import feasible_machines, frozen_job_specs, normalized_scenario
 from .search_budget import budget_snapshot, deadline_reached, resolve_search_deadline
 
 
+def _deadline_skipped(
+    base: SolveResult,
+    *,
+    kpi_name: str,
+    deadline: float | None,
+    started_perf: float,
+) -> SolveResult:
+    """Preserve a valid incumbent when no atomic evaluation may start."""
+    out = deepcopy(base)
+    snapshot = budget_snapshot(deadline, started_perf=started_perf)
+    snapshot["budget_exhausted"] = True
+    out.kpis[kpi_name] = {
+        "attempted": False,
+        "accepted_moves": 0,
+        "evaluations": 0,
+        "reason": "deadline_expired_before_initial_evaluation",
+        "objective_semantics": "hierarchical_v3",
+        "search_budget": snapshot,
+    }
+    return out
+
+
 def _policy_eval(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
@@ -74,6 +96,13 @@ def improve_schedule_hierarchical(
     deadline = resolve_search_deadline(scenario, started_perf=started_perf)
     if not base.success or not base.schedule:
         return base
+    if deadline_reached(deadline):
+        return _deadline_skipped(
+            base,
+            kpi_name="hierarchical_local_search",
+            deadline=deadline,
+            started_perf=started_perf,
+        )
 
     sequences: Dict[str, List[str]] = {
         machine: [] for machine in plant["machines"]
@@ -342,6 +371,13 @@ def improve_pair_swaps_hierarchical(
     deadline = resolve_search_deadline(scenario, started_perf=started_perf)
     if not base.success or not base.schedule:
         return base
+    if deadline_reached(deadline):
+        return _deadline_skipped(
+            base,
+            kpi_name="hierarchical_pair_swap",
+            deadline=deadline,
+            started_perf=started_perf,
+        )
 
     sequences: Dict[str, List[str]] = {
         machine: [
