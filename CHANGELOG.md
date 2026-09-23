@@ -5,6 +5,7 @@
 - Added a shared cooperative monotonic deadline for hierarchical constructive restarts, relocation, pair-swap and LNS repair. No new atomic candidate/evaluation begins after expiry; an admitted unit finishes and reports any atomic overrun.
 - Preserved the valid incumbent when a neighborhood is already expired; a portfolio with no admitted constructive candidate returns explicit `TIME_LIMIT_NO_INCUMBENT`.
 - Added focused deadline-contract regressions for expiry before a neighborhood, incumbent preservation, monotonic overrun reporting and invalid standalone limits.
+- Hardened the final admission boundary: the deadline is re-checked after setup and immediately before the initial policy audit, and a constructor whose restart never began is not ranked as a candidate. Coverage now also includes setup-time expiry, exactly one admitted atomic evaluation and deterministic no-deadline behavior.
 - This is not a hard process kill or a production SLA guarantee; process isolation/cancellation and real runtime evidence remain backlog work.
 
 - Added `continuous_capacity_windows` semantics: touching/overlapping available intervals are merged after downtime subtraction so a job may cross a bookkeeping boundary with no physical capacity gap.
