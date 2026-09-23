@@ -124,8 +124,8 @@
 | ID | Priority | Type | مسئله | اقدام پیشنهادی |
 |---|---|---|---|---|
 | A01 | P0 | BUG | explicit `engine: heuristic` با hierarchical mode داخل multi-restart low-level هنوز بهترین restart را با weighted scalar legacy انتخاب می‌کند | route hierarchical heuristic through per-restart v3 portfolio |
-| A02 | P0/P1 | ENG | hybrid time limit hard deadline نیست | deadline-aware inner loops / process kill boundary |
-| A03 | P1 | ENG | low-level heuristic خودش `solver_time_limit_sec` را enforce نمی‌کند | shared deadline parameter |
+| A02 | P1 | ENG | cooperative deadline در hierarchy/LNS اجرا شده، اما hard process kill ندارد | process isolation/cancellation boundary + SLA benchmark |
+| A03 | Closed (v2.5-dev) | ENG | constructive restart و policy neighborhoods shared monotonic deadline را می‌گیرند؛ unit اتمیک شروع‌شده کامل می‌شود | regression + KPI contract added; monitor after trusted full suite |
 | A04 | P1 | ENG | exact v5 تا 13 MILP پشت سر هم حل می‌کند و warm start رسمی ندارد | benchmark + possible backend/CP-SAT/Gurobi path or stage consolidation |
 | A05 | P1 | ENG | auto-router thresholds (`jobs/arcs`) empirically calibrated نیستند | hardware-specific runtime model |
 | A06 | P1 | ENG | complexity estimate قبل از exact pruning است و runtime predictor ضعیفی است | include windows, kept arcs, binary estimate |
