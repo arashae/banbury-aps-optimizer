@@ -187,6 +187,10 @@ def _hierarchical_hybrid(
         candidate = heuristic_solve(
             plant, candidate_scenario, restarts=1
         )
+        # The lower-level constructor may observe expiry after this phase was
+        # admitted but before its restart begins. It is not a completed candidate.
+        if candidate.status == "TIME_LIMIT_NO_INCUMBENT":
+            break
         key = _annotate_policy_objective(candidate, plant, scenario)
         candidate_seconds = time.perf_counter() - phase_started
         candidate_meta.append(
