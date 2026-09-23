@@ -32,6 +32,7 @@ from banbury_aps.lns import improve_large_neighborhood
 from banbury_aps.objective_policy import hierarchical_objective
 from banbury_aps.preprocess import feasible_machines, normalized_scenario
 from banbury_aps.scenario_policy import prepare_operational_scenario
+from banbury_aps.search_budget import inject_search_deadline
 
 
 _HIERARCHICAL_MODES = {
@@ -151,12 +152,13 @@ def _hierarchical_hybrid(
     wall_budget = max(
         0.01, float(scenario.get("solver_time_limit_sec", 120.0))
     )
+    deadline = portfolio_started + wall_budget
 
     def elapsed() -> float:
         return time.perf_counter() - portfolio_started
 
     def can_admit() -> bool:
-        return elapsed() < wall_budget
+        return time.perf_counter() < deadline
 
     base_seed = int(scenario.get("heuristic_seed", 1405))
     candidate_runs = max(
@@ -173,12 +175,13 @@ def _hierarchical_hybrid(
     phase_log = []
 
     for sample in range(total_candidates):
-        # Always admit candidate zero so the portfolio attempts to produce at least
-        # one incumbent, even with an extremely small configured budget.
-        if sample > 0 and not can_admit():
+        # A constructive restart is one atomic candidate. Never begin one after
+        # the shared monotonic deadline, including candidate zero.
+        if not can_admit():
             break
         phase_started = time.perf_counter()
         candidate_scenario = deepcopy(scenario)
+        inject_search_deadline(candidate_scenario, deadline)
         candidate_scenario["heuristic_seed"] = base_seed + 104729 * sample
         candidate_scenario["heuristic_restarts"] = 1
         candidate = heuristic_solve(
@@ -200,7 +203,35 @@ def _hierarchical_hybrid(
             best = candidate
             best_key = key
 
-    assert best is not None and best_key is not None
+    if best is None or best_key is None:
+        return SolveResult(
+            "TIME_LIMIT_NO_INCUMBENT",
+            False,
+            None,
+            None,
+            elapsed(),
+            "Shared search deadline expired before any atomic constructive candidate started",
+            [],
+            [],
+            {
+                "engine": "hierarchical_hybrid",
+                "hierarchical_candidate_search": {
+                    "candidate_runs": candidate_runs,
+                    "restarts_per_candidate": per_candidate,
+                    "requested_candidates": total_candidates,
+                    "evaluated_candidates": 0,
+                    "wall_budget_sec": wall_budget,
+                    "portfolio_wall_seconds": round(elapsed(), 6),
+                    "budget_exhausted": True,
+                    "budget_overrun_sec": round(max(0.0, elapsed() - wall_budget), 6),
+                    "budget_semantics": (
+                        "no atomic candidate starts after the shared monotonic deadline"
+                    ),
+                    "candidates": candidate_meta,
+                    "phases": phase_log,
+                },
+            },
+        )
     selected = best
     selected_key = best_key
 
@@ -243,7 +274,9 @@ def _hierarchical_hybrid(
             continue
 
         phase_started = time.perf_counter()
-        candidate = improve(plant, scenario, selected)
+        phase_scenario = deepcopy(scenario)
+        inject_search_deadline(phase_scenario, deadline)
+        candidate = improve(plant, phase_scenario, selected)
         candidate_key = _annotate_policy_objective(
             candidate, plant, scenario
         )

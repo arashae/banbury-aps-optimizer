@@ -15,6 +15,7 @@ from .service_accounting import (
     allocated_final_inventory_equivalents,
     final_stage_coefficient,
 )
+from .search_budget import budget_snapshot, deadline_reached, resolve_search_deadline
 
 
 def _edge_lag_sec(up: Job, dn: Job, plant: Dict[str, Any]) -> int:
@@ -267,6 +268,8 @@ def heuristic_solve(
     customer-demand route subset is protected before optional capacity-fill jobs.
     """
     started = time.time()
+    started_perf = time.perf_counter()
+    deadline = resolve_search_deadline(scenario, started_perf=started_perf)
     jobs, precedence, _, generation_warnings = generate_jobs(plant, scenario)
     warnings = list(generation_warnings)
     if not jobs:
@@ -402,8 +405,16 @@ def heuristic_solve(
 
     best = None
     best_score = float("inf")
+    restarts_started = 0
+    budget_exhausted = False
 
     for restart in range(max(1, restarts)):
+        # A full constructive restart is one atomic candidate; once it starts,
+        # it is allowed to finish, but a later restart is never admitted late.
+        if deadline_reached(deadline):
+            budget_exhausted = True
+            break
+        restarts_started += 1
         scheduled: Dict[int, Dict[str, Any]] = {}
         machine_rows: Dict[str, List[Dict[str, Any]]] = {
             machine: [] for machine in machines
@@ -759,6 +770,29 @@ def heuristic_solve(
                 sum(1 for i in dropped if i in service_critical),
             )
 
+    if best is None:
+        snapshot = budget_snapshot(deadline, started_perf=started_perf)
+        snapshot["budget_exhausted"] = budget_exhausted or bool(
+            snapshot["deadline_reached"]
+        )
+        return SolveResult(
+            "TIME_LIMIT_NO_INCUMBENT",
+            False,
+            None,
+            None,
+            time.time() - started,
+            "Search deadline expired before any atomic constructive restart started",
+            [],
+            [],
+            {
+                "engine": "hybrid_gap_insertion_v2",
+                "restarts": restarts,
+                "restarts_started": restarts_started,
+                "search_budget": snapshot,
+                "warnings": warnings,
+            },
+        )
+
     (
         rows,
         unscheduled,
@@ -828,6 +862,12 @@ def heuristic_solve(
         "by_machine": by_machine,
         "warnings": warnings,
         "restarts": restarts,
+        "restarts_started": restarts_started,
+        "search_budget": {
+            **budget_snapshot(deadline, started_perf=started_perf),
+            "budget_exhausted": budget_exhausted
+            or deadline_reached(deadline),
+        },
     }
     return SolveResult(
         status,

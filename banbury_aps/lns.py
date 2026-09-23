@@ -13,6 +13,12 @@ from .core import Job, SolveResult, generate_jobs, transition_setup
 from .heuristic import heuristic_solve
 from .objective_policy import hierarchical_objective
 from .preprocess import frozen_job_specs, normalized_scenario
+from .search_budget import (
+    budget_snapshot,
+    deadline_reached,
+    inject_search_deadline,
+    resolve_search_deadline,
+)
 
 
 def _policy_key(
@@ -168,6 +174,20 @@ def improve_large_neighborhood(
         return base
 
     started = time.time()
+    started_perf = time.perf_counter()
+    deadline = resolve_search_deadline(scenario, started_perf=started_perf)
+    if deadline_reached(deadline):
+        out = deepcopy(base)
+        snapshot = budget_snapshot(deadline, started_perf=started_perf)
+        snapshot["budget_exhausted"] = True
+        out.kpis["large_neighborhood_search"] = {
+            "enabled": True,
+            "attempted": False,
+            "iterations": 0,
+            "reason": "deadline_expired_before_initial_evaluation",
+            "search_budget": snapshot,
+        }
+        return out
     working = normalized_scenario(scenario)
     jobs, _, _, _ = generate_jobs(plant, working)
     jobs_by_id = {job.id: job for job in jobs}
@@ -209,8 +229,12 @@ def improve_large_neighborhood(
     )
     attempts = []
     original_fixed = frozen_job_specs(working)
+    budget_exhausted = False
 
     for iteration in range(iterations):
+        if deadline_reached(deadline):
+            budget_exhausted = True
+            break
         mode, destroy = _destroy_set(
             incumbent,
             jobs_by_id,
@@ -238,6 +262,10 @@ def improve_large_neighborhood(
         repair_scenario["fixed_jobs"] = repair_fixed
         repair_scenario["heuristic_restarts"] = 1
         repair_scenario["heuristic_seed"] = rng.randrange(1, 2**31 - 1)
+        inject_search_deadline(repair_scenario, deadline)
+        if deadline_reached(deadline):
+            budget_exhausted = True
+            break
 
         candidate = heuristic_solve(
             plant, repair_scenario, restarts=1
@@ -265,6 +293,11 @@ def improve_large_neighborhood(
         "destroy_count": destroy_count,
         "elapsed_seconds": round(time.time() - started, 6),
         "selected_key": list(incumbent_key),
+        "search_budget": {
+            **budget_snapshot(deadline, started_perf=started_perf),
+            "budget_exhausted": budget_exhausted
+            or deadline_reached(deadline),
+        },
         "attempts": attempts,
         "acceptance": "strictly policy-safe: candidate key must not worsen",
         "scenario_semantics": "normalized downtime/freeze/job universe",

@@ -2,6 +2,11 @@
 
 ## 2.5.0-dev — Continuous capacity windows + adaptive bounded lot sizing + model-foundation audit
 
+- Added a shared cooperative monotonic deadline for hierarchical constructive restarts, relocation, pair-swap and LNS repair. No new atomic candidate/evaluation begins after expiry; an admitted unit finishes and reports any atomic overrun.
+- Preserved the valid incumbent when a neighborhood is already expired; a portfolio with no admitted constructive candidate returns explicit `TIME_LIMIT_NO_INCUMBENT`.
+- Added focused deadline-contract regressions for expiry before a neighborhood, incumbent preservation, monotonic overrun reporting and invalid standalone limits.
+- This is not a hard process kill or a production SLA guarantee; process isolation/cancellation and real runtime evidence remain backlog work.
+
 - Added `continuous_capacity_windows` semantics: touching/overlapping available intervals are merged after downtime subtraction so a job may cross a bookkeeping boundary with no physical capacity gap.
 - Preserved all positive gaps and machine downtime as hard unavailable intervals.
 - Preserved nominal shift boundaries while priced `420/440/460/480` extension tiers are enabled so exact-v5 tier accounting remains unambiguous.
