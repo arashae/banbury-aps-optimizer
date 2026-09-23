@@ -158,7 +158,7 @@ Global optimality claim ندارد. Candidateها با full v3 key مقایسه 
 
 solver_time_limit_sec یک deadline مشترک مبتنی بر time.perf_counter() است، نه kill اجباری process.
 
-- بعد از deadline، هیچ restart سازنده، candidate repair در LNS یا evaluation جدید در relocation/pair-swap شروع نمی‌شود؛
+- بعد از deadline، هیچ restart سازنده، candidate repair در LNS یا evaluation جدید در relocation/pair-swap شروع نمی‌شود؛ check دوباره درست پیش از initial audit نیز انجام می‌شود؛
 - restart/candidate/evaluationی که **قبل** از deadline شروع شده atomic تمام می‌شود؛ بنابراین ممکن است wall time حداکثر به اندازه همان واحد atomic از budget عبور کند؛
 - اگر deadline پیش از اولین candidate یا neighborhood برسد، incumbent معتبر بدون تغییر حفظ می‌شود؛ و اگر هنوز incumbentی ساخته نشده باشد status برابر TIME_LIMIT_NO_INCUMBENT است؛
 - hierarchical_candidate_search و KPI هر neighborhood، exhaustion و atomic_overrun_seconds را گزارش می‌کنند.
