@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Sequence, Tuple
 
@@ -24,6 +25,18 @@ def _add_term(expr: Dict[int, float], variable: int, coefficient: float) -> None
     expr[variable] = expr.get(variable, 0.0) + float(coefficient)
 
 
+def _integer_seconds(value: Any, field: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be finite integer seconds")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be finite integer seconds") from exc
+    if not math.isfinite(parsed) or abs(parsed - round(parsed)) > 1e-9:
+        raise ValueError(f"{field} must be finite integer seconds")
+    return int(round(parsed))
+
+
 def _service_demand(scenario: Mapping[str, Any]) -> Dict[str, int]:
     raw = scenario.get(
         "_service_demand_by_product",
@@ -31,11 +44,12 @@ def _service_demand(scenario: Mapping[str, Any]) -> Dict[str, int]:
     )
     if not isinstance(raw, Mapping):
         raise ValueError("demand_by_product must be a mapping")
-    return {
-        str(product): int(quantity)
-        for product, quantity in raw.items()
-        if int(quantity) > 0
-    }
+    out: Dict[str, int] = {}
+    for product, raw_quantity in raw.items():
+        quantity = _integer_seconds(raw_quantity, f"demand_by_product[{product!r}]")
+        if quantity > 0:
+            out[str(product)] = quantity
+    return out
 
 
 def _ordered_checkpoints(
@@ -44,15 +58,15 @@ def _ordered_checkpoints(
     planning_horizon_sec: int,
     recovery_checkpoints_sec: Sequence[int],
 ) -> Tuple[int, ...]:
-    service = int(service_horizon_sec)
-    planning = int(planning_horizon_sec)
+    service = _integer_seconds(service_horizon_sec, "service_horizon_sec")
+    planning = _integer_seconds(planning_horizon_sec, "planning_horizon_sec")
     if service <= 0:
         raise ValueError("service_horizon_sec must be positive")
     if planning < service:
         raise ValueError("planning_horizon_sec must be >= service_horizon_sec")
     raw = [service]
-    for value in recovery_checkpoints_sec:
-        point = int(value)
+    for index, value in enumerate(recovery_checkpoints_sec):
+        point = _integer_seconds(value, f"recovery_checkpoints_sec[{index}]")
         if point <= service or point > planning:
             raise ValueError(
                 "recovery checkpoints must satisfy service_horizon_sec < checkpoint <= planning_horizon_sec"
@@ -90,12 +104,16 @@ def add_checkpoint_service_model(
     audited against the event-based continuous v4 policy.
     """
     checkpoints = _ordered_checkpoints(
-        service_horizon_sec=int(service_horizon_sec),
-        planning_horizon_sec=int(planning_horizon_sec),
+        service_horizon_sec=service_horizon_sec,
+        planning_horizon_sec=planning_horizon_sec,
         recovery_checkpoints_sec=recovery_checkpoints_sec,
     )
-    if epsilon_sec <= 0:
-        raise ValueError("epsilon_sec must be positive")
+    try:
+        epsilon = float(epsilon_sec)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("epsilon_sec must be finite and positive") from exc
+    if not math.isfinite(epsilon) or epsilon <= 0:
+        raise ValueError("epsilon_sec must be finite and positive")
 
     demand = _service_demand(scenario)
     final_inventory = allocated_final_inventory_equivalents(
@@ -141,20 +159,19 @@ def add_checkpoint_service_model(
 
                 # Canonical reverse implication for integer-second semantics:
                 # present=1 and B=0 => end+age >= checkpoint + epsilon.
-                early_m = max(
-                    1.0,
-                    float(checkpoint) + float(epsilon_sec),
-                )
+                #
+                # end >= T - M*B - M*(1-present)
+                #     = T - M*B - M + M*present
+                # => end + M*B - M*present >= T - M
+                threshold = float(checkpoint) + epsilon - age
+                early_m = max(1.0, threshold)
                 builder.ge(
                     {
                         end[i]: 1.0,
-                        variable: -early_m,
+                        variable: early_m,
                         present[i]: -early_m,
                     },
-                    float(checkpoint)
-                    + float(epsilon_sec)
-                    - age
-                    - 2.0 * early_m,
+                    threshold - early_m,
                 )
 
                 if previous_var is not None:
