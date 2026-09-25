@@ -1,0 +1,59 @@
+# Reviewed 2026-09-25 service/recovery example.
+# Customer commitment is measured at 24h, while scheduling may continue to 32h.
+horizon_sec: 86400
+service_horizon_sec: 86400
+planning_horizon_sec: 115200
+recovery_checkpoints_sec: [93600, 100800, 108000, 115200]
+
+default_due_sec: 86400
+allow_unmet: true
+objective_mode: hierarchical_v4
+engine: heuristic
+solver_time_limit_sec: 30
+hierarchical_v4_candidates: 12
+heuristic_seed: 1405
+
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+continuous_capacity_windows: true
+
+# The current runtime still requires explicit capacity windows through H_plan.
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+
+demand_by_product:
+  HSU: 20
+  IKU: 16
+  JKU: 30
+  IQU: 10
+
+usable_inventory: {}
+due_by_product_sec: {}
+direct_requirements: {}
+line_rework_requested: {}
+main_compound_planned_batches: {}
+fixed_jobs: {}
+
+# Optional replanning weighing state. Only compounds whose plant type is Master 1
+# and which are also in rules.weighing_heavy_masters receive this release delay.
+replan_time_sec: 0
+weighing_pending_compounds: []
+weighing_remaining_sec_by_compound: {}
+weighing_lead_sec: 7200
+
+production_utility_policy:
+  enabled: false
