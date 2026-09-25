@@ -124,14 +124,23 @@ def add_checkpoint_service_model(
         jobs_by_id, plant, scenario
     )
     final_jobs: Dict[str, list[int]] = {product: [] for product in demand}
+    service_facing_nonfinal: list[int] = []
     for i, job in enumerate(jobs):
+        source = str(getattr(job, "source", ""))
+        if source in {"direct", "line_rework"}:
+            service_facing_nonfinal.append(i)
         if (
-            str(getattr(job, "source", "")) == "route"
+            source == "route"
             and int(getattr(job, "stage_index", 0))
             == int(getattr(job, "stage_count", 1)) - 1
             and str(getattr(job, "product", "")) in final_jobs
         ):
             final_jobs[str(job.product)].append(i)
+
+    if service_facing_nonfinal and missing is None:
+        raise ValueError(
+            "missing variables are required when direct or line-rework service jobs exist"
+        )
 
     completion_by: Dict[Tuple[int, int], int] = {}
     for product, indices in final_jobs.items():
@@ -150,7 +159,6 @@ def add_checkpoint_service_model(
                 completion_by[i, h_index] = variable
                 builder.le({variable: 1.0, present[i]: -1.0}, 0.0)
 
-                # B=1 => end+age <= checkpoint.
                 late_m = max(1.0, max_ready - float(checkpoint))
                 builder.le(
                     {
@@ -160,7 +168,6 @@ def add_checkpoint_service_model(
                     float(checkpoint) - age + late_m,
                 )
 
-                # present=1 and B=0 => end+age >= checkpoint + epsilon.
                 threshold = float(checkpoint) + epsilon - age
                 early_m = max(1.0, threshold)
                 builder.ge(
@@ -216,12 +223,9 @@ def add_checkpoint_service_model(
                     0.0,
                 )
 
-    # Match objective_policy_v4._service_at_checkpoint: direct and line-rework
-    # missing quantities participate in EOD total service shortage only.
     if missing is not None:
-        for i, job in enumerate(jobs):
-            if str(getattr(job, "source", "")) not in {"direct", "line_rework"}:
-                continue
+        for i in service_facing_nonfinal:
+            job = jobs[i]
             variable = missing.get(i)
             if variable is None:
                 raise ValueError(
