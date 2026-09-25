@@ -74,14 +74,10 @@ def allocated_final_inventory_equivalents(
 ) -> Dict[str, float]:
     """Infer the Final inventory actually allocated during route generation.
 
-    The lot generator consumes shared usable inventory sequentially and then emits
-    jobs only for the remaining net requirement. Reading ``usable_inventory`` again
-    in the objective would therefore double-count shared Final stock across products.
-
-    For each product we reconstruct the gross Final-compound target and subtract the
-    generated Final jobs. The difference is exactly the inventory quantity allocated
-    to that product by the generator. It is converted back to final-equivalent units
-    using the route's Final-stage coefficient.
+    This reconstructs the current generator's allocation without double-crediting
+    shared Final stock. The next joint model will replace this preprocessing policy
+    with endogenous allocation variables, but the accounting contract remains useful
+    for v3/v4 compatibility and audit.
     """
     demand = service_demand(scenario)
     production_target_raw = scenario.get("demand_by_product", {})
@@ -93,12 +89,8 @@ def allocated_final_inventory_equivalents(
 
     for product, service_qty in demand.items():
         coefficient = final_stage_coefficient(product, plant)
-        target_equivalent = float(
-            production_target.get(product, service_qty)
-        )
-        gross_final = float(
-            math.ceil(target_equivalent * coefficient - 1e-9)
-        )
+        target_equivalent = float(production_target.get(product, service_qty))
+        gross_final = float(math.ceil(target_equivalent * coefficient - 1e-9))
         generated_final = float(generated.get(product, 0.0))
         allocated_compound = max(0.0, gross_final - generated_final)
         out[product] = allocated_compound / coefficient
@@ -129,9 +121,54 @@ def scheduled_final_equivalents(
     return totals
 
 
+def scheduled_final_equivalents_by_checkpoint(
+    schedule: Sequence[Mapping[str, Any]],
+    jobs_by_id: Mapping[str, Any],
+    plant: Mapping[str, Any],
+    checkpoint_sec: float,
+) -> Dict[str, float]:
+    """Return Final output actually usable by an explicit service checkpoint.
+
+    Usability is measured at ``end + final aging``. If a schedule row already carries
+    ``ready_after_age_sec`` that canonical value is used; otherwise it is reconstructed
+    from the generated job. This is intentionally separate from the legacy all-horizon
+    accounting so hierarchical_v3 reproducibility is unchanged.
+    """
+    checkpoint = float(checkpoint_sec)
+    if not math.isfinite(checkpoint) or checkpoint < 0:
+        raise ValueError("checkpoint_sec must be finite and non-negative")
+
+    totals: Dict[str, float] = {}
+    seen = set()
+    for row in schedule:
+        job_id = str(row.get("job_id", ""))
+        if not job_id or job_id in seen:
+            continue
+        job = jobs_by_id.get(job_id)
+        if job is None or not _is_route_final(job):
+            continue
+        try:
+            ready = float(
+                row.get(
+                    "ready_after_age_sec",
+                    float(row.get("end_sec", 0) or 0)
+                    + float(getattr(job, "age_after_sec", 0) or 0),
+                )
+            )
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(ready) or ready > checkpoint + 1e-9:
+            continue
+        seen.add(job_id)
+        product = str(getattr(job, "product", ""))
+        coefficient = final_stage_coefficient(product, plant)
+        totals[product] = totals.get(product, 0.0) + float(
+            getattr(job, "qty", 0)
+        ) / coefficient
+    return totals
+
+
 def final_job_equivalent_quantity(job: Any, plant: Mapping[str, Any]) -> float:
     """Return one generated route Final lot's customer-equivalent quantity."""
     product = str(getattr(job, "product", ""))
-    return float(getattr(job, "qty", 0)) / final_stage_coefficient(
-        product, plant
-    )
+    return float(getattr(job, "qty", 0)) / final_stage_coefficient(product, plant)
