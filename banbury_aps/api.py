@@ -4,6 +4,7 @@ from typing import Any, Dict
 
 from .core import SolveResult, generate_jobs as _generate_jobs
 from .heuristic import heuristic_solve as _heuristic_solve
+from .heuristic_v4 import heuristic_solve_v4 as _heuristic_solve_v4
 from .local_search import improve_schedule as _improve_schedule
 from .preflight import assert_valid_inputs
 from .lot_policy_validation import (
@@ -14,6 +15,9 @@ from .preprocess import normalized_scenario
 from .rule_contracts import assert_solver_rule_scope_supported
 from .scenario_policy import prepare_operational_scenario
 from .validation import validate_result as _validate_result
+
+
+_V4_MODES = {"hierarchical_v4", "lexicographic_v4"}
 
 
 def _working(scenario: Dict[str, Any]) -> Dict[str, Any]:
@@ -46,13 +50,28 @@ def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
 def heuristic_solve(
     plant: Dict[str, Any], scenario: Dict[str, Any], restarts: int = 80
 ) -> SolveResult:
-    """Public heuristic entry point with policy, downtime and freeze normalization."""
+    """Public heuristic entry point with policy, downtime and freeze normalization.
+
+    ``hierarchical_v4`` uses the native pairwise-setup constructor. Portfolio-level
+    v4 candidate ranking remains in ``solve_v4_heuristic``; this entry point produces
+    one atomic v4 candidate when called from that portfolio.
+    """
     prepared = prepare_operational_scenario(scenario)
     _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     _reject_hard_due_heuristic(prepared, "heuristic_solve")
+    working = normalized_scenario(prepared)
+    objective_mode = str(
+        working.get("objective_mode", "hierarchical_v3")
+    ).lower()
+    if objective_mode in _V4_MODES:
+        return _heuristic_solve_v4(
+            plant,
+            working,
+            seed=int(working.get("heuristic_seed", 1405)),
+        )
     return _heuristic_solve(
-        plant, normalized_scenario(prepared), restarts=restarts
+        plant, working, restarts=restarts
     )
 
 
@@ -87,6 +106,15 @@ def improve_schedule(
     _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     _reject_hard_due_heuristic(prepared, "improve_schedule")
+    objective_mode = str(
+        prepared.get("objective_mode", "hierarchical_v3")
+    ).lower()
+    if objective_mode in _V4_MODES:
+        raise ValueError(
+            "improve_schedule does not yet have a native hierarchical_v4 "
+            "neighborhood. Use solve_v4_heuristic, whose constructive candidates "
+            "already use the v4 transition setup contract."
+        )
     result = _improve_schedule(plant, prepared, base)
     _refresh_machine_kpis(result, plant, prepared)
     if result.status == "HEURISTIC_LOCAL_IMPROVED":
