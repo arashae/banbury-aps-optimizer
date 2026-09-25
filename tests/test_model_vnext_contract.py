@@ -1,6 +1,7 @@
 import pytest
 
 from banbury_aps.model_vnext import (
+    RouteArc,
     build_route_graph,
     cumulative_shortage_by_checkpoint,
     recovery_area,
@@ -24,6 +25,7 @@ def _plant():
             "C1": {"type": "Master 1"},
             "C2": {"type": "Master 2"},
             "F": {"type": "Final"},
+            "ZFLAP": {"type": "Cleaning", "mix_sec": {"B": 180}},
         },
         "routes": {"P": ["C1", "C2", "F"]},
         "route_stage_coefficients": {
@@ -74,10 +76,35 @@ def test_route_arcs_are_explicit_and_ratio_is_unambiguous():
     assert arcs[1].upstream_batches_per_downstream_batch == pytest.approx(1.0)
 
 
+def test_empty_and_repeated_routes_fail_before_joint_model_build():
+    empty = _plant()
+    empty["routes"] = {"P": []}
+    with pytest.raises(ValueError, match="must not be empty"):
+        build_route_graph(empty)
+
+    repeated = _plant()
+    repeated["routes"] = {"P": ["C1", "C2", "C1", "F"]}
+    with pytest.raises(ValueError, match="repeats a compound"):
+        build_route_graph(repeated)
+
+
+def test_route_coefficients_cannot_reference_compounds_outside_route():
+    plant = _plant()
+    plant["route_stage_coefficients"]["P"]["ZFLAP"] = 2.0
+    with pytest.raises(ValueError, match="outside the route"):
+        build_route_graph(plant)
+
+
 def test_transition_setup_overrides_machine_fallback():
     plant = _plant()
     assert setup_seconds("C1", "C2", "A", plant) == 450
     assert setup_seconds("C2", "F", "A", plant) == 120
+
+
+def test_transition_setup_fallback_matches_special_b_cleaning_runtime():
+    plant = _plant()
+    # Final -> Master on B: base 120 + two 180-second ZFLAP cleaning cycles.
+    assert setup_seconds("F", "C1", "B", plant) == 480
 
 
 def test_two_hour_weighing_lead_only_heavy_master1():
@@ -128,6 +155,14 @@ def test_shift_reporting_can_split_one_job_across_shifts():
     }
 
 
+def test_shift_overlap_sums_repeated_reporting_labels():
+    shifts = [
+        {"label": "normal", "start_sec": 0, "end_sec": 100},
+        {"label": "normal", "start_sec": 100, "end_sec": 200},
+    ]
+    assert shift_overlap_seconds(50, 150, shifts) == {"normal": 100}
+
+
 def test_recovery_area_rewards_earlier_post_due_completion():
     checkpoints = [93600, 100800, 108000]
     early = cumulative_shortage_by_checkpoint(
@@ -155,6 +190,14 @@ def test_recovery_area_rewards_earlier_post_due_completion():
     ) > 0
 
 
+def test_discrete_recovery_rejects_increasing_shortage():
+    with pytest.raises(ValueError, match="non-increasing"):
+        recovery_area(
+            service_horizon_sec=100,
+            shortage_by_checkpoint={200: 1.0, 300: 2.0},
+        )
+
+
 def test_pair_specific_big_m_is_tight_bound_based():
     assert (
         tight_sequence_big_m(
@@ -164,3 +207,15 @@ def test_pair_specific_big_m_is_tight_bound_based():
         )
         == 3300
     )
+
+
+def test_required_upstream_batches_rejects_invalid_arc_coefficient():
+    with pytest.raises(ValueError, match="must be finite and > 0"):
+        required_upstream_batches(
+            10,
+            RouteArc(
+                upstream="u",
+                downstream="v",
+                upstream_batches_per_downstream_batch=0.0,
+            ),
+        )
