@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Mapping, Sequence
 
 from .model_vnext import resolve_horizon_policy
@@ -12,6 +13,7 @@ from .objective_policy import (
 )
 from .service_accounting import (
     allocated_final_inventory_equivalents,
+    final_stage_coefficient,
     scheduled_final_equivalents_by_checkpoint,
     service_demand,
 )
@@ -87,6 +89,91 @@ def _service_at_checkpoint(
     }
 
 
+def _ready_time(row: Mapping[str, Any], job: Any) -> float | None:
+    try:
+        value = float(
+            row.get(
+                "ready_after_age_sec",
+                float(row.get("end_sec", 0) or 0)
+                + float(getattr(job, "age_after_sec", 0) or 0),
+            )
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _exact_recovery_area(
+    schedule: Sequence[Mapping[str, Any]],
+    jobs_by_id: Mapping[str, Any],
+    plant: Mapping[str, Any],
+    *,
+    shortage_at_service: Mapping[str, float],
+    service_horizon_sec: int,
+    planning_horizon_sec: int,
+) -> tuple[float, Dict[str, float]]:
+    """Exact area under the post-service Final-shortage curve.
+
+    For each product, shortage starts at the service horizon and falls whenever a
+    route-Final lot becomes usable (``end + age``). The metric integrates that
+    shortage continuously until the planning horizon. Therefore a lot ready two
+    hours late is strictly better than the same lot ready three hours late even when
+    both completions happen between configured reporting checkpoints.
+    """
+    service = float(service_horizon_sec)
+    planning = float(planning_horizon_sec)
+    if planning <= service:
+        return 0.0, {str(p): 0.0 for p in shortage_at_service}
+
+    events: Dict[str, list[tuple[float, float]]] = {
+        str(product): [] for product in shortage_at_service
+    }
+    seen = set()
+    for row in schedule:
+        job_id = str(row.get("job_id", ""))
+        if not job_id or job_id in seen:
+            continue
+        job = jobs_by_id.get(job_id)
+        if job is None:
+            continue
+        if not (
+            str(getattr(job, "source", "")) == "route"
+            and int(getattr(job, "stage_index", 0))
+            == int(getattr(job, "stage_count", 1)) - 1
+        ):
+            continue
+        product = str(getattr(job, "product", ""))
+        if product not in events:
+            continue
+        ready = _ready_time(row, job)
+        if ready is None or ready <= service + 1e-9 or ready > planning + 1e-9:
+            continue
+        seen.add(job_id)
+        quantity = float(getattr(job, "qty", 0) or 0) / final_stage_coefficient(
+            product, plant
+        )
+        if quantity > 0:
+            events[product].append((ready, quantity))
+
+    by_product: Dict[str, float] = {}
+    total = 0.0
+    for product, raw_shortage in shortage_at_service.items():
+        remaining = max(0.0, float(raw_shortage))
+        previous = service
+        area = 0.0
+        for ready, quantity in sorted(events.get(str(product), [])):
+            if remaining <= 1e-12:
+                break
+            area += remaining * max(0.0, ready - previous)
+            remaining = max(0.0, remaining - quantity)
+            previous = ready
+        if remaining > 1e-12:
+            area += remaining * max(0.0, planning - previous)
+        by_product[str(product)] = area
+        total += area
+    return total, by_product
+
+
 def hierarchical_objective_v4(
     schedule: Sequence[Mapping[str, Any]],
     unscheduled: Sequence[Mapping[str, Any]],
@@ -101,9 +188,13 @@ def hierarchical_objective_v4(
     Order:
       1. service shortage at service horizon
       2. maximum normalized shortage at service horizon
-      3. recovery area after service horizon
+      3. exact post-service shortage area (batch-seconds)
       4. negative production utility over the full planning horizon
       5+. existing tardiness/extension/operational/stability criteria
+
+    Configured recovery checkpoints remain useful for reporting and for a future
+    linearized MILP formulation, but the audit/ranking metric itself is continuous
+    between completion events and does not lose information between checkpoints.
 
     ``hierarchical_v3`` remains untouched for reproducibility. This function is the
     candidate/audit contract for the reviewed next model and can be wired into solver
@@ -119,16 +210,23 @@ def hierarchical_objective_v4(
         horizons.service_horizon_sec,
     )
 
+    recovery_area, recovery_area_by_product = _exact_recovery_area(
+        schedule,
+        jobs_by_id,
+        plant,
+        shortage_at_service=service["shortage_by_product"],
+        service_horizon_sec=horizons.service_horizon_sec,
+        planning_horizon_sec=horizons.planning_horizon_sec,
+    )
+
     recovery_shortage: Dict[int, Dict[str, float]] = {}
-    recovery_area = 0.0
-    previous = horizons.service_horizon_sec
     demand = service_demand(scenario)
     inventory = service["usable_final_inventory_by_product"]
     for checkpoint in horizons.recovery_checkpoints_sec:
         scheduled = scheduled_final_equivalents_by_checkpoint(
             schedule, jobs_by_id, plant, checkpoint
         )
-        by_product = {
+        recovery_shortage[int(checkpoint)] = {
             product: max(
                 0.0,
                 float(quantity)
@@ -137,9 +235,6 @@ def hierarchical_objective_v4(
             )
             for product, quantity in demand.items()
         }
-        recovery_shortage[int(checkpoint)] = by_product
-        recovery_area += (checkpoint - previous) * sum(by_product.values())
-        previous = checkpoint
 
     # Surplus is deliberately evaluated over the full planning horizon. It may never
     # purchase worse service/recovery because it is lexicographically below them.
@@ -184,6 +279,7 @@ def hierarchical_objective_v4(
             **seq,
             **stability,
             "recovery_area_batch_seconds": float(recovery_area),
+            "recovery_area_by_product_batch_seconds": recovery_area_by_product,
             "recovery_shortage_by_checkpoint": recovery_shortage,
             "total_tardiness_sec": float(tardiness),
             "overtime_cost": float(overtime_cost),
