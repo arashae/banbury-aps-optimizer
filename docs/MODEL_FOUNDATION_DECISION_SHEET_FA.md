@@ -61,7 +61,7 @@
 | FND-30 | overtime/extension | usage-based continuous accounting |  | تصمیم بعدی constraint/policy |
 | FND-30A | service horizon | `H_service` مستقل |  | مثلاً EOD=24h |
 | FND-30B | scheduling/look-ahead horizon | `H_plan ≥ H_service` |  | مثلاً 32h؛ نیاز به تصمیم کارخانه |
-| FND-30C | تقاضای امروز بعد از EOD قابل دنبال‌کردن باشد؟ | بله، با recovery checkpoints |  | shortage 24h حفظ می‌شود |
+| FND-30C | تقاضای امروز بعد از EOD قابل دنبال‌کردن باشد؟ | بله؛ exact recovery area + checkpoint report |  | shortage 24h حفظ می‌شود |
 
 ## F. Sequence / setup
 
@@ -93,8 +93,8 @@
 | FND-40 | current EOD فقط یا checkpoints داخل روز؟ | Set H را نگه داریم |  |  |
 | FND-41 | shortage variable | `SHORT[f,h]` |  | objective later |
 | FND-42 | customer/order level لازم است؟ | فقط اگر داده due چندگانه وجود دارد |  |  |
-| FND-42A | late recovery metric | `RECOVERY_AREA = Σ Δh·SHORT[f,h]` روی H+ |  | پاسخ به feedback استاد |
-| FND-42B | جای recovery در hierarchy | Needs policy decision |  | قبل/بعد fairness؟ |
+| FND-42A | late recovery metric | `∫[H_service,H_plan] SHORT_f(t) dt` در واحد batch-second |  | checkpoint sum فقط linearization/report approximation است |
+| FND-42B | جای recovery در hierarchy | reviewed default: بعد از fairness؛ plant decision باز است |  | مرجع `RECOVERY_OBJECTIVE_V4_FA.md` |
 
 ## I. WIP / replanning state
 
@@ -129,10 +129,9 @@
 
 | موضوع | دلیل تعویق |
 |---|---|
-| ترتیب کامل objective | recovery level جدید هم باید در policy بررسی شود |
+| ترتیب کامل objective | جای recovery/fairness هنوز plant sign-off می‌خواهد |
 | surplus utility | نیاز به objective-policy جلسه بعد |
 | fairness formula | نیاز به planner/service decision |
-| recovery قبل یا بعد fairness | policy decision |
 | Heavy/Master-2 machine scope | plant rule هنوز unresolved |
 | exact solver backend نهایی | formulation اول باید freeze شود |
 | CP-SAT / MILP / decomposition | بعد از model-size estimate |
@@ -146,3 +145,5 @@
 > «در مدل Banbury APS، هر priority یک lot مستقل از یک operation مشخص `(product,stage)` است. تعداد batch و mixer آن به‌صورت joint از طریق `Q[r,k,m]`/`X[r,k,m]` تعیین می‌شود؛ sequence و setup به predecessor واقعی وابسته‌اند؛ route با یال‌های صریح `A^R` و flow material مدل می‌شود؛ Final demand در افق سرویس سنجیده می‌شود ولی schedule می‌تواند در افق look-ahead ادامه یابد تا shortage دیررس را هرچه زودتر جبران کند؛ و shift از زمان‌بندی قابل استخراج است مگر اینکه انتخاب نوع shift خودش تصمیم مدل باشد.»
 
 مرجع محدودیت‌های دور اول: `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`.
+
+مرجع semantics دقیق recovery بعد از code review: `docs/RECOVERY_OBJECTIVE_V4_FA.md`.
