@@ -116,6 +116,9 @@ def test_v4_local_search_can_remove_avoidable_transition_setup():
     assert improved.status == "HEURISTIC_V4_LOCAL_IMPROVED"
     ordered = sorted(improved.schedule, key=lambda row: row["start_sec"])
     assert [row["compound"] for row in ordered] == ["D2", "D1"]
+    assert improved.objective == 0.2
+    assert improved.kpis["sequence_setup_sec"] == 0
+    assert improved.kpis["makespan_sec"] == 200
     assert improved.kpis["policy_objective_v4"]["sequence_setup_sec"] == 0
     assert improved.kpis["policy_objective_v4"]["makespan_sec"] == 200
     assert improved.kpis["v4_local_search"]["accepted_moves"] >= 1
