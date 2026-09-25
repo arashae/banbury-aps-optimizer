@@ -1,6 +1,17 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Mapping, Sequence
+
+
+def _finite(value: Any, field: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be numeric") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field} must be finite")
+    return parsed
 
 
 def reporting_shift_membership(
@@ -17,8 +28,10 @@ def reporting_shift_membership(
     while management still wants labels such as ``normal``, ``overlap`` or
     ``cooperation`` from the original shift definition.
     """
-    start = float(start_sec)
-    end = float(end_sec)
+    start = _finite(start_sec, "start_sec")
+    end = _finite(end_sec, "end_sec")
+    if start < 0 or end < 0:
+        raise ValueError("reporting times cannot be negative")
     if end < start:
         raise ValueError("end_sec must be >= start_sec")
 
@@ -34,8 +47,8 @@ def reporting_shift_membership(
         if isinstance(interval, Mapping):
             if "start_sec" not in interval or "end_sec" not in interval:
                 raise ValueError("reporting shift needs start_sec and end_sec")
-            shift_start = float(interval["start_sec"])
-            shift_end = float(interval["end_sec"])
+            shift_start = _finite(interval["start_sec"], "reporting_shift.start_sec")
+            shift_end = _finite(interval["end_sec"], "reporting_shift.end_sec")
             label = str(
                 interval.get(
                     "label",
@@ -45,14 +58,16 @@ def reporting_shift_membership(
             mode_raw = interval.get("mode")
             mode = None if mode_raw is None else str(mode_raw)
         elif isinstance(interval, (list, tuple)) and len(interval) == 2:
-            shift_start = float(interval[0])
-            shift_end = float(interval[1])
+            shift_start = _finite(interval[0], "reporting_shift[0]")
+            shift_end = _finite(interval[1], "reporting_shift[1]")
             label = f"{machine}-shift-{index + 1}"
             mode = None
         else:
             raise ValueError("invalid reporting shift interval")
-        if shift_end <= shift_start:
-            raise ValueError("reporting shift must satisfy start_sec < end_sec")
+        if shift_start < 0 or shift_end <= shift_start:
+            raise ValueError(
+                "reporting shift must satisfy 0 <= start_sec < end_sec"
+            )
         overlap = max(0.0, min(end, shift_end) - max(start, shift_start))
         if overlap <= 1e-9:
             continue
