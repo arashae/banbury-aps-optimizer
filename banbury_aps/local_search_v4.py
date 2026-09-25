@@ -68,7 +68,6 @@ def _evaluate_v4_sequences(
 
     for upstream, downstream in precedence:
         if downstream in scheduled_ids and upstream not in scheduled_ids:
-            # A scheduled downstream route lot may never survive a dropped predecessor.
             return None
         if upstream in scheduled_ids and downstream in scheduled_ids:
             add_edge(
@@ -400,10 +399,39 @@ def improve_schedule_v4(
         }
         return out
 
+    missing_batches = sum(float(row.get("qty", 0) or 0) for row in unscheduled)
     out.schedule = rows
+    out.objective = (
+        missing_batches * 1_000_000_000.0
+        + float(current_metrics.get("total_tardiness_sec", 0.0))
+        + float(current_metrics.get("sequence_setup_sec", 0.0))
+        + float(current_metrics.get("makespan_sec", 0.0)) * 1e-3
+    )
     out.status = "HEURISTIC_V4_LOCAL_IMPROVED"
     out.message = (
         "Validated incumbent improved by native hierarchical_v4 relocation search"
+    )
+    out.kpis.update(
+        {
+            "total_tardiness_sec": round(
+                float(current_metrics.get("total_tardiness_sec", 0.0)), 3
+            ),
+            "makespan_sec": round(
+                float(current_metrics.get("makespan_sec", 0.0)), 3
+            ),
+            "sequence_setup_sec": round(
+                float(current_metrics.get("sequence_setup_sec", 0.0)), 3
+            ),
+            "heavy_adjacencies": int(
+                current_metrics.get("heavy_adjacencies", 0)
+            ),
+            "baseline_start_deviation_sec": round(
+                float(current_metrics.get("baseline_start_deviation_sec", 0.0)), 3
+            ),
+            "baseline_machine_changes": int(
+                current_metrics.get("baseline_machine_changes", 0)
+            ),
+        }
     )
     out.kpis["policy_objective_v4"] = {
         **current_metrics,
