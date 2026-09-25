@@ -37,21 +37,49 @@ Two recent changes are important:
 
 Current lot sizing is **not yet a joint variable-lot-size scheduling MILP**. The current generator chooses the partition first and the scheduler assigns/times those jobs afterward.
 
-## Model redesign now under review
+## Reviewed next-model contract
 
-The proposed next formulation for the meeting is documented in:
+The 2026-09-25 meeting feedback is captured in:
 
-`docs/MODEL_FOUNDATION_DRAFT_FA.md`
+- `docs/MODEL_FOUNDATION_DRAFT_FA.md` — reviewed Sets / Parameters / Variables;
+- `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` — first complete constraint pass;
+- `docs/MODEL_FOUNDATION_DECISION_SHEET_FA.md` — decision matrix;
+- `docs/MEETING_FOLLOWUP_2026_09_25_FA.md` — feedback traceability;
+- `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — review decisions, implementation boundary and test evidence.
 
-The proposal does **not** use compound alone as the complete identity. It defines a route-operation `r=(product,stage)` and proposes the primary quantity variable:
+The reviewed foundation does **not** use compound alone as complete identity. It defines route-operation `r=(product,stage)` and the target joint quantity decision:
 
 ```text
 Q[r,k,m]
 ```
 
-= batches of operation `r` in candidate priority-slot `k` on mixer `m`.
+The review also separates the customer-service horizon from the scheduling/look-ahead horizon, makes route predecessor arcs explicit, defines transition-dependent setup semantics, and adds a late-recovery service criterion.
 
-Binary activation/assignment, start/end, window and sequence variables remain necessary for setup, timing and logical constraints. This is a draft decision document; the runtime model has not yet been replaced by this formulation.
+### Experimental contract/audit helpers
+
+`banbury_aps/model_vnext.py` implements validated helpers for:
+
+- service vs planning horizons and explicit recovery checkpoints;
+- route-operation graph / predecessor arcs;
+- unambiguous adjacent conversion coefficients;
+- transition-specific setup lookup with legacy fallback;
+- stage-specific heavy-Master1 weighing release;
+- shift-overlap reporting;
+- pair-specific Big-M construction;
+- checkpoint shortage / recovery calculations.
+
+`banbury_aps/objective_policy_v4.py` implements the reviewed candidate/audit ordering:
+
+```text
+service-horizon shortage
+-> shortage fairness
+-> late-recovery area
+-> production utility
+-> tardiness
+-> remaining operational/stability criteria
+```
+
+`hierarchical_v3` semantics remain unchanged for reproducibility. The v4 module is **not yet wired as the default exact/search solver** and the runtime still uses fixed generated `q_j` rather than the target joint `Q[r,k,m]`. Do not claim the joint formulation or exact v4 as production-implemented until solver/validator migration is complete.
 
 The complete issue backlog is in:
 
@@ -75,13 +103,13 @@ Successful candidates are compared lexicographically:
 12. sequence setup/cleaning;
 13. makespan.
 
-The order above is the current software contract, **not yet a final plant-approved policy**. In particular the placement/calibration of surplus utility and fairness is still a decision item.
+The order above is the current software contract, **not yet a final plant-approved policy**.
 
 ## Solver portfolio
 
 ### Exact hierarchical — MILP v5
 
-`engine: milp` with a hierarchical objective runs staged HiGHS MILPs.
+`engine: milp` with a current hierarchical objective runs staged HiGHS MILPs.
 
 Statuses:
 
@@ -103,23 +131,23 @@ The hybrid `solver_time_limit_sec` is currently a **phase-admission budget**, no
 
 ## Important current limitations
 
-The following are not hidden; they are active backlog items:
+The following remain active runtime/backlog items:
 
-- joint lot sizing + scheduling is not implemented yet;
+- joint lot sizing + scheduling is not the current default runtime formulation;
 - shared inventory allocation is deterministic preprocessing, not joint optimization;
-- demand is mainly end-of-day, not native intra-day cumulative checkpoints;
+- `hierarchical_v4` is currently a reviewed audit/candidate contract, not a wired exact solver;
 - complete running-WIP state (`qty_done`, `qty_remaining`, remaining time) is not modeled;
 - weighing/pallet/QC/operator/raw-material resources are not explicit capacity constraints;
 - continuous capacity with priced extension tiers still preserves nominal shift boundaries;
 - Heavy/Master-2 machine scope/semi-heavy semantics are not yet plant-confirmed;
 - several plant parameters/rules remain provisional;
 - hard due is exact-only operationally;
-- current GitHub Actions infrastructure fails before executing pytest;
+- current GitHub Actions infrastructure may fail before executing pytest; only runs with actual steps are test evidence;
 - current-v5 factory runtime/SLA has not been established on real historical data.
 
 ## Service accounting
 
-Customer service is final-equivalent:
+Current v3 customer service is final-equivalent:
 
 ```text
 available_p = allocated_usable_final_equivalent_p
@@ -127,13 +155,13 @@ available_p = allocated_usable_final_equivalent_p
 shortage_p  = max(0, demand_p - available_p)
 ```
 
-Shared positive Final inventory and non-unit Final-stage coefficients are supported natively by exact v5, heuristic service-priority logic and the independent policy audit.
+The reviewed code also contains checkpoint-aware Final accounting via `scheduled_final_equivalents_by_checkpoint(...)`, which uses `ready_after_age_sec` (or `end + age`) to avoid crediting post-deadline Final as on-time service in the vNext/v4 contract.
 
-This does **not** mean shared inventory allocation itself is globally optimized.
+Shared positive Final inventory and non-unit Final-stage coefficients are supported by the current exact v5, heuristic service logic and independent audit. This does **not** mean shared inventory allocation itself is globally optimized.
 
 ## Replanning
 
-Replanning uses the same planning pipeline with updated:
+Replanning uses the same current planning pipeline with updated:
 
 - remaining demand/inventory;
 - material release/block state;
@@ -141,7 +169,7 @@ Replanning uses the same planning pipeline with updated:
 - baseline schedule;
 - freeze horizon/fixed jobs.
 
-Running/partial WIP still requires a richer state model in the next redesign.
+The reviewed next-model contract adds stage-specific preparation semantics: a 2-hour weighing lead is applied only to heavy Master1 work when weighing remains incomplete. Running/partial WIP still requires the richer state model described in the review document.
 
 ## Hard due dates
 
@@ -153,7 +181,7 @@ Running/partial WIP still requires a richer state model in the next redesign.
 
 ## Validation
 
-A solver result is release-eligible only when:
+A current solver result is release-eligible only when:
 
 ```text
 result.success == true
@@ -174,13 +202,15 @@ python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out o
 
 ## Key documentation
 
-- `docs/MODEL_FOUNDATION_DRAFT_FA.md` — proposed Sets / Indices / Parameters / Decision Variables for the next joint model;
+- `docs/MODEL_FOUNDATION_DRAFT_FA.md` — reviewed next-model foundation;
+- `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` — reviewed constraint pass;
+- `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — decisions and evidence boundary;
 - `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` — comprehensive issue backlog;
 - `docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` — current v2.5 lot/window semantics;
 - `docs/REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` — current validation protocol;
 - `docs/OPERATIONS.md` — current operational runbook;
 - `docs/SOURCE_TRACEABILITY.md` — source/rule traceability;
-- `docs/MODEL.md` / `docs/MODEL_FA.md` — implemented model documentation;
+- `docs/MODEL.md` / `docs/MODEL_FA.md` — implemented current model documentation;
 - `docs/RUNTIME_CAPACITY_BENCHMARK_FA.md` — runtime/capacity benchmark protocol.
 
 ## Evidence boundary
@@ -195,7 +225,7 @@ Synthetic/frozen benchmark results are development evidence only. Production-rea
 - real WIP/disruption replanning tests;
 - planner/process sign-off.
 
-GitHub Actions runs that end with `steps=[]` and `runner_id=0` did not execute pytest and are not evidence of either a pass or a code-test failure.
+GitHub Actions runs that end before any steps execute are not evidence of either a pytest pass or a code-test failure.
 
 ## License
 
