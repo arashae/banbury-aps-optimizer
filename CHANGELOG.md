@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.6.0-dev — Reviewed hierarchical_v4 service/recovery runtime (experimental)
+
+- Added a separate executable `hierarchical_v4` heuristic runtime while preserving stable `hierarchical_v3` semantics for reproducibility.
+- Separated `service_horizon_sec` from `planning_horizon_sec`; v4 schedules may continue into look-ahead capacity while absent default customer due dates remain anchored at the service horizon.
+- Added checkpoint-aware Final service accounting based on `ready_after_age_sec` / `end + age`, so post-EOD Final output is no longer credited as on-time service in v4.
+- Replaced the initial checkpoint-only late-recovery score with the exact continuous area under the post-service Final-shortage curve in final-equivalent batch-seconds.
+- Added right-endpoint lower and left-endpoint upper checkpoint bounds around the continuous recovery audit to quantify discretization error for a future checkpoint MILP.
+- Added `objective_policy_v4` ordering: EOD shortage -> EOD shortage fairness -> exact recovery area -> production utility -> tardiness -> operational/stability criteria.
+- Added centralized v4 scenario preparation with strict horizon, release, weighing and setup-matrix validation.
+- Added replanning weighing state (`weighing_pending_compounds`, optional remaining seconds) and apply the release delay only to heavy `Master 1` compounds whose weighing remains incomplete; Master2 is not charged the same lead again.
+- Added optional `rules.setup_sec_by_transition[machine][previous][next]` where an explicit pair is the complete required setup for that transition and missing pairs fall back to the legacy transition contract.
+- Added native v4 gap insertion using the pairwise transition setup before/after an insertion candidate, plus an independent post-solve transition validator.
+- Added user-facing shift reporting metadata (`shift_label`, `shift_mode`, reporting interval labels/modes) kept separate from solver-effective capacity windows so management labels survive downtime subtraction/window merging.
+- Added `solve_v4_heuristic` and standalone `optimizer_v4.py`, plus `examples/scenario_v4_recovery.yaml`.
+- Added explicit exact-solver fail-fast for v4 instead of silently routing reviewed v4 semantics through MILP v5, whose service balance is not checkpoint-aware.
+- Added `docs/MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md`: exact checkpoint-service/recovery formulation design with explicit proof naming and continuous-audit discretization bounds; it is a design, not an implemented exact v4 solver.
+- Added/expanded regressions for vNext contracts, checkpoint service/aging, continuous recovery, setup matrix, native setup insertion, v4 dispatch, exact-boundary fail-fast, scenario validation, shift reporting and an end-to-end late-recovery case.
+- GitHub Actions remains an infrastructure blocker: branch jobs are created and terminate with no executed steps (`steps=null`), so no hosted full-suite pass or code-test failure is inferred from those runs.
+
 ## 2.5.0-dev — Continuous capacity windows + adaptive bounded lot sizing + model-foundation audit
 
 - Added a shared cooperative monotonic deadline for hierarchical constructive restarts, relocation, pair-swap and LNS repair. No new atomic candidate/evaluation begins after expiry; an admitted unit finishes and reports any atomic overrun.
