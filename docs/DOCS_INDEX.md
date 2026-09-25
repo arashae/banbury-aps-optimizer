@@ -21,7 +21,7 @@ identity: r=(product,stage)
 primary target quantity: Q[r,k,m]
 route topology: explicit sparse A^R
 service horizon: separate from planning/look-ahead horizon
-late service: recovery checkpoints / recovery area
+late service: exact post-service shortage area + reporting checkpoints
 setup: transition-dependent when data exists
 weighing lead: heavy Master1 only when incomplete
 shift: reporting interval unless shift-mode selection is explicitly delegated to APS
@@ -35,6 +35,7 @@ shift: reporting interval unless shift-mode selection is explicitly delegated to
 |---|---|
 | foundation جدید چیست؟ | `MODEL_FOUNDATION_DRAFT_FA.md` |
 | محدودیت‌ها چطور نوشته شده‌اند؟ | `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` |
+| semantics دقیق late recovery چیست؟ | `RECOVERY_OBJECTIVE_V4_FA.md` |
 | بازخورد جلسه به کدام اصلاح وصل شده؟ | `MEETING_FOLLOWUP_2026_09_25_FA.md` |
 | تصمیم‌ها و evidence تست چیست؟ | `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` |
 | decision matrix چیست؟ | `MODEL_FOUNDATION_DECISION_SHEET_FA.md` |
@@ -56,14 +57,15 @@ shift: reporting interval unless shift-mode selection is explicitly delegated to
 
 برای تصمیم معماری migration بعدی:
 
-1. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`؛
-2. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`؛
-3. `MODEL_FOUNDATION_DRAFT_FA.md`؛
-4. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`؛
-5. `MEETING_FOLLOWUP_2026_09_25_FA.md`؛
-6. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
+1. `RECOVERY_OBJECTIVE_V4_FA.md` برای late-recovery semantics؛
+2. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`؛
+3. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`؛
+4. `MODEL_FOUNDATION_DRAFT_FA.md`؛
+5. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`؛
+6. `MEETING_FOLLOWUP_2026_09_25_FA.md`؛
+7. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
 
-اگر vNext doc با runtime doc تفاوت دارد، آن تفاوت به معنی bug مستندات نیست؛ باید صریحاً با برچسب current vs target گزارش شود.
+اگر vNext doc با runtime doc تفاوت دارد، آن تفاوت به معنی bug مستندات نیست؛ باید صریحاً با برچسب current vs target گزارش شود. اگر constraint draft، recovery را با checkpoint sum نشان دهد، آن بخش یک linearization/report approximation است و `RECOVERY_OBJECTIVE_V4_FA.md` semantics دقیق audit/ranking را تعیین می‌کند.
 
 ## Quick navigation
 
@@ -72,6 +74,7 @@ shift: reporting interval unless shift-mode selection is explicitly delegated to
 | Implemented runtime model | `MODEL.md`, `MODEL_FA.md` |
 | Reviewed next model foundation | `MODEL_FOUNDATION_DRAFT_FA.md` |
 | Reviewed next constraints | `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` |
+| Exact recovery v4 semantics | `RECOVERY_OBJECTIVE_V4_FA.md` |
 | Review/test report | `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` |
 | Comprehensive backlog | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
 | Continuous windows / lot sizing | `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`, `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` |
@@ -109,21 +112,22 @@ shift: reporting interval unless shift-mode selection is explicitly delegated to
 
 ## Reviewed code helpers
 
-- `banbury_aps/model_vnext.py` — horizon, route graph, coefficient, setup lookup, weighing release, shift overlap, Big-M, recovery helpers؛
-- `banbury_aps/service_accounting.py` — checkpoint-aware Final accounting اضافه شده؛
-- `banbury_aps/objective_policy_v4.py` — service/recovery audit ordering جدید؛
+- `banbury_aps/model_vnext.py` — horizon, route graph, coefficient, setup lookup, weighing release, shift overlap, Big-M, checkpoint helpers؛
+- `banbury_aps/service_accounting.py` — checkpoint-aware Final accounting + duplicate-credit hardening؛
+- `banbury_aps/objective_policy_v4.py` — exact event-based recovery audit ordering؛
 - `tests/test_model_vnext_contract.py`؛
 - `tests/test_objective_policy_v4.py`.
 
 ## Recommended reading order — جلسه مدل
 
 1. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`
-2. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`
-3. `MODEL_FOUNDATION_DRAFT_FA.md`
-4. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
-5. `MEETING_FOLLOWUP_2026_09_25_FA.md`
-6. `SOURCE_TRACEABILITY.md`
-7. `DATA_ISSUES.md`
+2. `RECOVERY_OBJECTIVE_V4_FA.md`
+3. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`
+4. `MODEL_FOUNDATION_DRAFT_FA.md`
+5. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
+6. `MEETING_FOLLOWUP_2026_09_25_FA.md`
+7. `SOURCE_TRACEABILITY.md`
+8. `DATA_ISSUES.md`
 
 ## Recommended reading order — production reviewer
 
