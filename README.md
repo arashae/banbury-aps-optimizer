@@ -2,7 +2,7 @@
 
 Parameter-driven Advanced Planning & Scheduling for Banbury compound mixing on mixers A/B/C.
 
-> **Current stable development line — v2.5.0-dev / hierarchical_v3.** Small/medium hierarchical cases can use staged exact HiGHS MILP v5; larger ordinary soft-due cases use the hierarchical heuristic/hybrid portfolio. MILP v4 remains frozen for `legacy_weighted` reproducibility. A separate reviewed **hierarchical_v4 experimental runtime** now exists for the 2026-09-25 service/recovery feedback; it is heuristic and does not claim exact optimality.
+> **Current stable development line — v2.5.0-dev / hierarchical_v3.** Small/medium hierarchical cases can use staged exact HiGHS MILP v5; larger ordinary soft-due cases use the hierarchical heuristic/hybrid portfolio. MILP v4 remains frozen for `legacy_weighted` reproducibility. A separate reviewed **hierarchical_v4 experimental runtime** now exists for the 2026-09-25 service/recovery feedback; it has native constructive + relocation search but does not claim exact MILP optimality.
 
 ## Current implemented scope
 
@@ -25,6 +25,7 @@ Parameter-driven Advanced Planning & Scheduling for Banbury compound mixing on m
 - bounded adaptive min/max lot partitioning;
 - exact staged lexicographic MILP v5 for hierarchical_v3;
 - policy-native heuristic/hybrid/local/pair/LNS acceptance for hierarchical_v3;
+- reviewed hierarchical_v4 constructive + relocation/cross-machine search;
 - independent post-solve validation;
 - benchmark/runtime/CPU/RAM tooling.
 
@@ -47,7 +48,8 @@ The 2026-09-25 meeting feedback is captured in:
 - `docs/MEETING_FOLLOWUP_2026_09_25_FA.md` — feedback traceability;
 - `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — review decisions, implementation boundary and test evidence;
 - `docs/RECOVERY_OBJECTIVE_V4_FA.md` — authoritative late-recovery semantics after code review;
-- `docs/V4_RUNTIME_FA.md` — executable v4 runtime, inputs, setup/weighing semantics and exact-solver boundary.
+- `docs/V4_RUNTIME_FA.md` — executable v4 runtime, inputs, setup/weighing semantics and exact-solver boundary;
+- `docs/MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md` — checkpoint-MILP design/proof boundary.
 
 The reviewed foundation does **not** use compound alone as complete identity. It defines route-operation `r=(product,stage)` and the target joint quantity decision:
 
@@ -64,11 +66,13 @@ The review also separates the customer-service horizon from the scheduling/look-
 - service vs planning horizons and explicit recovery checkpoints;
 - route-operation graph / predecessor arcs;
 - unambiguous adjacent conversion coefficients;
-- transition-specific setup lookup with legacy fallback;
+- transition-specific setup lookup with legacy fallback parity;
 - stage-specific heavy-Master1 weighing release;
 - shift-overlap reporting;
 - pair-specific Big-M construction;
 - checkpoint shortage / recovery reporting helpers.
+
+The route-graph helper deliberately fails fast on empty routes, repeated compounds under the current compound-keyed coefficient schema, nonpositive conversion coefficients and coefficient keys outside the route. Repeated-compound routes require a future stage-indexed coefficient source instead of an ambiguous silent interpretation.
 
 `banbury_aps/objective_policy_v4.py` implements the reviewed candidate/audit ordering:
 
@@ -76,16 +80,16 @@ The review also separates the customer-service horizon from the scheduling/look-
 service-horizon shortage
 -> shortage fairness
 -> exact post-service shortage area (batch-seconds)
--> production utility
+-> production utility usable by H_plan
 -> tardiness
 -> remaining operational/stability criteria
 ```
 
-The v4 recovery metric integrates the shortage curve continuously from `H_service` to `H_plan` using exact Final ready events (`end + age`). Recovery checkpoints remain reporting/possible MILP-linearization devices, but audit ranking does not lose timing information between checkpoints.
+The v4 recovery metric integrates the shortage curve continuously from `H_service` to `H_plan` using exact Final ready events (`end + age`). Recovery checkpoints remain reporting/MILP-linearization devices, but heuristic ranking does not lose timing information between checkpoints. The audit additionally reports right-endpoint and left-endpoint checkpoint area bounds around the continuous value.
 
 ## Experimental executable hierarchical_v4 runtime
 
-The reviewed v4 semantics are executable through a separate path:
+The reviewed v4 semantics are executable through:
 
 ```python
 from banbury_aps import solve_v4_heuristic
@@ -106,11 +110,22 @@ The v4 runtime currently provides:
 - `H_service` separate from `H_plan`; runtime capacity uses `H_plan` while absent default due dates remain at `H_service`;
 - checkpoint-aware on-time Final accounting using `ready_after_age_sec` / `end + age`;
 - exact continuous post-EOD shortage-area ranking in final-equivalent batch-seconds;
+- planning-horizon production utility only for Final actually usable by `H_plan`;
 - Heavy Master1 weighing-pending release logic with optional remaining weighing time;
 - optional `rules.setup_sec_by_transition[m][previous][next]` matrix;
 - **native pairwise setup inside v4 gap insertion**, plus independent setup post-validation;
-- multi-candidate v4 portfolio selection by the full v4 lexicographic key;
+- native v4 relocation and cross-machine local improvement ranked by the full v4 key;
+- multi-candidate v4 portfolio with a shared phase-admission wall budget;
+- user-facing shift labels/modes kept separate from effective capacity windows;
 - standalone `optimizer_v4.py` and runnable `examples/scenario_v4_recovery.yaml`.
+
+Engine semantics for this experimental path:
+
+- `engine: heuristic` — constructive v4 portfolio only;
+- `engine: hybrid` or `engine: local` — constructive portfolio + native v4 relocation/cross-machine improvement;
+- `engine: auto` — uses the local phase when `local_search_enabled:true` (default);
+- `engine: matheuristic` — fail-fast until a v4-native MILP repair backend exists;
+- `engine: milp` — fail-fast until the matching checkpoint/exact v4 formulation exists.
 
 Important boundaries:
 
@@ -120,7 +135,21 @@ Important boundaries:
 - `exact_optimality_claimed=false` for the current v4 runtime;
 - the runtime still uses generated fixed lots/jobs, not the target joint `Q[r,k,m]` formulation;
 - shared inventory allocation remains preprocessing rather than a joint decision;
-- native v4 local/pair/LNS neighborhoods are not implemented yet.
+- native v4 pair-swap/LNS and matheuristic repair are not implemented yet.
+
+## Exact-v6 checkpoint groundwork
+
+`banbury_aps/checkpoint_milp.py` is executable formulation infrastructure for the first exact-v6 phase. It adds reusable MILP variables/constraints for:
+
+- `complete_by[i,h]` binary Final usability at EOD/recovery checkpoints;
+- exact boundary classification using `end + age`;
+- checkpoint shortage by product;
+- EOD total service shortage, including direct and line-rework missing quantities;
+- EOD max-shortage fairness;
+- monotone checkpoint shortages;
+- right-endpoint recovery objective and left-endpoint conservative recovery bound.
+
+This is **not yet the full v6 scheduling solver**. A future scheduling MILP can be exact for the checkpoint formulation after this block is wired into assignment/sequencing, while the event-time continuous v4 recovery audit remains the independent semantic reference. A checkpoint proof must not be relabeled as an exact proof of the continuous recovery integral unless equivalence is established.
 
 The complete issue backlog is in `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
 
@@ -162,9 +191,9 @@ Large soft-due v3 cases use policy-native candidate comparison and improvement s
 
 The hybrid `solver_time_limit_sec` is currently a **phase-admission budget**, not a hard preemptive deadline inside an admitted neighborhood.
 
-### Hierarchical v4 heuristic
+### Hierarchical v4 heuristic/hybrid
 
-Use `solve_v4_heuristic` or `optimizer_v4.py`. The v4 constructor natively uses transition-specific setup and the portfolio ranks candidates by EOD service plus exact continuous recovery area. Exact optimality is not claimed.
+Use `solve_v4_heuristic` or `optimizer_v4.py`. The constructor natively uses transition-specific setup; optional native relocation/cross-machine search rebuilds every candidate under v4 feasibility and accepts moves only by the full v4 key. Exact MILP optimality is not claimed.
 
 ### Legacy weighted
 
@@ -176,15 +205,15 @@ The following remain active runtime/backlog items:
 
 - joint lot sizing + scheduling is not the current runtime formulation;
 - shared inventory allocation is deterministic preprocessing, not joint optimization;
-- exact `hierarchical_v4` is not implemented;
-- native v4 local/pair/LNS improvement neighborhoods are not implemented;
+- exact full-scheduling `hierarchical_v4` / checkpoint MILP is not implemented;
+- native v4 pair-swap/LNS and MILP-repair neighborhoods are not implemented;
 - complete running-WIP state (`qty_done`, `qty_remaining`, remaining time) is not modeled;
 - weighing/pallet/QC/operator/raw-material resources are not explicit capacity constraints; current v4 weighing is a release-time abstraction;
 - continuous capacity with priced extension tiers still preserves nominal shift boundaries;
 - Heavy/Master-2 machine scope/semi-heavy semantics are not yet plant-confirmed;
 - several plant parameters/rules remain provisional;
 - hard due is exact-only for v3; v4 hard-due currently fails fast because no matching exact backend exists;
-- current GitHub Actions infrastructure fails before executing pytest (`steps=null`); only runs with actual steps are test evidence;
+- current GitHub Actions infrastructure fails before allocating a runner (`runner_id=0`, `steps=[]`); only runs with actual steps are test evidence;
 - current factory runtime/SLA has not been established on real historical data.
 
 ## Service accounting
@@ -228,7 +257,7 @@ AND
 validation.valid == true
 ```
 
-Current validation checks identity/coverage, eligibility, duration, calendar/downtime, sequence setup, release, precedence/aging, lot limits and frozen commitments. The v4 runtime additionally performs an independent transition-matrix setup check after construction.
+Current validation checks identity/coverage, eligibility, duration, calendar/downtime, sequence setup, release, precedence/aging, lot limits and frozen commitments. The v4 runtime additionally performs an independent transition-matrix setup check after construction/search.
 
 ## Quick start — stable v3
 
@@ -251,6 +280,7 @@ python optimizer_v4.py \
 ## Key documentation
 
 - `docs/V4_RUNTIME_FA.md` — executable reviewed v4 runtime and implementation boundary;
+- `docs/MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md` — exact checkpoint formulation design and proof boundary;
 - `docs/MODEL_FOUNDATION_DRAFT_FA.md` — reviewed next-model foundation;
 - `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` — reviewed constraint pass;
 - `docs/RECOVERY_OBJECTIVE_V4_FA.md` — exact late-recovery semantics;
@@ -275,7 +305,7 @@ Synthetic/frozen benchmark results are development evidence only. Production-rea
 - real WIP/disruption replanning tests;
 - planner/process sign-off.
 
-GitHub Actions runs that end before any steps execute are not evidence of either a pytest pass or a code-test failure.
+Earlier isolated vNext contract tests passed before the later test expansion. The current branch has many additional tests, but hosted GitHub Actions currently creates a job with `runner_id=0` and no executed steps. Therefore no current full-suite pass is claimed, and those infrastructure failures are not treated as code-test failures.
 
 ## License
 
