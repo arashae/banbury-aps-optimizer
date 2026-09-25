@@ -1,10 +1,8 @@
-# Documentation Map — current v2.5.0-dev
+# Documentation Map — current v2.5.0-dev + reviewed vNext contract
 
-این فایل entry point مستندات current repository است. وقتی سندها با هم تعارض دارند، از ترتیب authority پایین استفاده کنید.
+این فایل entry point مستندات repository است. وقتی سندها با هم تعارض دارند، ابتدا مشخص کنید درباره **runtime فعلی** صحبت می‌کنید یا **vNext reviewed contract**.
 
-## Current semantic line
-
-Current development line:
+## Current runtime semantic line
 
 ```text
 2.5.0-dev
@@ -14,52 +12,70 @@ large soft-due solver: policy-native heuristic/hybrid portfolio
 legacy comparator: MILP v4 / legacy_weighted
 ```
 
-v2.5 علاوه بر hardeningهای قبلی شامل:
+## Reviewed vNext line — 2026-09-25
 
-- continuous merging of touching capacity windows when priced extension is off؛
-- bounded adaptive min/max lot partition before scheduling؛
-- native shared-Final/non-unit-final-equivalent parity؛
-- explicit hierarchical heuristic restart ranking by full v3 policy key؛
-- model-redesign draft and comprehensive issue backlog.
+بازخورد جلسه استاد و فایل «مدلسازی» یک contract جدید برای migration بعدی ساخته است:
 
-## مهم‌ترین سندها برای جلسه فعلی
+```text
+identity: r=(product,stage)
+primary target quantity: Q[r,k,m]
+route topology: explicit sparse A^R
+service horizon: separate from planning/look-ahead horizon
+late service: recovery checkpoints / recovery area
+setup: transition-dependent when data exists
+weighing lead: heavy Master1 only when incomplete
+shift: reporting interval unless shift-mode selection is explicitly delegated to APS
+```
+
+این contract هنوز به معنی جایگزین‌شدن کامل runtime فعلی نیست.
+
+## مهم‌ترین سندها برای review فعلی
 
 | سؤال | سند |
 |---|---|
-| Sets / Indices / Parameters / Decision Variables پیشنهادی چیست؟ | `MODEL_FOUNDATION_DRAFT_FA.md` |
-| همه مشکلات مدل/solver/data/docs چیست؟ | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
-| وضعیت عملیاتی فعلی چیست؟ | `OPERATIONS.md` |
-| یک روز واقعی را چطور validate کنیم؟ | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
-| کدام rule از کجا آمده؟ | `SOURCE_TRACEABILITY.md` |
-| چه چیزهایی هنوز ambiguity داده/policy هستند؟ | `DATA_ISSUES.md` |
-| قبل از production چه gateهایی داریم؟ | `DEPLOYMENT_CHECKLIST.md` |
+| foundation جدید چیست؟ | `MODEL_FOUNDATION_DRAFT_FA.md` |
+| محدودیت‌ها چطور نوشته شده‌اند؟ | `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` |
+| بازخورد جلسه به کدام اصلاح وصل شده؟ | `MEETING_FOLLOWUP_2026_09_25_FA.md` |
+| تصمیم‌ها و evidence تست چیست؟ | `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` |
+| decision matrix چیست؟ | `MODEL_FOUNDATION_DECISION_SHEET_FA.md` |
+| backlog کامل چیست؟ | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
 
-## Authority order — current semantics
+## Authority order — runtime فعلی
 
-برای اختلاف semantics از این ترتیب استفاده کنید:
+برای ادعای «الان در solver پیاده شده» از این ترتیب استفاده کنید:
 
-1. `MODEL.md` و current code برای formulation پیاده‌شده؛
-2. `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md` برای v2.5 calendar/lot semantics؛
-3. `OBJECTIVE_POLICY_V22.md` برای objective current؛
-4. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` برای solver/proof semantics؛
-5. `CONFIGURATION.md` و `scenario_template.yaml` برای config contract؛
-6. `VALIDATION.md` برای independent release checks؛
-7. `SOURCE_TRACEABILITY.md` و `DATA_ISSUES.md` برای plant-source uncertainty؛
-8. `DEPLOYMENT_CHECKLIST.md` برای release gates.
+1. current code؛
+2. `MODEL.md` / `MODEL_FA.md`؛
+3. `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`؛
+4. `OBJECTIVE_POLICY_V22.md`؛
+5. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`؛
+6. `CONFIGURATION.md` / `scenario_template.yaml`؛
+7. `VALIDATION.md`.
 
-### Draft model redesign
+## Authority order — vNext reviewed contract
 
-`MODEL_FOUNDATION_DRAFT_FA.md` **proposal است، نه implementation current**. این سند برای جلسه Sets/Indices/Parameters/Decision Variables است و تا approval نباید جای `MODEL.md` را بگیرد.
+برای تصمیم معماری migration بعدی:
+
+1. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`؛
+2. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`؛
+3. `MODEL_FOUNDATION_DRAFT_FA.md`؛
+4. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`؛
+5. `MEETING_FOLLOWUP_2026_09_25_FA.md`؛
+6. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
+
+اگر vNext doc با runtime doc تفاوت دارد، آن تفاوت به معنی bug مستندات نیست؛ باید صریحاً با برچسب current vs target گزارش شود.
 
 ## Quick navigation
 
 | Topic | Current document |
 |---|---|
-| Implemented model | `MODEL.md`, `MODEL_FA.md` |
-| Proposed next model foundation | `MODEL_FOUNDATION_DRAFT_FA.md` |
+| Implemented runtime model | `MODEL.md`, `MODEL_FA.md` |
+| Reviewed next model foundation | `MODEL_FOUNDATION_DRAFT_FA.md` |
+| Reviewed next constraints | `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` |
+| Review/test report | `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` |
 | Comprehensive backlog | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
 | Continuous windows / lot sizing | `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`, `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` |
-| Objective | `OBJECTIVE_POLICY_V22.md` |
+| Current objective | `OBJECTIVE_POLICY_V22.md` |
 | Solver portfolio | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
 | Architecture | `ARCHITECTURE.md` |
 | Config | `CONFIGURATION.md`, `scenario_template.yaml` |
@@ -75,56 +91,39 @@ v2.5 علاوه بر hardeningهای قبلی شامل:
 | Synthetic suite | `SYNTHETIC_BACKTESTING.md`, `SYNTHETIC_BACKTESTING_FA.md` |
 | Simulator/agent roadmap | `SIMULATOR_AGENT_ROADMAP_FA.md` |
 | Literature | `LITERATURE.md` |
-| Historical v2.2 doc | `OPTIMIZER_V2.md` — explicitly historical/superseded |
+| Historical v2.2 doc | `OPTIMIZER_V2.md` — superseded |
 | Changelog | `../CHANGELOG.md` |
 | Presentation | `presentations/banbury_aps_mathematical_model.pdf` |
 
-## Current critical caveats
+## Current runtime caveats
 
-- lot sizing هنوز joint scheduling decision نیست؛
-- shared inventory allocation joint optimization نیست؛
-- demand عمدتاً end-of-day است؛
-- running/partial WIP state کامل نیست؛
+- lot size هنوز قبل از scheduling تعیین می‌شود؛
+- shared inventory allocation هنوز preprocessing است؛
+- current exact/search dispatch هنوز `hierarchical_v3` است؛
+- vNext `hierarchical_v4` فعلاً audit/candidate contract است، نه exact solver default؛
+- complete running-WIP state هنوز runtime کامل ندارد؛
 - weighing/pallet/QC/operator/raw-material capacities explicit نیستند؛
-- continuous windows با priced extension هنوز nominal boundary caveat دارد؛
-- Heavy/Master-2 scope plant-confirmed نیست؛
-- several plant values remain provisional؛
-- hard due operationally exact-only است؛
-- hybrid time budget hard preemptive deadline نیست؛
-- trusted current full-suite pytest run هنوز ثبت نشده؛
-- current real-factory runtime/history evidence هنوز کامل نیست.
+- continuous windows با priced extension هنوز nominal-boundary caveat دارد؛
+- چند rule/data plant-confirmed نیستند؛
+- historical replay و real-factory SLA هنوز gate باز هستند.
 
-## Resolved items that old docs must not resurrect
+## Reviewed code helpers
 
-این موارد current implementation limitation محسوب نمی‌شوند:
-
-- exact hierarchical MILP v5 وجود دارد؛
-- route-safe surplus generation وجود دارد؛
-- shared positive Final inventory native final-equivalent accounting دارد؛
-- non-unit Final-stage coefficient native parity دارد؛
-- explicit hierarchical heuristic restart winner با full v3 key انتخاب می‌شود.
+- `banbury_aps/model_vnext.py` — horizon, route graph, coefficient, setup lookup, weighing release, shift overlap, Big-M, recovery helpers؛
+- `banbury_aps/service_accounting.py` — checkpoint-aware Final accounting اضافه شده؛
+- `banbury_aps/objective_policy_v4.py` — service/recovery audit ordering جدید؛
+- `tests/test_model_vnext_contract.py`؛
+- `tests/test_objective_policy_v4.py`.
 
 ## Recommended reading order — جلسه مدل
 
-1. `MODEL_FOUNDATION_DRAFT_FA.md`
-2. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
-3. `MODEL_FA.md`
-4. `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md`
-5. `SOURCE_TRACEABILITY.md`
-6. `DATA_ISSUES.md`
-
-هدف جلسه فعلی فقط freeze کردن زبان پایه مدل است:
-
-```text
-Sets -> Indices -> Parameters -> Decision Variables
-```
-
-بعد از آن:
-
-```text
-Material/flow constraints -> time/calendar constraints -> service constraints
--> objective hierarchy -> solver strategy
-```
+1. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`
+2. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`
+3. `MODEL_FOUNDATION_DRAFT_FA.md`
+4. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
+5. `MEETING_FOLLOWUP_2026_09_25_FA.md`
+6. `SOURCE_TRACEABILITY.md`
+7. `DATA_ISSUES.md`
 
 ## Recommended reading order — production reviewer
 
@@ -135,39 +134,32 @@ Material/flow constraints -> time/calendar constraints -> service constraints
 5. `DEPLOYMENT_CHECKLIST.md`
 6. `RUNTIME_CAPACITY_BENCHMARK_FA.md`
 7. `DATA_ISSUES.md`
-8. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
+8. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`
+9. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
 
 ## Benchmark rule
 
 - frozen legacy fixtures را بی‌صدا rewrite نکنید؛
-- objective scalar بین `legacy_weighted` و `hierarchical_v3` قابل مقایسه مستقیم نیست؛
-- current hierarchical plans با full policy key مقایسه شوند؛
-- exact v5 با per-stage proof ledger گزارش شود؛
-- benchmark باید commit + hardware + scenario + lot policy + continuous-window setting را ثبت کند.
+- `legacy_weighted`, `hierarchical_v3` و vNext policy را مستقیم با یک scalar مقایسه نکنید؛
+- exact proof باید per-stage ledger داشته باشد؛
+- benchmark باید commit + hardware + scenario + lot policy + calendar setting را ثبت کند.
 
 ## CI/test reporting rule
 
-Run با:
+Runی که قبل از اجرای steps متوقف می‌شود، pytest execution نیست. نه pass محسوب می‌شود نه failure کد.
 
-```text
-steps=[]
-runner_id=0
-```
-
-pytest execution نیست. نه pass محسوب می‌شود نه failure کد.
-
-هر test claim باید به trusted executed run و commit مشخص وصل باشد.
+هر test claim باید به executed test command یا trusted CI run و commit مشخص وصل باشد.
 
 ## Versioning rule
 
-وقتی model semantics تغییر می‌کند، این‌ها با هم update شوند:
+وقتی model semantics تغییر می‌کند، این‌ها با هم sync شوند:
 
 - code؛
 - tests؛
 - validator/audit؛
-- `scenario_template.yaml` / config docs؛
+- config contract؛
 - model/objective docs؛
 - source traceability/data issues؛
 - changelog؛
-- benchmark matrix اگر workload shape/runtime تغییر می‌کند؛
-- presentation بعد از freeze شدن semantics.
+- benchmark matrix؛
+- presentation بعد از freeze semantics.
