@@ -20,6 +20,7 @@ _HIERARCHICAL_MODES = {
     "lexicographic_v2",
     "lexicographic_v3",
 }
+_V4_MODES = {"hierarchical_v4", "lexicographic_v4"}
 _LEGACY_MODES = {"legacy_weighted"}
 
 
@@ -69,12 +70,7 @@ def _normalize_lexicographic_result_semantics(
     result: SolveResult,
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Report exact proof whenever it was achieved, even if approximation was allowed.
-
-    ``allow_approximate_lexicographic_proof`` is permission to close a stage under a
-    looser configured gap; it is not a request to discard a stronger zero-gap proof
-    that HiGHS actually found.
-    """
+    """Report exact proof whenever it was achieved, even if approximation was allowed."""
     approximate_allowed = bool(
         scenario.get("allow_approximate_lexicographic_proof", False)
     )
@@ -109,7 +105,6 @@ def _normalize_lexicographic_result_semantics(
 
     all_exact = all_closed and all(exact_flags)
     if all_exact:
-        # Approximation was permitted but not needed. Keep the stronger certificate.
         result.kpis["lexicographic_exact_optimal"] = True
         result.kpis["lexicographic_approximate_closed"] = False
         result.kpis["lexicographic_optimal"] = True
@@ -120,8 +115,6 @@ def _normalize_lexicographic_result_semantics(
                 )
         return result
 
-    # At least one successfully closed stage used the approximate gap, or the full
-    # hierarchy did not close. Never expose those closures as exact proof fields.
     for stage in stages:
         if isinstance(stage, dict):
             stage["proven_optimal"] = bool(
@@ -143,13 +136,21 @@ def _normalize_lexicographic_result_semantics(
 
 
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    """Solve the requested exact MILP under one operational scenario policy."""
+    """Solve an exact runtime mode whose formulation is actually implemented."""
     prepared = prepare_operational_scenario(scenario)
     assert_valid_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     objective_mode = str(
         prepared.get("objective_mode", "hierarchical_v3")
     ).lower()
+
+    if objective_mode in _V4_MODES:
+        raise ValueError(
+            "hierarchical_v4 / lexicographic_v4 is intentionally not routed to "
+            "exact MILP v5. MILP v5 does not yet model service-horizon completion "
+            "and post-EOD recovery-area semantics. Use solve_v4_heuristic or "
+            "optimizer_v4.py until the matching exact v4 formulation is implemented."
+        )
 
     if objective_mode in _HIERARCHICAL_MODES:
         prepared = _apply_lexicographic_proof_contract(prepared)
@@ -176,7 +177,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         return _normalize_lexicographic_result_semantics(result, prepared)
 
     if objective_mode not in _LEGACY_MODES:
-        allowed = sorted(_HIERARCHICAL_MODES | _LEGACY_MODES)
+        allowed = sorted(_HIERARCHICAL_MODES | _V4_MODES | _LEGACY_MODES)
         raise ValueError(
             f"Unknown objective_mode {objective_mode!r}. Expected one of: "
             + ", ".join(allowed)
