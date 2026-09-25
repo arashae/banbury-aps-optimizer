@@ -7,6 +7,8 @@ from .heuristic import heuristic_solve as _heuristic_solve
 from .heuristic_v4 import heuristic_solve_v4 as _heuristic_solve_v4
 from .local_search import improve_schedule as _improve_schedule
 from .local_search_v4 import improve_schedule_v4 as _improve_schedule_v4
+from .swap_search import improve_pair_swaps as _improve_pair_swaps_v3
+from .swap_search_v4 import improve_pair_swaps_v4 as _improve_pair_swaps_v4
 from .preflight import assert_valid_inputs
 from .lot_policy_validation import (
     assert_valid_lot_sizing_policy,
@@ -41,23 +43,20 @@ def _working(plant: Dict[str, Any], scenario: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _assert_public_inputs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> None:
-    """Run legacy structural preflight plus the v2.5 lot-sizing contract."""
     assert_valid_inputs(plant, scenario)
     assert_valid_lot_sizing_policy(plant, scenario)
 
 
 def _reject_hard_due_heuristic(scenario: Dict[str, Any], operation: str) -> None:
-    """Keep hard due dates on the exact feasibility path until natively supported."""
     if bool(scenario.get("hard_due_dates", False)):
         raise ValueError(
             f"{operation} does not yet support hard_due_dates=true as a native "
-            "feasibility constraint. Use engine='milp' or engine='auto' on a mode "
-            "whose exact backend implements the requested semantics."
+            "feasibility constraint. Use an exact backend that implements the "
+            "requested objective semantics."
         )
 
 
 def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
-    """Generate lots under the same operational policy/calendar used by solvers."""
     source = _v4_aware_input(plant, scenario)
     prepared = prepare_operational_scenario(source)
     _assert_public_inputs(plant, prepared)
@@ -67,23 +66,19 @@ def generate_jobs(plant: Dict[str, Any], scenario: Dict[str, Any]):
 def heuristic_solve(
     plant: Dict[str, Any], scenario: Dict[str, Any], restarts: int = 80
 ) -> SolveResult:
-    """Public heuristic entry point with v3/v4-aware operational preparation."""
     source = _v4_aware_input(plant, scenario)
     prepared = prepare_operational_scenario(source)
     _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
     _reject_hard_due_heuristic(prepared, "heuristic_solve")
     working = normalized_scenario(prepared)
-    objective_mode = _objective_mode(working)
-    if objective_mode in _V4_MODES:
+    if _objective_mode(working) in _V4_MODES:
         return _heuristic_solve_v4(
             plant,
             source,
             seed=int(working.get("heuristic_seed", 1405)),
         )
-    return _heuristic_solve(
-        plant, working, restarts=restarts
-    )
+    return _heuristic_solve(plant, working, restarts=restarts)
 
 
 def _refresh_machine_kpis(
@@ -109,21 +104,26 @@ def _refresh_machine_kpis(
     result.kpis["by_machine"] = by_machine
 
 
+def _prepare_v4_search_call(
+    plant: Dict[str, Any], scenario: Dict[str, Any], operation: str
+) -> Dict[str, Any]:
+    source = prepare_v4_runtime_scenario(plant, scenario)
+    prepared = prepare_operational_scenario(source)
+    _assert_public_inputs(plant, prepared)
+    assert_solver_rule_scope_supported(plant)
+    if bool(prepared.get("hard_due_dates", False)):
+        raise ValueError(
+            f"hierarchical_v4 {operation} does not support hard_due_dates=true; "
+            "the matching exact v4/checkpoint backend is not implemented yet"
+        )
+    return source
+
+
 def improve_schedule(
     plant: Dict[str, Any], scenario: Dict[str, Any], base: SolveResult
 ) -> SolveResult:
-    """Public local-search entry point with shared v3/v4 policy semantics."""
-    objective_mode = _objective_mode(scenario)
-    if objective_mode in _V4_MODES:
-        source = prepare_v4_runtime_scenario(plant, scenario)
-        prepared = prepare_operational_scenario(source)
-        _assert_public_inputs(plant, prepared)
-        assert_solver_rule_scope_supported(plant)
-        if bool(prepared.get("hard_due_dates", False)):
-            raise ValueError(
-                "hierarchical_v4 local search does not support hard_due_dates=true; "
-                "the matching exact v4/checkpoint backend is not implemented yet"
-            )
+    if _objective_mode(scenario) in _V4_MODES:
+        source = _prepare_v4_search_call(plant, scenario, "local search")
         result = _improve_schedule_v4(plant, source, base)
         _refresh_machine_kpis(result, plant, source)
         if result.status == "HEURISTIC_V4_LOCAL_IMPROVED":
@@ -141,15 +141,26 @@ def improve_schedule(
     return result
 
 
+def improve_pair_swaps(
+    plant: Dict[str, Any], scenario: Dict[str, Any], base: SolveResult
+) -> SolveResult:
+    """Objective-aware public pair-swap entry point."""
+    if _objective_mode(scenario) in _V4_MODES:
+        source = _prepare_v4_search_call(plant, scenario, "pair swap")
+        result = _improve_pair_swaps_v4(plant, source, base)
+        _refresh_machine_kpis(result, plant, source)
+        if result.status == "HEURISTIC_V4_PAIR_SWAP_IMPROVED":
+            result.kpis["engine"] = "hierarchical_v4_pair_swap"
+        return result
+    return _improve_pair_swaps_v3(plant, scenario, base)
+
+
 def validate_result(
     result: SolveResult, plant: Dict[str, Any], scenario: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Validate against the same v3/v4-prepared scenario seen by the solver."""
     source = _v4_aware_input(plant, scenario)
     prepared = prepare_operational_scenario(source)
     _assert_public_inputs(plant, prepared)
     working = normalized_scenario(prepared)
     report = _validate_result(result, plant, working)
-    return augment_validation_with_lot_bounds(
-        report, result, plant, working
-    )
+    return augment_validation_with_lot_bounds(report, result, plant, working)
