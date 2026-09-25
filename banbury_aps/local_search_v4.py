@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import time
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .capacity_policy import overtime_tier_usage
-from .core import SolveResult, generate_jobs, machine_duration
+from .core import Job, SolveResult, generate_jobs, machine_duration
 from .objective_policy_v4 import ObjectiveAudit
 from .preprocess import (
     feasible_machines,
@@ -19,6 +20,17 @@ from .search_budget import budget_snapshot, deadline_reached, resolve_search_dea
 from .time_bounds import precedence_lag
 from .v4_policy_runtime import hierarchical_objective_v4_runtime, transition_setup_v4
 from .v4_scenario import prepare_v4_runtime_scenario
+
+
+@dataclass
+class _V4LocalContext:
+    working: Dict[str, Any]
+    jobs: List[Job]
+    jobs_by_id: Dict[str, Job]
+    precedence: List[Tuple[str, str]]
+    fixed: Dict[str, Dict[str, Any]]
+    feasible_by_id: Dict[str, Tuple[str, ...]]
+    duration_by_job_machine: Dict[Tuple[str, str], int]
 
 
 def _find_capacity_slot(
@@ -39,22 +51,45 @@ def _prepared_working(
     return normalized_scenario(prepare_operational_scenario(v4))
 
 
-def _evaluate_v4_sequences(
+def _build_context(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> _V4LocalContext:
+    working = _prepared_working(plant, scenario)
+    jobs, precedence, _, _ = generate_jobs(plant, working)
+    jobs_by_id = {job.id: job for job in jobs}
+    fixed = frozen_job_specs(working)
+    feasible_by_id: Dict[str, Tuple[str, ...]] = {}
+    duration_by_job_machine: Dict[Tuple[str, str], int] = {}
+    for job in jobs:
+        machines = tuple(feasible_machines(job, plant, working))
+        feasible_by_id[job.id] = machines
+        for machine in machines:
+            duration_by_job_machine[job.id, machine] = machine_duration(
+                job, machine, plant
+            )
+    return _V4LocalContext(
+        working=working,
+        jobs=jobs,
+        jobs_by_id=jobs_by_id,
+        precedence=list(precedence),
+        fixed=fixed,
+        feasible_by_id=feasible_by_id,
+        duration_by_job_machine=duration_by_job_machine,
+    )
+
+
+def _evaluate_with_context(
     plant: Dict[str, Any],
-    scenario: Dict[str, Any],
+    context: _V4LocalContext,
     scheduled_ids: set[str],
     sequences: Dict[str, List[str]],
     assignment: Dict[str, str],
     unscheduled: List[Dict[str, Any]],
 ):
-    """Rebuild one sequence/assignment candidate under native v4 feasibility."""
-    working = _prepared_working(plant, scenario)
-    jobs, precedence, _, _ = generate_jobs(plant, working)
-    jobs_by_id = {job.id: job for job in jobs}
+    jobs_by_id = context.jobs_by_id
     if not scheduled_ids <= set(jobs_by_id):
         return None
 
-    fixed = frozen_job_specs(working)
     predecessors: Dict[str, List[Tuple[str, float]]] = {
         job_id: [] for job_id in scheduled_ids
     }
@@ -66,7 +101,7 @@ def _evaluate_v4_sequences(
         predecessors[downstream].append((upstream, float(lag)))
         successors[upstream].append(downstream)
 
-    for upstream, downstream in precedence:
+    for upstream, downstream in context.precedence:
         if downstream in scheduled_ids and upstream not in scheduled_ids:
             return None
         if upstream in scheduled_ids and downstream in scheduled_ids:
@@ -81,7 +116,11 @@ def _evaluate_v4_sequences(
     for machine, sequence in sequences.items():
         seen = set()
         for job_id in sequence:
-            if job_id in seen or assignment.get(job_id) != machine:
+            if (
+                job_id in seen
+                or job_id not in jobs_by_id
+                or assignment.get(job_id) != machine
+            ):
                 return None
             seen.add(job_id)
         for left, right in zip(sequence, sequence[1:]):
@@ -111,9 +150,11 @@ def _evaluate_v4_sequences(
         processed += 1
         job = jobs_by_id[job_id]
         machine = assignment[job_id]
-        if machine not in feasible_machines(job, plant, working):
+        if machine not in context.feasible_by_id.get(job_id, ()):
             return None
-        duration = machine_duration(job, machine, plant)
+        duration = context.duration_by_job_machine.get((job_id, machine))
+        if duration is None:
+            return None
         earliest = float(job.release_sec)
         for predecessor, lag in predecessors[job_id]:
             row = rows_by_id.get(predecessor)
@@ -121,10 +162,10 @@ def _evaluate_v4_sequences(
                 return None
             earliest = max(earliest, float(row["end_sec"]) + float(lag))
 
-        fixed_spec = fixed.get(job_id, {})
+        fixed_spec = context.fixed.get(job_id, {})
         if "machine" in fixed_spec and str(fixed_spec["machine"]) != machine:
             return None
-        shifts = list(working.get("shifts", {}).get(machine, []))
+        shifts = list(context.working.get("shifts", {}).get(machine, []))
         if "start_sec" in fixed_spec:
             start = float(fixed_spec["start_sec"])
             end = start + float(duration)
@@ -169,7 +210,7 @@ def _evaluate_v4_sequences(
             "due_sec": job.due_sec,
             "tardiness_sec": round(tardiness, 3),
             "source": job.source,
-            "fixed": job_id in fixed,
+            "fixed": job_id in context.fixed,
         }
         for successor in successors[job_id]:
             indegree[successor] -= 1
@@ -188,16 +229,38 @@ def _evaluate_v4_sequences(
             str(row["compound"]),
         ),
     )
-    overtime_cost, overtime_detail = overtime_tier_usage(rows, working)
+    overtime_cost, overtime_detail = overtime_tier_usage(
+        rows, context.working
+    )
     audit: ObjectiveAudit = hierarchical_objective_v4_runtime(
         rows,
         unscheduled,
         jobs_by_id,
         plant,
-        working,
+        context.working,
         overtime_cost=overtime_cost,
     )
-    return rows, (0.0, *audit.key), audit.metrics, overtime_detail, working
+    return rows, (0.0, *audit.key), audit.metrics, overtime_detail, context.working
+
+
+def _evaluate_v4_sequences(
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+    scheduled_ids: set[str],
+    sequences: Dict[str, List[str]],
+    assignment: Dict[str, str],
+    unscheduled: List[Dict[str, Any]],
+):
+    """Public-to-tests wrapper that builds one immutable evaluation context."""
+    context = _build_context(plant, scenario)
+    return _evaluate_with_context(
+        plant,
+        context,
+        scheduled_ids,
+        sequences,
+        assignment,
+        unscheduled,
+    )
 
 
 def improve_schedule_v4(
@@ -237,12 +300,12 @@ def improve_schedule_v4(
             assignment[str(row["job_id"])] = str(machine)
 
     scheduled_ids = set(assignment)
-    working = _prepared_working(plant, scenario)
-    fixed_ids = set(frozen_job_specs(working))
+    context = _build_context(plant, scenario)
+    fixed_ids = set(context.fixed)
     unscheduled = list(base.unscheduled)
 
-    current = _evaluate_v4_sequences(
-        plant, working, scheduled_ids, sequences, assignment, unscheduled
+    current = _evaluate_with_context(
+        plant, context, scheduled_ids, sequences, assignment, unscheduled
     )
     if current is None:
         return base
@@ -250,8 +313,8 @@ def improve_schedule_v4(
     initial_key = current_key
     initial_metrics = dict(current_metrics)
 
-    radius = max(1, int(working.get("local_search_radius", 8)))
-    max_passes = max(1, int(working.get("local_search_passes", 6)))
+    radius = max(1, int(context.working.get("local_search_radius", 8)))
+    max_passes = max(1, int(context.working.get("local_search_passes", 6)))
     evaluations = 0
     accepted_moves = 0
     budget_exhausted = False
@@ -287,9 +350,9 @@ def improve_schedule_v4(
                         key: list(value) for key, value in sequences.items()
                     }
                     candidate_sequences[machine] = candidate_sequence
-                    evaluated = _evaluate_v4_sequences(
+                    evaluated = _evaluate_with_context(
                         plant,
-                        working,
+                        context,
                         scheduled_ids,
                         candidate_sequences,
                         assignment,
@@ -309,9 +372,7 @@ def improve_schedule_v4(
         rows, current_key, current_metrics, current_overtime, _ = evaluated
         accepted_moves += 1
 
-    if bool(working.get("local_search_cross_machine", True)) and can_evaluate():
-        jobs, _, _, _ = generate_jobs(plant, working)
-        jobs_by_id = {job.id: job for job in jobs}
+    if bool(context.working.get("local_search_cross_machine", True)) and can_evaluate():
         best = None
         best_key = current_key
         for job_id in sorted(scheduled_ids):
@@ -319,9 +380,9 @@ def improve_schedule_v4(
                 break
             if job_id in fixed_ids:
                 continue
-            job = jobs_by_id[job_id]
+            job = context.jobs_by_id[job_id]
             old_machine = assignment[job_id]
-            for new_machine in feasible_machines(job, plant, working):
+            for new_machine in context.feasible_by_id.get(job_id, ()):
                 if not can_evaluate():
                     break
                 if new_machine == old_machine:
@@ -340,9 +401,9 @@ def improve_schedule_v4(
                     candidate_sequences[new_machine] = target_sequence
                     candidate_assignment = dict(assignment)
                     candidate_assignment[job_id] = new_machine
-                    evaluated = _evaluate_v4_sequences(
+                    evaluated = _evaluate_with_context(
                         plant,
-                        working,
+                        context,
                         scheduled_ids,
                         candidate_sequences,
                         candidate_assignment,
@@ -395,6 +456,7 @@ def improve_schedule_v4(
             "initial_key": list(initial_key),
             "final_key": list(initial_key),
             "objective_semantics": "hierarchical_v4",
+            "cached_evaluation_context": True,
             "search_budget": snapshot,
         }
         return out
@@ -448,6 +510,7 @@ def improve_schedule_v4(
         "initial_policy_metrics": initial_metrics,
         "final_policy_metrics": current_metrics,
         "objective_semantics": "hierarchical_v4",
+        "cached_evaluation_context": True,
         "search_budget": snapshot,
     }
     return out
