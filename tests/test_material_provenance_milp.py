@@ -57,13 +57,7 @@ def test_positive_produced_flow_activates_aging_precedence():
                 earliest_start_sec=0.0,
             )
         },
-        requirements=[
-            MaterialRequirement(
-                sink_lot_id="D1",
-                upstream_compound="M",
-                upstream_batches_per_downstream_batch=1.0,
-            )
-        ],
+        requirements=[MaterialRequirement("D1", "M", 1.0)],
     )
     result = _solve(builder, {start_sink: 1.0})
     assert result.x is not None
@@ -94,26 +88,12 @@ def test_ready_inventory_can_feed_sink_without_waiting_for_late_production():
             )
         },
         inventory_lots={
-            "I1": InventoryMaterialLot(
-                id="I1", compound="M", quantity=1.0, ready_sec=50.0
-            )
+            "I1": InventoryMaterialLot("I1", "M", 1.0, ready_sec=50.0)
         },
         downstream_lots={
-            "D1": DownstreamMaterialLot(
-                id="D1",
-                quantity_var=q_sink,
-                quantity_ub=1.0,
-                start_var=start_sink,
-                earliest_start_sec=0.0,
-            )
+            "D1": DownstreamMaterialLot("D1", q_sink, 1.0, start_sink, 0.0)
         },
-        requirements=[
-            MaterialRequirement(
-                sink_lot_id="D1",
-                upstream_compound="M",
-                upstream_batches_per_downstream_batch=1.0,
-            )
-        ],
+        requirements=[MaterialRequirement("D1", "M", 1.0)],
     )
     result = _solve(builder, {start_sink: 1.0})
     assert result.x is not None
@@ -134,11 +114,7 @@ def test_one_inventory_lot_cannot_be_double_consumed_by_two_downstream_lots():
     add_material_provenance_model(
         builder=builder,
         produced_lots={},
-        inventory_lots={
-            "I1": InventoryMaterialLot(
-                id="I1", compound="M", quantity=1.0, ready_sec=0.0
-            )
-        },
+        inventory_lots={"I1": InventoryMaterialLot("I1", "M", 1.0, 0.0)},
         downstream_lots={
             "D1": DownstreamMaterialLot("D1", q_d1, 1.0, s_d1, 0.0),
             "D2": DownstreamMaterialLot("D2", q_d2, 1.0, s_d2, 0.0),
@@ -189,7 +165,7 @@ def test_pool_key_can_prevent_cross_route_fungibility():
     q_sink = builder.var("Q_sink", 1.0, 1.0)
     s_sink = builder.var("S_sink", 0.0, 100.0)
 
-    with pytest.raises(ValueError, match="no eligible material source"):
+    with pytest.raises(ValueError, match="no positive-capacity material source"):
         add_material_provenance_model(
             builder=builder,
             produced_lots={
@@ -201,9 +177,30 @@ def test_pool_key_can_prevent_cross_route_fungibility():
             downstream_lots={
                 "D": DownstreamMaterialLot("D", q_sink, 1.0, s_sink, 0.0)
             },
-            requirements=[
-                MaterialRequirement("D", "M", 1.0, pool_key="P2")
-            ],
+            requirements=[MaterialRequirement("D", "M", 1.0, pool_key="P2")],
+        )
+
+
+def test_zero_capacity_source_is_pruned_and_not_counted_as_material_supply():
+    builder = Builder()
+    q_source = builder.var("Q_source", 0.0, 0.0)
+    e_source = builder.var("E_source", 0.0, 0.0)
+    q_sink = builder.var("Q_sink", 1.0, 1.0)
+    s_sink = builder.var("S_sink", 0.0, 100.0)
+
+    with pytest.raises(ValueError, match="no positive-capacity material source"):
+        add_material_provenance_model(
+            builder=builder,
+            produced_lots={
+                "U": ProducedMaterialLot("U", "M", q_source, 0.0, e_source, 0.0)
+            },
+            inventory_lots={
+                "I0": InventoryMaterialLot("I0", "M", 0.0, ready_sec=0.0)
+            },
+            downstream_lots={
+                "D": DownstreamMaterialLot("D", q_sink, 1.0, s_sink, 0.0)
+            },
+            requirements=[MaterialRequirement("D", "M", 1.0)],
         )
 
 
