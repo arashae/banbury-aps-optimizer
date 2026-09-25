@@ -95,22 +95,22 @@ def add_material_provenance_model(
 ) -> MaterialProvenanceArtifacts:
     """Add F/G provenance, source capacity and conditional material precedence.
 
-    A requirement is keyed by ``(sink lot, upstream compound)``. All produced and
-    initial-inventory lots with the same compound and the same ``pool_key`` are
-    eligible sources. Omitting ``pool_key`` makes the compound code itself the pool,
-    which is appropriate only when same-code material is physically fungible.
+    A requirement is keyed by ``(sink lot, upstream compound/pool)``. All produced
+    and initial-inventory lots with matching compound and ``pool_key`` are eligible.
+    Omitting ``pool_key`` makes the compound code itself the pool, appropriate only
+    when same-code material is physically fungible.
 
-    For each requirement ``q``::
+    For each requirement::
 
-        sum_source F[source,sink,q] = a_q * Q_sink
+        sum_source F[source,sink,pool] = a * Q_sink
 
     Produced source capacity::
 
-        sum_sink,q F[source,sink,q] <= Q_source
+        sum_sink,pool F[source,sink,pool] <= Q_source
 
     Inventory source capacity::
 
-        sum_sink,q F[inventory,sink,q] <= inventory_qty
+        sum_sink,pool F[inventory,sink,pool] <= inventory_qty
 
     Link activation::
 
@@ -124,9 +124,10 @@ def add_material_provenance_model(
 
         S_sink >= ready_inventory
 
-    The timing implication is deliberately tied to the material link, not merely to
-    route adjacency, so a pooled source on another product route can feed the sink
-    while preserving physical availability.
+    The timing implication is tied to the actual material link, not merely route
+    adjacency. A pooled source on another product route can therefore feed the sink
+    while preserving physical availability. Zero-capacity sources are pruned and do
+    not count as eligible material supply.
     """
     for name, raw in (
         ("produced_lots", produced_lots),
@@ -198,22 +199,25 @@ def add_material_provenance_model(
         required_ub = coefficient * _finite_nonnegative(
             sink.quantity_ub, f"downstream_lots[{sink_id!r}].quantity_ub"
         )
-        expression: Dict[int, float] = {
-            sink.quantity_var: -coefficient,
-        }
-        eligible_count = 0
+        expression: Dict[int, float] = {sink.quantity_var: -coefficient}
+        eligible_positive_capacity = 0
 
         for source_id, source in produced_lots.items():
             source_pool = _normalized_pool(source.compound, source.pool_key)
-            if str(source.compound) != str(requirement.upstream_compound) or source_pool != pool:
+            if (
+                str(source.compound) != str(requirement.upstream_compound)
+                or source_pool != pool
+            ):
                 continue
-            eligible_count += 1
             flow_ub = min(
                 _finite_nonnegative(
                     source.quantity_ub, f"produced_lots[{source_id!r}].quantity_ub"
                 ),
                 required_ub,
             )
+            if flow_ub <= 1e-12:
+                continue
+            eligible_positive_capacity += 1
             key = (source_id, sink_id, pool)
             flow = builder.var(f"Fprod[{source_id}->{sink_id},{pool}]", 0.0, flow_ub)
             link = builder.var(
@@ -241,15 +245,20 @@ def add_material_provenance_model(
 
         for source_id, source in inventory_lots.items():
             source_pool = _normalized_pool(source.compound, source.pool_key)
-            if str(source.compound) != str(requirement.upstream_compound) or source_pool != pool:
+            if (
+                str(source.compound) != str(requirement.upstream_compound)
+                or source_pool != pool
+            ):
                 continue
-            eligible_count += 1
             flow_ub = min(
                 _finite_nonnegative(
                     source.quantity, f"inventory_lots[{source_id!r}].quantity"
                 ),
                 required_ub,
             )
+            if flow_ub <= 1e-12:
+                continue
+            eligible_positive_capacity += 1
             key = (source_id, sink_id, pool)
             flow = builder.var(f"Finv[{source_id}->{sink_id},{pool}]", 0.0, flow_ub)
             link = builder.var(
@@ -270,19 +279,14 @@ def add_material_provenance_model(
             )
             big_m = max(0.0, ready - earliest)
             builder.ge(
-                {
-                    sink.start_var: 1.0,
-                    link: -big_m,
-                },
+                {sink.start_var: 1.0, link: -big_m},
                 ready - big_m,
             )
 
-        if eligible_count == 0 and required_ub > 1e-12:
-            # Equality below would force Q_sink=0, which is mathematically safe but a
-            # direct data error is more useful during model construction.
+        if eligible_positive_capacity == 0 and required_ub > 1e-12:
             raise ValueError(
-                f"no eligible material source exists for sink {sink_id!r}, compound "
-                f"{requirement.upstream_compound!r}, pool {pool!r}"
+                f"no positive-capacity material source exists for sink {sink_id!r}, "
+                f"compound {requirement.upstream_compound!r}, pool {pool!r}"
             )
 
         builder.eq(expression, 0.0)
@@ -294,12 +298,13 @@ def add_material_provenance_model(
         builder.le(expression, 0.0)
 
     for source_id, source in inventory_lots.items():
-        builder.le(
-            dict(inventory_outgoing[source_id]),
-            _finite_nonnegative(
-                source.quantity, f"inventory_lots[{source_id!r}].quantity"
-            ),
-        )
+        if inventory_outgoing[source_id]:
+            builder.le(
+                dict(inventory_outgoing[source_id]),
+                _finite_nonnegative(
+                    source.quantity, f"inventory_lots[{source_id!r}].quantity"
+                ),
+            )
 
     return MaterialProvenanceArtifacts(
         produced_flow_var=produced_flow,
