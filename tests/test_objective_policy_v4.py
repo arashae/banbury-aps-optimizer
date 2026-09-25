@@ -70,3 +70,17 @@ def test_unrecovered_shortage_is_carried_to_planning_horizon():
     audit = _case(120000)  # beyond the 115200 planning horizon
     assert audit.key[0] == 10.0
     assert audit.key[2] == 10.0 * (115200 - 86400)
+
+
+def test_continuous_recovery_is_bracketed_by_checkpoint_endpoint_bounds():
+    audit = _case(92000)
+    exact = audit.metrics["recovery_area_batch_seconds"]
+    right = audit.metrics["recovery_checkpoint_right_endpoint_batch_seconds"]
+    left = audit.metrics["recovery_checkpoint_left_endpoint_batch_seconds"]
+
+    assert right <= exact <= left
+    assert right == 0.0
+    assert left == 10.0 * (93600 - 86400)
+    assert audit.metrics["recovery_checkpoint_envelope_width_batch_seconds"] == left - right
+    # Planning horizon is auto-added to checkpoint audit even if omitted by input.
+    assert 115200 in audit.metrics["recovery_shortage_by_checkpoint"]
