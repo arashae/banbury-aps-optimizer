@@ -7,6 +7,8 @@ from typing import Any, Dict, Mapping, Tuple
 from .api import generate_jobs, heuristic_solve, validate_result
 from .capacity_policy import overtime_tier_usage
 from .core import SolveResult
+from .local_search_v4 import improve_schedule_v4
+from .search_budget import inject_search_deadline
 from .v4_policy_runtime import (
     hierarchical_objective_v4_runtime,
     transition_setup_violations,
@@ -84,8 +86,8 @@ def _audit_candidate(
             "criteria. Explicit transition setup matrix entries are enforced during "
             "construction and independently revalidated. Shift labels/modes are "
             "reporting metadata and do not change capacity unless encoded in the "
-            "availability inputs. This is heuristic search; exact optimality is not "
-            "claimed."
+            "availability inputs. This is heuristic/search runtime; exact MILP "
+            "optimality is not claimed."
         ),
     }
     return (0.0, *audit.key)
@@ -95,12 +97,12 @@ def solve_v4_heuristic(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Executable hierarchical-v4 constructive portfolio.
+    """Executable hierarchical-v4 constructive/hybrid search portfolio.
 
-    Current v4 has a native setup-aware constructor and independent v4 audit, but no
-    v4-native relocation/pair-swap/LNS neighborhood yet. Therefore ``auto`` and
-    ``heuristic`` are accepted; hybrid/local labels fail fast instead of silently
-    falling back to constructive search.
+    ``heuristic`` runs the native setup-aware constructive portfolio only.
+    ``hybrid`` and ``local`` add the native v4 relocation/cross-machine neighborhood.
+    ``auto`` uses that local phase when ``local_search_enabled`` is true (default).
+    No exact MILP or matheuristic label is accepted until a matching backend exists.
     """
     working = prepare_v4_runtime_scenario(plant, scenario)
     if bool(working.get("hard_due_dates", False)):
@@ -116,19 +118,32 @@ def solve_v4_heuristic(
             "engine='milp' is not yet supported for hierarchical_v4 because MILP v5 "
             "does not implement service-checkpoint/recovery-area semantics."
         )
-    if requested_engine in {"hybrid", "matheuristic", "local"}:
+    if requested_engine == "matheuristic":
         raise ValueError(
-            f"engine={requested_engine!r} is not yet a native hierarchical_v4 "
-            "search engine. Use engine='auto' or 'heuristic'; v4 local/pair/LNS "
-            "neighborhoods must be implemented before those labels are accepted."
+            "engine='matheuristic' is not yet a native hierarchical_v4 backend; "
+            "the v4 MILP repair model has not been implemented. Use auto, heuristic, "
+            "hybrid or local."
         )
-    if requested_engine not in {"auto", "heuristic"}:
+    if requested_engine not in {"auto", "heuristic", "hybrid", "local"}:
         raise ValueError(
-            "hierarchical_v4 runtime engine must currently be auto or heuristic"
+            "hierarchical_v4 runtime engine must be auto/heuristic/hybrid/local"
         )
 
     jobs, _, _, _ = generate_jobs(plant, working)
     jobs_by_id = {job.id: job for job in jobs}
+    local_requested = (
+        requested_engine in {"hybrid", "local"}
+        or (
+            requested_engine == "auto"
+            and bool(working.get("local_search_enabled", True))
+        )
+    )
+    selected_engine_label = (
+        "hierarchical_v4_hybrid"
+        if local_requested
+        else "hierarchical_v4_heuristic_portfolio"
+    )
+
     if not jobs:
         return SolveResult(
             "NO_JOBS",
@@ -140,15 +155,16 @@ def solve_v4_heuristic(
             [],
             [],
             {
-                "engine": "hierarchical_v4_heuristic_portfolio",
+                "engine": selected_engine_label,
                 "objective_mode": working["objective_mode"],
                 "service_horizon_sec": working["service_horizon_sec"],
                 "planning_horizon_sec": working["planning_horizon_sec"],
                 "v4_runtime": {
                     "requested_engine": requested_engine,
-                    "selected_engine": "hierarchical_v4_heuristic_portfolio",
+                    "selected_engine": selected_engine_label,
                     "exact_optimality_claimed": False,
                     "joint_Q_formulation_active": False,
+                    "native_local_search_available": True,
                 },
             },
         )
@@ -170,6 +186,7 @@ def solve_v4_heuristic(
     best: SolveResult | None = None
     best_key: Tuple[float, ...] | None = None
     candidate_log = []
+    phase_log = []
 
     for sample in range(requested_candidates):
         if time.perf_counter() >= deadline:
@@ -180,6 +197,7 @@ def solve_v4_heuristic(
         candidate_scenario["heuristic_restarts"] = 1
         remaining = max(0.01, deadline - time.perf_counter())
         candidate_scenario["solver_time_limit_sec"] = remaining
+        inject_search_deadline(candidate_scenario, deadline)
 
         # One admitted constructor is atomic. It may finish after the portfolio
         # deadline; no additional candidate is admitted afterward and the overrun is
@@ -224,20 +242,62 @@ def solve_v4_heuristic(
             [],
             [],
             {
-                "engine": "hierarchical_v4_heuristic_portfolio",
+                "engine": selected_engine_label,
                 "objective_mode": working["objective_mode"],
                 "requested_candidates": requested_candidates,
                 "evaluated_candidates": 0,
                 "v4_runtime": {
                     "requested_engine": requested_engine,
-                    "selected_engine": "hierarchical_v4_heuristic_portfolio",
+                    "selected_engine": selected_engine_label,
                     "wall_budget_sec": wall_budget,
                     "portfolio_wall_seconds": round(elapsed, 6),
                     "budget_exhausted": True,
                     "budget_overrun_sec": round(max(0.0, elapsed - wall_budget), 6),
                     "exact_optimality_claimed": False,
+                    "native_local_search_available": True,
                 },
             },
+        )
+
+    if local_requested and best.success:
+        if time.perf_counter() < deadline:
+            local_scenario = deepcopy(working)
+            inject_search_deadline(local_scenario, deadline)
+            local_started = time.perf_counter()
+            improved = improve_schedule_v4(plant, local_scenario, best)
+            improved_key = _audit_candidate(
+                improved, plant, working, jobs_by_id
+            )
+            accepted = improved.success and improved_key <= best_key
+            phase_log.append(
+                {
+                    "phase": "v4_local_search",
+                    "admitted": True,
+                    "accepted": bool(accepted),
+                    "wall_seconds": round(
+                        time.perf_counter() - local_started, 6
+                    ),
+                    "key": list(improved_key),
+                }
+            )
+            if accepted:
+                best = improved
+                best_key = improved_key
+        else:
+            phase_log.append(
+                {
+                    "phase": "v4_local_search",
+                    "admitted": False,
+                    "reason": "shared_wall_budget_exhausted",
+                }
+            )
+    elif local_requested:
+        phase_log.append(
+            {
+                "phase": "v4_local_search",
+                "admitted": False,
+                "reason": "no_successful_constructive_incumbent",
+            }
         )
 
     if best.success:
@@ -265,14 +325,14 @@ def solve_v4_heuristic(
 
     portfolio_seconds = time.perf_counter() - started
     best.solve_seconds = portfolio_seconds
-    best.kpis["engine"] = "hierarchical_v4_heuristic_portfolio"
-    best.kpis["engine_revision"] = "v4-runtime-5"
+    best.kpis["engine"] = selected_engine_label
+    best.kpis["engine_revision"] = "v4-runtime-6"
     best.kpis["objective_mode"] = working["objective_mode"]
     best.kpis["service_horizon_sec"] = working["service_horizon_sec"]
     best.kpis["planning_horizon_sec"] = working["planning_horizon_sec"]
     best.kpis["v4_runtime"] = {
         "requested_engine": requested_engine,
-        "selected_engine": "hierarchical_v4_heuristic_portfolio",
+        "selected_engine": selected_engine_label,
         "requested_candidates": requested_candidates,
         "evaluated_candidates": len(candidate_log),
         "wall_budget_sec": wall_budget,
@@ -282,22 +342,24 @@ def solve_v4_heuristic(
             max(0.0, portfolio_seconds - wall_budget), 6
         ),
         "budget_semantics": (
-            "phase-admission budget: an admitted constructive candidate finishes "
-            "atomically; no later candidate starts after deadline"
+            "shared phase-admission budget: an admitted constructor/local evaluation "
+            "finishes atomically; no new phase starts after deadline"
         ),
         "selected_key": list(best_key),
         "candidates": candidate_log,
+        "phases": phase_log,
         "exact_optimality_claimed": False,
         "joint_Q_formulation_active": False,
         "transition_setup_native_in_constructor": True,
         "transition_setup_independent_post_validation": True,
         "shift_reporting_labels_enabled": True,
-        "native_local_search_available": False,
+        "native_local_search_available": True,
+        "matheuristic_available": False,
         "implementation_boundary": (
-            "Uses current generated fixed lots/routes with native v4 transition setup "
-            "and exact v4 audit ranking. Joint Q[r,k,m] lot sizing/material flow, "
-            "v4-native improvement neighborhoods and an exact v4/checkpoint MILP "
-            "remain separate migrations."
+            "Uses current generated fixed lots/routes with native v4 transition setup, "
+            "exact continuous v4 audit ranking and a v4-native relocation search. "
+            "Joint Q[r,k,m] material flow, pair-swap/LNS repair and an exact "
+            "v4/checkpoint scheduling MILP remain separate migrations."
         ),
     }
     return best
