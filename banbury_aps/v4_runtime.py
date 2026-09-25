@@ -11,7 +11,27 @@ from .v4_policy_runtime import (
     hierarchical_objective_v4_runtime,
     transition_setup_violations,
 )
+from .v4_reporting import reporting_shift_membership
 from .v4_scenario import prepare_v4_runtime_scenario
+
+
+def _annotate_shift_reporting(
+    result: SolveResult,
+    scenario: Mapping[str, Any],
+) -> None:
+    """Attach user-facing shift labels/modes without changing capacity semantics."""
+    for row in result.schedule:
+        reporting = reporting_shift_membership(
+            machine=str(row.get("machine", "")),
+            start_sec=float(row.get("start_sec", 0) or 0),
+            end_sec=float(row.get("end_sec", 0) or 0),
+            scenario=scenario,
+        )
+        row["shift_label"] = reporting["primary_shift_label"]
+        row["shift_mode"] = reporting["primary_shift_mode"]
+        row["reporting_shift_labels"] = reporting["reporting_shift_labels"]
+        row["reporting_shift_modes"] = reporting["reporting_shift_modes"]
+        row["reporting_shift_count"] = reporting["reporting_shift_count"]
 
 
 def _audit_candidate(
@@ -22,6 +42,8 @@ def _audit_candidate(
 ) -> Tuple[float, ...]:
     if not result.success:
         return (1.0, *([float("inf")] * 14))
+
+    _annotate_shift_reporting(result, scenario)
 
     setup_errors = transition_setup_violations(
         result.schedule, jobs_by_id, plant
@@ -60,8 +82,10 @@ def _audit_candidate(
             "Candidate ranking uses service-horizon shortage, EOD fairness, exact "
             "post-service shortage area, then production utility and operational "
             "criteria. Explicit transition setup matrix entries are enforced during "
-            "construction and independently revalidated. This is heuristic search; "
-            "exact optimality is not claimed."
+            "construction and independently revalidated. Shift labels/modes are "
+            "reporting metadata and do not change capacity unless encoded in the "
+            "availability inputs. This is heuristic search; exact optimality is not "
+            "claimed."
         ),
     }
     return (0.0, *audit.key)
@@ -219,7 +243,7 @@ def solve_v4_heuristic(
     portfolio_seconds = time.perf_counter() - started
     best.solve_seconds = portfolio_seconds
     best.kpis["engine"] = "hierarchical_v4_heuristic_portfolio"
-    best.kpis["engine_revision"] = "v4-runtime-3"
+    best.kpis["engine_revision"] = "v4-runtime-4"
     best.kpis["objective_mode"] = working["objective_mode"]
     best.kpis["service_horizon_sec"] = working["service_horizon_sec"]
     best.kpis["planning_horizon_sec"] = working["planning_horizon_sec"]
@@ -235,6 +259,7 @@ def solve_v4_heuristic(
         "joint_Q_formulation_active": False,
         "transition_setup_native_in_constructor": True,
         "transition_setup_independent_post_validation": True,
+        "shift_reporting_labels_enabled": True,
         "implementation_boundary": (
             "Uses current generated fixed lots/routes with native v4 transition setup "
             "and exact v4 audit ranking. Joint Q[r,k,m] lot sizing/material flow and "
