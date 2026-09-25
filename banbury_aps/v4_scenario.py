@@ -42,6 +42,18 @@ def prepare_v4_runtime_scenario(
         )
     out["objective_mode"] = mode
 
+    # Keep management/reporting intervals separate from solver-effective capacity.
+    # normalized_scenario may subtract downtime or merge touching windows and thereby
+    # lose user labels/modes. Preserve the original shift definitions unless a
+    # dedicated reporting_shifts mapping was supplied explicitly.
+    if "reporting_shifts" not in out:
+        raw_shifts = out.get("shifts", {})
+        if raw_shifts is not None and not isinstance(raw_shifts, Mapping):
+            raise ValueError("shifts must be a mapping by machine")
+        out["reporting_shifts"] = deepcopy(dict(raw_shifts or {}))
+    elif not isinstance(out.get("reporting_shifts"), Mapping):
+        raise ValueError("reporting_shifts must be a mapping by machine")
+
     horizons = resolve_horizon_policy(out)
     if horizons.service_horizon_sec <= 0:
         raise ValueError("service_horizon_sec must be positive for v4 runtime")
