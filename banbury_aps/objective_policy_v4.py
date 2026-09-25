@@ -112,14 +112,7 @@ def _exact_recovery_area(
     service_horizon_sec: int,
     planning_horizon_sec: int,
 ) -> tuple[float, Dict[str, float]]:
-    """Exact area under the post-service Final-shortage curve.
-
-    For each product, shortage starts at the service horizon and falls whenever a
-    route-Final lot becomes usable (``end + age``). The metric integrates that
-    shortage continuously until the planning horizon. Therefore a lot ready two
-    hours late is strictly better than the same lot ready three hours late even when
-    both completions happen between configured reporting checkpoints.
-    """
+    """Exact area under the post-service Final-shortage curve."""
     service = float(service_horizon_sec)
     planning = float(planning_horizon_sec)
     if planning <= service:
@@ -174,6 +167,53 @@ def _exact_recovery_area(
     return total, by_product
 
 
+def _checkpoint_recovery_bounds(
+    *,
+    service_horizon_sec: int,
+    planning_horizon_sec: int,
+    shortage_at_service: Mapping[str, float],
+    shortage_by_checkpoint: Mapping[int, Mapping[str, float]],
+) -> tuple[float, float]:
+    """Return right/left endpoint area bounds for a monotone shortage curve.
+
+    The right-endpoint sum is optimistic (lower bound) and the left-endpoint sum is
+    conservative (upper bound). This quantifies the discretization envelope of a
+    future checkpoint-based exact MILP against the event-based continuous audit.
+    """
+    service = int(service_horizon_sec)
+    planning = int(planning_horizon_sec)
+    if planning <= service:
+        return 0.0, 0.0
+
+    checkpoints = sorted(
+        checkpoint
+        for checkpoint in shortage_by_checkpoint
+        if service < int(checkpoint) <= planning
+    )
+    if not checkpoints or checkpoints[-1] != planning:
+        raise ValueError(
+            "checkpoint recovery bounds require an explicit shortage snapshot at "
+            "planning_horizon_sec"
+        )
+
+    previous_time = service
+    previous_shortage = sum(float(v) for v in shortage_at_service.values())
+    right_area = 0.0
+    left_area = 0.0
+    for checkpoint in checkpoints:
+        current_shortage = sum(
+            float(v) for v in shortage_by_checkpoint[int(checkpoint)].values()
+        )
+        if current_shortage > previous_shortage + 1e-7:
+            raise ValueError("Final service shortage must be non-increasing by checkpoint")
+        delta = int(checkpoint) - previous_time
+        left_area += delta * previous_shortage
+        right_area += delta * current_shortage
+        previous_time = int(checkpoint)
+        previous_shortage = current_shortage
+    return right_area, left_area
+
+
 def hierarchical_objective_v4(
     schedule: Sequence[Mapping[str, Any]],
     unscheduled: Sequence[Mapping[str, Any]],
@@ -195,10 +235,6 @@ def hierarchical_objective_v4(
     Configured recovery checkpoints remain useful for reporting and for a future
     linearized MILP formulation, but the audit/ranking metric itself is continuous
     between completion events and does not lose information between checkpoints.
-
-    ``hierarchical_v3`` remains untouched for reproducibility. This function is the
-    candidate/audit contract for the reviewed next model and can be wired into solver
-    dispatch only when the matching exact/search formulation is selected.
     """
     horizons = resolve_horizon_policy(scenario)
     service = _service_at_checkpoint(
@@ -222,7 +258,13 @@ def hierarchical_objective_v4(
     recovery_shortage: Dict[int, Dict[str, float]] = {}
     demand = service_demand(scenario)
     inventory = service["usable_final_inventory_by_product"]
-    for checkpoint in horizons.recovery_checkpoints_sec:
+    checkpoints_for_audit = list(horizons.recovery_checkpoints_sec)
+    if (
+        horizons.planning_horizon_sec > horizons.service_horizon_sec
+        and horizons.planning_horizon_sec not in checkpoints_for_audit
+    ):
+        checkpoints_for_audit.append(horizons.planning_horizon_sec)
+    for checkpoint in sorted(set(checkpoints_for_audit)):
         scheduled = scheduled_final_equivalents_by_checkpoint(
             schedule, jobs_by_id, plant, checkpoint
         )
@@ -236,8 +278,23 @@ def hierarchical_objective_v4(
             for product, quantity in demand.items()
         }
 
-    # Surplus is deliberately evaluated over the full planning horizon. It may never
-    # purchase worse service/recovery because it is lexicographically below them.
+    if horizons.planning_horizon_sec > horizons.service_horizon_sec:
+        checkpoint_right, checkpoint_left = _checkpoint_recovery_bounds(
+            service_horizon_sec=horizons.service_horizon_sec,
+            planning_horizon_sec=horizons.planning_horizon_sec,
+            shortage_at_service=service["shortage_by_product"],
+            shortage_by_checkpoint=recovery_shortage,
+        )
+    else:
+        checkpoint_right = 0.0
+        checkpoint_left = 0.0
+
+    tolerance = 1e-6 * max(1.0, checkpoint_left, recovery_area)
+    if recovery_area < checkpoint_right - tolerance or recovery_area > checkpoint_left + tolerance:
+        raise ValueError(
+            "continuous recovery audit fell outside checkpoint monotonic bounds"
+        )
+
     all_horizon = service_shortage(
         unscheduled,
         scenario,
@@ -281,6 +338,17 @@ def hierarchical_objective_v4(
             "recovery_area_batch_seconds": float(recovery_area),
             "recovery_area_by_product_batch_seconds": recovery_area_by_product,
             "recovery_shortage_by_checkpoint": recovery_shortage,
+            "recovery_checkpoint_right_endpoint_batch_seconds": float(checkpoint_right),
+            "recovery_checkpoint_left_endpoint_batch_seconds": float(checkpoint_left),
+            "recovery_checkpoint_envelope_width_batch_seconds": float(
+                checkpoint_left - checkpoint_right
+            ),
+            "recovery_continuous_minus_right_endpoint_batch_seconds": float(
+                recovery_area - checkpoint_right
+            ),
+            "recovery_left_endpoint_minus_continuous_batch_seconds": float(
+                checkpoint_left - recovery_area
+            ),
             "total_tardiness_sec": float(tardiness),
             "overtime_cost": float(overtime_cost),
             "makespan_sec": float(makespan),
