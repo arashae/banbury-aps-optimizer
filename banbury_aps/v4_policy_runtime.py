@@ -1,10 +1,21 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Mapping, Sequence
 
 from .core import transition_setup as legacy_transition_setup
 from .objective_policy import ObjectiveAudit
 from .objective_policy_v4 import hierarchical_objective_v4
+
+
+def _finite_number(value: Any, field: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be numeric") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field} must be finite")
+    return parsed
 
 
 def _explicit_transition_setup(
@@ -36,10 +47,7 @@ def _explicit_transition_setup(
     value = by_previous[next_compound]
     if isinstance(value, bool):
         raise ValueError("transition setup seconds must be a non-negative integer")
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("transition setup seconds must be numeric") from exc
+    parsed = _finite_number(value, "transition setup seconds")
     if parsed < 0 or abs(parsed - round(parsed)) > 1e-9:
         raise ValueError("transition setup seconds must be a non-negative integer")
     return int(round(parsed))
@@ -131,19 +139,22 @@ def validate_transition_setup_matrix(
                             "machine": machine_name,
                         }
                     )
+                invalid = isinstance(raw_value, bool)
                 try:
                     value = float(raw_value)
                 except (TypeError, ValueError):
-                    value = -1.0
+                    value = float("nan")
+                    invalid = True
                 if (
-                    isinstance(raw_value, bool)
+                    invalid
+                    or not math.isfinite(value)
                     or value < 0
                     or abs(value - round(value)) > 1e-9
                 ):
                     errors.append(
                         {
                             "rule": "setup_matrix_value",
-                            "detail": "transition setup must be a non-negative integer seconds value",
+                            "detail": "transition setup must be a finite non-negative integer seconds value",
                             "machine": machine_name,
                             "previous": previous_name,
                             "next": following_name,
@@ -161,6 +172,9 @@ def transition_setup_violations(
     tolerance_sec: float = 1e-6,
 ) -> list[Dict[str, Any]]:
     """Independent v4 feasibility check for consecutive machine transitions."""
+    tolerance = _finite_number(tolerance_sec, "tolerance_sec")
+    if tolerance < 0:
+        raise ValueError("tolerance_sec cannot be negative")
     by_machine: dict[str, list[Mapping[str, Any]]] = {}
     for row in schedule:
         machine = str(row.get("machine", ""))
@@ -168,7 +182,12 @@ def transition_setup_violations(
 
     errors: list[Dict[str, Any]] = []
     for machine, rows in by_machine.items():
-        ordered = sorted(rows, key=lambda row: float(row.get("start_sec", 0) or 0))
+        ordered = sorted(
+            rows,
+            key=lambda row: _finite_number(
+                row.get("start_sec", 0) or 0, "schedule.start_sec"
+            ),
+        )
         for left, right in zip(ordered, ordered[1:]):
             left_id = str(left.get("job_id", ""))
             right_id = str(right.get("job_id", ""))
@@ -177,10 +196,14 @@ def transition_setup_violations(
             if first is None or second is None:
                 continue
             required_setup = transition_setup_v4(first, second, machine, plant)
-            left_end = float(left.get("end_sec", 0) or 0)
-            right_start = float(right.get("start_sec", 0) or 0)
+            left_end = _finite_number(
+                left.get("end_sec", 0) or 0, "schedule.end_sec"
+            )
+            right_start = _finite_number(
+                right.get("start_sec", 0) or 0, "schedule.start_sec"
+            )
             required_start = left_end + required_setup
-            if right_start + tolerance_sec < required_start:
+            if right_start + tolerance < required_start:
                 errors.append(
                     {
                         "rule": "v4_transition_setup",
@@ -207,7 +230,12 @@ def sequence_setup_seconds_v4(
         by_machine.setdefault(str(row.get("machine", "")), []).append(row)
     total = 0.0
     for machine, rows in by_machine.items():
-        ordered = sorted(rows, key=lambda row: float(row.get("start_sec", 0) or 0))
+        ordered = sorted(
+            rows,
+            key=lambda row: _finite_number(
+                row.get("start_sec", 0) or 0, "schedule.start_sec"
+            ),
+        )
         for left, right in zip(ordered, ordered[1:]):
             first = jobs_by_id.get(str(left.get("job_id", "")))
             second = jobs_by_id.get(str(right.get("job_id", "")))
