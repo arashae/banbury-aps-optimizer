@@ -9,7 +9,6 @@ from .objective_policy import (
     _production_utility,
     _sequence_and_emergency_metrics,
     _stability_metrics,
-    service_shortage,
 )
 from .service_accounting import (
     allocated_final_inventory_equivalents,
@@ -67,6 +66,10 @@ def _service_at_checkpoint(
         product: max(0.0, float(quantity) - available[product])
         for product, quantity in demand.items()
     }
+    surplus_by_product = {
+        product: max(0.0, available[product] - float(quantity))
+        for product, quantity in demand.items()
+    }
     ratios = {
         product: shortage_by_product[product] / max(1, quantity)
         for product, quantity in demand.items()
@@ -78,12 +81,14 @@ def _service_at_checkpoint(
         "usable_final_inventory_by_product": inventory,
         "service_available_by_product": available,
         "shortage_by_product": shortage_by_product,
+        "surplus_by_product": surplus_by_product,
         "demand_shortage_batches": sum(shortage_by_product.values()),
         "direct_shortage_batches": direct,
         "rework_shortage_batches": rework,
         "total_service_shortage_batches": (
             sum(shortage_by_product.values()) + direct + rework
         ),
+        "total_surplus_batches": sum(surplus_by_product.values()),
         "shortage_ratio_by_product": ratios,
         "max_shortage_ratio": max(ratios.values(), default=0.0),
     }
@@ -174,12 +179,7 @@ def _checkpoint_recovery_bounds(
     shortage_at_service: Mapping[str, float],
     shortage_by_checkpoint: Mapping[int, Mapping[str, float]],
 ) -> tuple[float, float]:
-    """Return right/left endpoint area bounds for a monotone shortage curve.
-
-    The right-endpoint sum is optimistic (lower bound) and the left-endpoint sum is
-    conservative (upper bound). This quantifies the discretization envelope of a
-    future checkpoint-based exact MILP against the event-based continuous audit.
-    """
+    """Return right/left endpoint area bounds for a monotone shortage curve."""
     service = int(service_horizon_sec)
     planning = int(planning_horizon_sec)
     if planning <= service:
@@ -205,7 +205,9 @@ def _checkpoint_recovery_bounds(
             float(v) for v in shortage_by_checkpoint[int(checkpoint)].values()
         )
         if current_shortage > previous_shortage + 1e-7:
-            raise ValueError("Final service shortage must be non-increasing by checkpoint")
+            raise ValueError(
+                "Final service shortage must be non-increasing by checkpoint"
+            )
         delta = int(checkpoint) - previous_time
         left_area += delta * previous_shortage
         right_area += delta * current_shortage
@@ -225,16 +227,9 @@ def hierarchical_objective_v4(
 ) -> ObjectiveAudit:
     """Reviewed service-first objective with explicit post-EOD recovery.
 
-    Order:
-      1. service shortage at service horizon
-      2. maximum normalized shortage at service horizon
-      3. exact post-service shortage area (batch-seconds)
-      4. negative production utility over the full planning horizon
-      5+. existing tardiness/extension/operational/stability criteria
-
-    Configured recovery checkpoints remain useful for reporting and for a future
-    linearized MILP formulation, but the audit/ranking metric itself is continuous
-    between completion events and does not lose information between checkpoints.
+    Production utility is credited only for Final output usable by ``H_plan``;
+    physically completed Final whose aging ends after the planning horizon receives
+    no planning-horizon surplus credit.
     """
     horizons = resolve_horizon_policy(scenario)
     service = _service_at_checkpoint(
@@ -290,19 +285,23 @@ def hierarchical_objective_v4(
         checkpoint_left = 0.0
 
     tolerance = 1e-6 * max(1.0, checkpoint_left, recovery_area)
-    if recovery_area < checkpoint_right - tolerance or recovery_area > checkpoint_left + tolerance:
+    if (
+        recovery_area < checkpoint_right - tolerance
+        or recovery_area > checkpoint_left + tolerance
+    ):
         raise ValueError(
             "continuous recovery audit fell outside checkpoint monotonic bounds"
         )
 
-    all_horizon = service_shortage(
-        unscheduled,
-        scenario,
+    planning_service = _service_at_checkpoint(
         schedule,
+        unscheduled,
         jobs_by_id,
         plant,
+        scenario,
+        horizons.planning_horizon_sec,
     )
-    utility = _production_utility(all_horizon, scenario)
+    utility = _production_utility(planning_service, scenario)
     seq = _sequence_and_emergency_metrics(schedule, jobs_by_id, plant)
     stability = _stability_metrics(schedule, scenario)
     tardiness = sum(
@@ -335,11 +334,27 @@ def hierarchical_objective_v4(
             **utility,
             **seq,
             **stability,
+            "planning_horizon_scheduled_final_by_product": planning_service[
+                "scheduled_final_by_product"
+            ],
+            "planning_horizon_service_available_by_product": planning_service[
+                "service_available_by_product"
+            ],
+            "planning_horizon_surplus_by_product": planning_service[
+                "surplus_by_product"
+            ],
+            "planning_horizon_total_surplus_batches": planning_service[
+                "total_surplus_batches"
+            ],
             "recovery_area_batch_seconds": float(recovery_area),
             "recovery_area_by_product_batch_seconds": recovery_area_by_product,
             "recovery_shortage_by_checkpoint": recovery_shortage,
-            "recovery_checkpoint_right_endpoint_batch_seconds": float(checkpoint_right),
-            "recovery_checkpoint_left_endpoint_batch_seconds": float(checkpoint_left),
+            "recovery_checkpoint_right_endpoint_batch_seconds": float(
+                checkpoint_right
+            ),
+            "recovery_checkpoint_left_endpoint_batch_seconds": float(
+                checkpoint_left
+            ),
             "recovery_checkpoint_envelope_width_batch_seconds": float(
                 checkpoint_left - checkpoint_right
             ),
