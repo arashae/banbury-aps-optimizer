@@ -1,7 +1,7 @@
-"""Reusable material-flow block for the target joint-Q formulation.
+"""Reusable endogenous material-flow block for the target joint-Q formulation.
 
 This module does not schedule jobs. It links route-operation production quantities to
-physical predecessor consumption and one fungible inventory pool per compound, so a
+physical predecessor requirements and one fungible inventory pool per compound, so a
 future scheduling MILP can optimize shared intermediate inventory endogenously instead
 of allocating it in preprocessing.
 """
@@ -18,9 +18,11 @@ from .model_vnext import RouteArc, RouteOperation
 @dataclass(frozen=True)
 class MaterialFlowArtifacts:
     flow_var: Dict[Tuple[str, str], int]
+    ending_inventory_var: Dict[str, int]
     consumption_expr_by_compound: Dict[str, Dict[int, float]]
     production_expr_by_compound: Dict[str, Dict[int, float]]
     pool_initial_inventory: Dict[str, float]
+    pool_external_supply: Dict[str, float]
     pool_min_ending_inventory: Dict[str, float]
 
 
@@ -60,7 +62,7 @@ def add_material_flow_model(
     minimum_ending_inventory_by_compound: Mapping[str, float] | None = None,
     external_supply_by_compound: Mapping[str, float] | None = None,
 ) -> MaterialFlowArtifacts:
-    """Link route quantities to predecessor consumption and shared compound pools.
+    """Link route quantities to predecessor requirements and exact shared pools.
 
     Definitions
     -----------
@@ -70,8 +72,13 @@ def add_material_flow_model(
         lot/priority and timing decisions.
 
     ``F_uv``
-        Physical *upstream-compound* batches consumed by downstream operation ``v``
-        on route arc ``u -> v``.
+        Physical batches of the *upstream compound type* required by downstream
+        operation ``v`` on route arc ``u -> v``. With fungible same-code material,
+        this is a requirement against the shared compound pool; it is not a claim
+        that the material must physically originate from route-operation ``u``.
+
+    ``I_end[c]``
+        Physical ending inventory of compound ``c`` after all modeled consumption.
 
     For every arc::
 
@@ -79,21 +86,34 @@ def add_material_flow_model(
 
     where ``a_uv`` is upstream physical batches per downstream physical batch.
 
-    For every fungible compound pool ``c``::
+    For every fungible compound pool ``c`` exact conservation is enforced::
 
-        sum_{arcs with upstream compound c} F_uv + ending_floor_c
-            <= initial_inventory_c + external_supply_c
-               + sum_{operations producing c} Q_r
+        I_end[c]
+        + sum_{arcs requiring c} F_uv
+        - sum_{operations producing c} Q_r
+        = I_initial[c] + external_supply[c]
 
-    Production from any route-operation carrying the same compound can therefore
-    serve any downstream route that consumes that compound. Inventory is credited
-    exactly once at the compound pool, avoiding per-route double counting.
+    and::
+
+        I_end[c] >= minimum_ending_inventory[c]
+
+    Production from any route-operation carrying the same physically fungible
+    compound can therefore serve any downstream route that consumes that compound.
+    Inventory is credited exactly once at the compound pool, so it cannot be copied
+    independently into multiple product routes.
 
     This block deliberately does not constrain Final demand/service and does not
-    decide whether cross-product sharing of a same-code compound is plant-approved;
-    callers must only pool compounds that are physically fungible under the master
-    data contract.
+    establish lot-level temporal provenance. A future scheduler must additionally
+    ensure material is available before downstream consumption (for example through
+    lot flow/provenance variables or cumulative time-indexed pool constraints).
     """
+    if not isinstance(operations, Mapping):
+        raise ValueError("operations must be a mapping")
+    if not isinstance(production_var, Mapping):
+        raise ValueError("production_var must be a mapping")
+    if not isinstance(production_ub, Mapping):
+        raise ValueError("production_ub must be a mapping")
+
     initial_raw = initial_inventory_by_compound or {}
     ending_raw = minimum_ending_inventory_by_compound or {}
     external_raw = external_supply_by_compound or {}
@@ -106,6 +126,14 @@ def add_material_flow_model(
             raise ValueError(f"{name} must be a mapping")
 
     operation_ids = set(operations)
+    for key, operation in operations.items():
+        if not isinstance(operation, RouteOperation):
+            raise ValueError(f"operations[{key!r}] must be a RouteOperation")
+        if str(operation.id) != str(key):
+            raise ValueError(
+                f"operation mapping key {key!r} does not match operation.id {operation.id!r}"
+            )
+
     if set(production_var) != operation_ids:
         missing = sorted(operation_ids - set(production_var))
         extra = sorted(set(production_var) - operation_ids)
@@ -120,11 +148,11 @@ def add_material_flow_model(
         )
 
     compounds = {str(op.compound) for op in operations.values()}
-    supplied_compounds = {
-        *(str(key) for key in initial_raw),
-        *(str(key) for key in ending_raw),
-        *(str(key) for key in external_raw),
-    }
+    supplied_compounds = (
+        {str(key) for key in initial_raw}
+        | {str(key) for key in ending_raw}
+        | {str(key) for key in external_raw}
+    )
     unknown = supplied_compounds - compounds
     if unknown:
         raise ValueError(
@@ -133,7 +161,9 @@ def add_material_flow_model(
         )
 
     validated_ub = {
-        op_id: _finite_nonnegative(production_ub[op_id], f"production_ub[{op_id!r}]")
+        op_id: _finite_nonnegative(
+            production_ub[op_id], f"production_ub[{op_id!r}]"
+        )
         for op_id in operations
     }
     initial = {
@@ -161,8 +191,11 @@ def add_material_flow_model(
     production_expr: Dict[str, Dict[int, float]] = {
         compound: {} for compound in compounds
     }
+    production_capacity_by_compound = {compound: 0.0 for compound in compounds}
     for op_id, operation in operations.items():
-        _add(production_expr[str(operation.compound)], production_var[op_id], 1.0)
+        compound = str(operation.compound)
+        _add(production_expr[compound], production_var[op_id], 1.0)
+        production_capacity_by_compound[compound] += validated_ub[op_id]
 
     consumption_expr: Dict[str, Dict[int, float]] = {
         compound: {} for compound in compounds
@@ -170,6 +203,8 @@ def add_material_flow_model(
     flow_var: Dict[Tuple[str, str], int] = {}
     seen_arcs = set()
     for index, arc in enumerate(arcs):
+        if not isinstance(arc, RouteArc):
+            raise ValueError(f"arcs[{index}] must be a RouteArc")
         key = (str(arc.upstream), str(arc.downstream))
         if key in seen_arcs:
             raise ValueError(f"duplicate route arc {key}")
@@ -187,7 +222,6 @@ def add_material_flow_model(
             coefficient * downstream_ub,
         )
         flow_var[key] = variable
-        # Exact route consumption requirement for every produced downstream batch.
         builder.eq(
             {
                 variable: 1.0,
@@ -198,25 +232,37 @@ def add_material_flow_model(
         upstream_compound = str(operations[key[0]].compound)
         _add(consumption_expr[upstream_compound], variable, 1.0)
 
-    # One shared balance per physical compound. Write it as
-    # consumption - production <= initial + external - ending_floor.
+    ending_inventory_var: Dict[str, int] = {}
     for compound in sorted(compounds):
-        expression: Dict[int, float] = {}
+        maximum_ending = (
+            initial[compound]
+            + external[compound]
+            + production_capacity_by_compound[compound]
+        )
+        if minimum_ending[compound] > maximum_ending + 1e-12:
+            raise ValueError(
+                f"minimum ending inventory for {compound!r} exceeds maximum possible supply"
+            )
+        ending = builder.var(
+            f"ending_inventory[{compound}]",
+            minimum_ending[compound],
+            maximum_ending,
+        )
+        ending_inventory_var[compound] = ending
+
+        expression: Dict[int, float] = {ending: 1.0}
         for variable, coefficient in consumption_expr[compound].items():
             _add(expression, variable, coefficient)
         for variable, coefficient in production_expr[compound].items():
             _add(expression, variable, -coefficient)
-        rhs = (
-            initial[compound]
-            + external[compound]
-            - minimum_ending[compound]
-        )
-        builder.le(expression, rhs)
+        builder.eq(expression, initial[compound] + external[compound])
 
     return MaterialFlowArtifacts(
         flow_var=flow_var,
+        ending_inventory_var=ending_inventory_var,
         consumption_expr_by_compound=consumption_expr,
         production_expr_by_compound=production_expr,
         pool_initial_inventory=initial,
+        pool_external_supply=external,
         pool_min_ending_inventory=minimum_ending,
     )
