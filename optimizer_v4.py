@@ -16,6 +16,11 @@ def write_outputs(result, out_dir: str | Path) -> None:
     schedule_columns = [
         "machine",
         "shift_index",
+        "shift_label",
+        "shift_mode",
+        "reporting_shift_labels",
+        "reporting_shift_modes",
+        "reporting_shift_count",
         "start_sec",
         "end_sec",
         "duration_sec",
