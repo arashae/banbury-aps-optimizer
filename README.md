@@ -45,7 +45,8 @@ The 2026-09-25 meeting feedback is captured in:
 - `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` — first complete constraint pass;
 - `docs/MODEL_FOUNDATION_DECISION_SHEET_FA.md` — decision matrix;
 - `docs/MEETING_FOLLOWUP_2026_09_25_FA.md` — feedback traceability;
-- `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — review decisions, implementation boundary and test evidence.
+- `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — review decisions, implementation boundary and test evidence;
+- `docs/RECOVERY_OBJECTIVE_V4_FA.md` — authoritative late-recovery semantics after code review.
 
 The reviewed foundation does **not** use compound alone as complete identity. It defines route-operation `r=(product,stage)` and the target joint quantity decision:
 
@@ -66,18 +67,20 @@ The review also separates the customer-service horizon from the scheduling/look-
 - stage-specific heavy-Master1 weighing release;
 - shift-overlap reporting;
 - pair-specific Big-M construction;
-- checkpoint shortage / recovery calculations.
+- checkpoint shortage / recovery reporting helpers.
 
 `banbury_aps/objective_policy_v4.py` implements the reviewed candidate/audit ordering:
 
 ```text
 service-horizon shortage
 -> shortage fairness
--> late-recovery area
+-> exact post-service shortage area (batch-seconds)
 -> production utility
 -> tardiness
 -> remaining operational/stability criteria
 ```
+
+The v4 recovery metric integrates the shortage curve continuously from `H_service` to `H_plan` using exact Final ready events (`end + age`). Recovery checkpoints remain reporting/possible MILP-linearization devices, but audit ranking does not lose timing information between checkpoints.
 
 `hierarchical_v3` semantics remain unchanged for reproducibility. The v4 module is **not yet wired as the default exact/search solver** and the runtime still uses fixed generated `q_j` rather than the target joint `Q[r,k,m]`. Do not claim the joint formulation or exact v4 as production-implemented until solver/validator migration is complete.
 
@@ -155,7 +158,7 @@ available_p = allocated_usable_final_equivalent_p
 shortage_p  = max(0, demand_p - available_p)
 ```
 
-The reviewed code also contains checkpoint-aware Final accounting via `scheduled_final_equivalents_by_checkpoint(...)`, which uses `ready_after_age_sec` (or `end + age`) to avoid crediting post-deadline Final as on-time service in the vNext/v4 contract.
+The reviewed code also contains checkpoint-aware Final accounting via `scheduled_final_equivalents_by_checkpoint(...)`, which uses `ready_after_age_sec` (or `end + age`) to avoid crediting post-deadline Final as on-time service in the vNext/v4 contract. Duplicate schedule rows cannot create extra checkpoint service credit.
 
 Shared positive Final inventory and non-unit Final-stage coefficients are supported by the current exact v5, heuristic service logic and independent audit. This does **not** mean shared inventory allocation itself is globally optimized.
 
@@ -204,6 +207,7 @@ python optimizer.py --plant plant.yaml --scenario scenario_template.yaml --out o
 
 - `docs/MODEL_FOUNDATION_DRAFT_FA.md` — reviewed next-model foundation;
 - `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` — reviewed constraint pass;
+- `docs/RECOVERY_OBJECTIVE_V4_FA.md` — exact late-recovery semantics;
 - `docs/MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` — decisions and evidence boundary;
 - `docs/MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` — comprehensive issue backlog;
 - `docs/CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` — current v2.5 lot/window semantics;
