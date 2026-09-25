@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from banbury_aps import load_yaml, solve_v4_heuristic
+
+
+def write_outputs(result, out_dir: str | Path) -> None:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    schedule_columns = [
+        "machine",
+        "shift_index",
+        "start_sec",
+        "end_sec",
+        "duration_sec",
+        "ready_after_age_sec",
+        "job_id",
+        "product",
+        "stage",
+        "compound",
+        "type",
+        "qty_batches",
+        "due_sec",
+        "tardiness_sec",
+        "source",
+        "fixed",
+    ]
+    with open(out / "schedule.csv", "w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.DictWriter(fh, fieldnames=schedule_columns)
+        writer.writeheader()
+        for row in result.schedule:
+            writer.writerow({key: row.get(key) for key in schedule_columns})
+
+    with open(out / "unscheduled.csv", "w", newline="", encoding="utf-8-sig") as fh:
+        columns = ["job_id", "product", "compound", "qty", "reason"]
+        writer = csv.DictWriter(fh, fieldnames=columns)
+        writer.writeheader()
+        for row in result.unscheduled:
+            writer.writerow({key: row.get(key) for key in columns})
+
+    payload = asdict(result)
+    payload["schedule"] = []
+    with open(out / "summary.json", "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+
+    with open(out / "validation.json", "w", encoding="utf-8") as fh:
+        json.dump(
+            result.kpis.get("validation", {}),
+            fh,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Banbury APS reviewed hierarchical-v4 heuristic runtime: separate "
+            "service/planning horizons and exact post-EOD recovery-area ranking"
+        )
+    )
+    parser.add_argument("--plant", default="plant.yaml")
+    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--out", default="outputs/v4")
+    parser.add_argument("--time-limit", type=float, default=None)
+    parser.add_argument("--candidates", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    args = parser.parse_args()
+
+    plant = load_yaml(args.plant)
+    scenario = load_yaml(args.scenario)
+    scenario["objective_mode"] = "hierarchical_v4"
+    if args.time_limit is not None:
+        scenario["solver_time_limit_sec"] = args.time_limit
+    if args.candidates is not None:
+        scenario["hierarchical_v4_candidates"] = args.candidates
+    if args.seed is not None:
+        scenario["heuristic_seed"] = args.seed
+
+    result = solve_v4_heuristic(plant, scenario)
+    write_outputs(result, args.out)
+    print(
+        json.dumps(
+            {
+                "status": result.status,
+                "success": result.success,
+                "solve_seconds": round(result.solve_seconds, 3),
+                "message": result.message,
+                "policy_objective_v4": result.kpis.get("policy_objective_v4"),
+                "v4_runtime": result.kpis.get("v4_runtime"),
+                "validation": result.kpis.get("validation"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
