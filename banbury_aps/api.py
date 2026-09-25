@@ -6,6 +6,7 @@ from .core import SolveResult, generate_jobs as _generate_jobs
 from .heuristic import heuristic_solve as _heuristic_solve
 from .heuristic_v4 import heuristic_solve_v4 as _heuristic_solve_v4
 from .local_search import improve_schedule as _improve_schedule
+from .local_search_v4 import improve_schedule_v4 as _improve_schedule_v4
 from .preflight import assert_valid_inputs
 from .lot_policy_validation import (
     assert_valid_lot_sizing_policy,
@@ -50,8 +51,8 @@ def _reject_hard_due_heuristic(scenario: Dict[str, Any], operation: str) -> None
     if bool(scenario.get("hard_due_dates", False)):
         raise ValueError(
             f"{operation} does not yet support hard_due_dates=true as a native "
-            "feasibility constraint. Use engine='milp' or engine='auto'; auto "
-            "routes hard-due scenarios to the exact MILP backend."
+            "feasibility constraint. Use engine='milp' or engine='auto' on a mode "
+            "whose exact backend implements the requested semantics."
         )
 
 
@@ -111,13 +112,24 @@ def _refresh_machine_kpis(
 def improve_schedule(
     plant: Dict[str, Any], scenario: Dict[str, Any], base: SolveResult
 ) -> SolveResult:
-    """Public local-search entry point with shared operational policy semantics."""
-    if _objective_mode(scenario) in _V4_MODES:
-        raise ValueError(
-            "improve_schedule does not yet have a native hierarchical_v4 "
-            "neighborhood. Use solve_v4_heuristic, whose constructive candidates "
-            "already use the v4 transition setup contract."
-        )
+    """Public local-search entry point with shared v3/v4 policy semantics."""
+    objective_mode = _objective_mode(scenario)
+    if objective_mode in _V4_MODES:
+        source = prepare_v4_runtime_scenario(plant, scenario)
+        prepared = prepare_operational_scenario(source)
+        _assert_public_inputs(plant, prepared)
+        assert_solver_rule_scope_supported(plant)
+        if bool(prepared.get("hard_due_dates", False)):
+            raise ValueError(
+                "hierarchical_v4 local search does not support hard_due_dates=true; "
+                "the matching exact v4/checkpoint backend is not implemented yet"
+            )
+        result = _improve_schedule_v4(plant, source, base)
+        _refresh_machine_kpis(result, plant, source)
+        if result.status == "HEURISTIC_V4_LOCAL_IMPROVED":
+            result.kpis["engine"] = "hierarchical_v4_local_search"
+        return result
+
     prepared = prepare_operational_scenario(scenario)
     _assert_public_inputs(plant, prepared)
     assert_solver_rule_scope_supported(plant)
