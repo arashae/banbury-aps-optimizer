@@ -1,319 +1,522 @@
-# پیش‌نویس پایه مدل ریاضی Banbury APS — برای تصمیم جلسه
+# پیش‌نویس پایه مدل ریاضی Banbury APS — بازنگری پس از جلسه
 
-> وضعیت: **Draft / Decision document**. این سند عمداً هنوز تابع هدف و همه محدودیت‌ها را نهایی نمی‌کند. هدف جلسه این است که ابتدا زبان مدل — مجموعه‌ها، اندیس‌ها، پارامترها و متغیرهای تصمیم — تثبیت شود و بعد objective/constraints روی همان قرارداد ساخته شوند.
-
-## 1. سؤال اصلی طراحی
-
-دو خانواده مدل ممکن است:
-
-1. **یک متغیر مقدارمحور با اندیس کامپاند × اولویت × ماشین**، مثلاً `Q[c,k,m]`؛
-2. **مدل operation/priority-slot با متغیرهای جدا ولی لینک‌شده**: مقدار، فعال بودن، ماشین، زمان، window و sequence.
-
-پیشنهاد این سند یک **فرم میانی و تمیز** است: مقدار تولید واقعاً روی `(operation, priority-slot, machine)` تصمیم گرفته شود، اما برای تصمیم‌های صفر/یک مثل فعال بودن priority و sequence همچنان binary مستقل داشته باشیم. حذف کامل binary assignment از نظر ریاضی مناسب نیست، چون setup، sequence، fixed cost و window selection به متغیر فعال‌سازی نیاز دارند.
+> وضعیت: **Draft / constraint-driven foundation**. این نسخه بعد از بازخورد جلسه 2026-09-25 بازنویسی شده است. اصل مهم این است که Sets / Parameters / Variables را دیگر جدا از constraints نهایی نکنیم؛ چون نوشتن محدودیت‌ها نشان داده چند مفهوم ضروری مثل route arcs، late-recovery، shift reporting و stage-specific preparation باید از همین ابتدا در زبان مدل باشند.
+>
+> محدودیت‌های دور اول در `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` نوشته شده‌اند.
 
 ---
 
-# 2. اصل مدل‌سازی پیشنهادی
+# 1. واحد پایه مدل
 
-## 2.1 چرا فقط `Q[c,k,m]` کافی نیست؟
+واحد پایه فقط compound نیست.
 
-اگر فقط بگوییم:
+```text
+r = (product f, stage s)
+```
 
-`Q[c,k,m] = تعداد batch کامپاند c در priority k روی ماشین m`
+است و `r` را **route-operation** می‌نامیم.
 
-چهار مشکل پیش می‌آید:
+مثلاً Master1، Master2 و Final stageهای متفاوت‌اند، حتی اگر بخشی از اطلاعات فنی آن‌ها با compound code مشترک یا قابل نگاشت باشد.
 
-- یک کامپاند ممکن است برای چند محصول/route مشترک باشد و due/aging/provenance متفاوت داشته باشد؛
-- setup و sequence به دانستن «priority فعال هست یا نیست» نیاز دارند؛
-- زمان شروع/پایان از مقدار batch به تنهایی معلوم نمی‌شود؛
-- inventory/route conservation باید بداند این مقدار برای کدام stage/product مصرف می‌شود.
+برای نیازهای مستقل نیز operationهای جدا تعریف می‌شوند:
 
-پس **compound به تنهایی هویت یک operation را کامل نمی‌کند**.
+```text
+DIRECT:c
+REWORK:c
+```
 
-## 2.2 واحد پایه پیشنهادی
+هر operation به یک compound نگاشت می‌شود:
 
-واحد پایه را `route-operation` می‌گیریم:
+```text
+comp_r in C
+```
 
-`r = (product p, stage s)`
+### چرا `Q[c,k,m]` به تنهایی کافی نیست؟
 
-و برای نیازهای مستقل:
+چون compound-only identity اطلاعات زیر را از دست می‌دهد:
 
-- `DIRECT:c`
-- `REWORK:c`
+- product / route؛
+- stage (Master1 / Master2 / Final)؛
+- due/service target؛
+- aging و predecessor؛
+- provenance در shared inventory؛
+- distinction بین demand-driven و direct/rework.
 
-نیز operation مستقل تعریف می‌کنیم.
+پس پیشنهاد پایه همچنان این است:
 
-هر operation یک compound مشخص دارد:
+```text
+Q[r,k,m]
+```
 
-`c(r)`.
-
-برای هر operation تعداد محدودی **priority slot** از قبل تعریف می‌شود، اما اینکه slot فعال شود و چند batch بگیرد تصمیم مدل است.
+نه `Q[c,k,m]`.
 
 ---
 
-# 3. Sets
+# 2. Sets
 
-| نماد | تعریف | دلیل وجود |
+| نماد | تعریف | نقش |
 |---|---|---|
-| `M` | مجموعه Mixerها، فعلاً `{A,B,C}` | assignment و capacity |
-| `C` | مجموعه compoundها | processing/setup/inventory |
-| `P` | مجموعه محصولات نهایی دارای demand | service و route |
-| `S_p` | مجموعه stageهای route محصول `p` | multi-stage flow |
-| `R` | مجموعه operationها؛ routed + direct + rework | هویت دقیق کاری که باید تولید شود |
-| `K_r` | مجموعه candidate priority-slotهای operation `r` | variable lot sizing بدون ساخت job قطعی قبل از solve |
-| `W_m` | مجموعه availability blockهای پیوسته ماشین `m` بعد از downtime | continuous-time calendar |
-| `H` | مجموعه demand checkpoints | فعلاً می‌تواند فقط end-of-horizon باشد؛ بعداً time-phased service |
-| `TIER_mw` | tierهای extension مجاز برای nominal capacity block در صورت نیاز | overtime/extension pricing |
+| `M` | mixerها `{A,B,C}` | assignment/capacity |
+| `C` | compound codes | processing/setup |
+| `F` | محصولات Final دارای demand | customer service |
+| `S_f` | stageهای route محصول `f` | Master1/Master2/Final/... |
+| `R` | operationها | هویت کامل تولید |
+| `K_r` | candidate priority slots | variable lot sizing |
+| `W_m` | availability blocks واقعی mixer | downtime/calendar |
+| `A^R` | route arcs `(u,v)` | predecessor / material flow |
+| `H` | service checkpoints | on-time service |
+| `H+` | checkpoints بعد از due | late recovery |
+| `V` | shift/reporting intervals | خروجی شیفت |
+| `L^0` | initial WIP/inventory lots | replanning/provenance |
 
-### نکته مهم درباره `K_r`
+## 2.1 Priority slot چیست؟
 
-`k` **شماره توالی واقعی روی ماشین نیست**. فقط slot کاندید برای ساخت یک priority/lot است. ترتیب واقعی با start time و sequence variables تعیین می‌شود. این تفکیک جلوی قاطی شدن «priority identity» و «machine position» را می‌گیرد.
+`k in K_r` یک **lot identity کاندید** است، نه position واقعی روی timeline ماشین.
+
+ترتیب واقعی با start/end و sequence variables تعیین می‌شود.
+
+این تفکیک لازم است؛ چون اگر `k` همزمان lot identity و machine position باشد، assignment و setup و route precedence بی‌دلیل درهم می‌شوند.
 
 ---
 
-# 4. Indices
+# 3. Route graph و predecessor
 
-| اندیس | روی چه مجموعه‌ای | معنی |
+یکی از اصلاحات اصلی جلسه این است که predecessor relation باید explicit باشد.
+
+تعریف می‌کنیم:
+
+```text
+A^R subset of R x R
+```
+
+اگر `(u,v) in A^R`، operation `u` یکی از upstream requirements operation `v` است.
+
+این set می‌تواند از route/BOM داده کارخانه ساخته شود؛ ولی در قرارداد ریاضی باید صریح وجود داشته باشد.
+
+### چرا flow constraint بدون predecessor set کافی نیست؟
+
+چون constraint باید بداند کدام upstream اجازه دارد کدام downstream را تغذیه کند. این اطلاعات در خود inventory balance ظاهر نمی‌شود مگر با یک mapping یا arc set.
+
+---
+
+# 4. Parameters — Process / Plant
+
+| نماد | تعریف | واحد |
 |---|---|---|
-| `m` | `M` | ماشین |
-| `c` | `C` | کامپاند |
-| `p` | `P` | محصول نهایی |
-| `s` | `S_p` | stage مسیر محصول |
-| `r` | `R` | operation |
-| `k` | `K_r` | candidate priority slot |
-| `w` | `W_m` | availability block |
-| `h` | `H` | demand checkpoint |
-| `i,j` | priority/operation-slotهای فعال | sequence predecessor/successor |
+| `comp_r` | compound operation `r` | id |
+| `stage_r` | stage operation | id |
+| `elig_rm` | مجاز بودن `r` روی `m` | 0/1 |
+| `t_rm` | mix time هر batch | sec/batch |
+| `g_rm` | inter-batch gap | sec |
+| `fixed_rm` | fixed preparation/cleaning داخل priority | sec |
+| `setup_rr'm` | setup از operation/compound `r` به `r'` روی mixer `m` | sec |
+| `age_r` | minimum aging/lag پس از operation | sec |
+| `L_rm` | minimum batches در priority فعال | batch |
+| `U_rm` | maximum batches | batch |
+| `release_r` | earliest feasible release | sec |
+
+اگر process data setup فقط compound-level باشد:
+
+```text
+setup_rr'm = setup_[comp_r, comp_r', m]
+```
+
+ولی مدل نباید آن را به یک `setup_m` ثابت ساده کند، چون feedback جلسه احتمال transition-dependent بودن را مطرح کرده است.
 
 ---
 
-# 5. Parameters — Plant / Process
+# 5. ضریب تبدیل — تعریف اصلاح‌شده
 
-| نماد پیشنهادی | تعریف | واحد |
-|---|---|---|
-| `comp_r` | compound متناظر operation `r` | id |
-| `elig_cm` | آیا compound `c` روی machine `m` مجاز است؟ | 0/1 |
-| `t_cm` | mix time هر batch از `c` روی `m` | sec/batch |
-| `g_c` | فاصله بین batchهای یک priority از `c` | sec |
-| `f_cm` | زمان ثابت embedded cleaning/prepare برای priority در صورت وجود | sec |
-| `setup_cc'm` | setup بین دو priority متوالی از compoundهای `c,c'` روی `m` | sec |
-| `age_r` | aging/lag بعد از operation `r` | sec |
-| `gamma_r` | route-stage coefficient در final-equivalent flow | batch-equivalent |
-| `L_r` | حداقل batch مجاز در priority فعال operation `r` | batch |
-| `U_r` | حداکثر batch مجاز | batch |
-| `release_r` | earliest material/weighing release | sec |
-| `a_mw,b_mw` | ابتدا/انتهای availability block پیوسته | sec |
+پارامتر «نرخ تبدیل c1 به c2» بدون واحد دقیق مبهم است.
 
----
+برای هر route arc `(u,v)` تعریف می‌کنیم:
 
-# 6. Parameters — Demand / Inventory / State
+```text
+a_uv = physical batches of upstream u required per one physical batch of downstream v
+```
 
-| نماد پیشنهادی | تعریف |
-|---|---|
-| `D_ph` | cumulative demand محصول `p` تا checkpoint `h` |
-| `due_ph` | زمان checkpoint/due |
-| `I_c^0` | usable inventory ابتدای افق برای compound `c` |
-| `WIP_l^0` | WIP lotهای موجود با quantity/age/QC/provenance |
-| `prio_p` | business priority محصول، اگر واقعاً در policy تأیید شود |
-| `baseline_i` | machine/start/quantity برنامه منتشرشده قبلی |
-| `freeze_end` | انتهای freeze horizon |
-| `downtime_m` | intervalهای unavailable ماشین |
-| `cap_resource` | ظرفیت منابع جانبی در صورت ورود weighing/pallet/operator/QC |
+واحد:
 
-### نکته
+```text
+batch_u / batch_v
+```
 
-`I_c^0` نباید برای shared inventory با یک preprocessing order قطعی مصرف شود اگر نسخه نهایی مدل joint allocation را می‌پذیرد. تخصیص موجودی مشترک بهتر است decision model باشد.
+مثلاً اگر 1 batch M2 به 1.20 batch M1 نیاز داشته باشد:
+
+```text
+a_M1,M2 = 1.20
+```
+
+این convention باید در input contract و presentation ثابت باشد.
 
 ---
 
-# 7. متغیرهای تصمیم پیشنهادی
+# 6. Demand فقط Final است
 
-## 7.1 متغیر اصلی مقدار — نزدیک به پیشنهاد جلسه
+ورودی customer demand برای Finalهاست:
 
-`Q[r,k,m] ∈ Z_+`
+```text
+D_fh
+```
 
-تعداد batch operation `r` در candidate priority `k` که روی machine `m` تولید می‌شود.
+و Master1/Master2 demand مستقل مصنوعی نمی‌گیرند.
 
-این متغیر **quantity + machine index** را یکجا دارد.
+نیاز upstream از دو چیز تولید می‌شود:
 
-مثال:
+1. Final demand؛
+2. route flow constraints با coefficientهای `a_uv`.
 
-`Q[(HTU,Final), 2, B] = 8`
-
-یعنی priority-slot دوم Final مربوط به HTU روی B، هشت batch دارد.
-
-## 7.2 Binary activation/assignment
-
-`X[r,k,m] ∈ {0,1}`
-
-آیا همان priority روی ماشین `m` فعال است؟
-
-لینک اصلی:
-
-`L_r X[r,k,m] <= Q[r,k,m] <= U_r X[r,k,m]`
-
-و:
-
-`sum_m X[r,k,m] <= 1`
-
-پس یک priority روی حداکثر یک ماشین اجرا می‌شود.
-
-### چرا `X` لازم است اگر `Q` داریم؟
-
-چون setup/sequence/window/fixed cost نیاز به binary دارند. اینکه `Q>0` را مستقیم در MILP شرط منطقی کنیم، خودش نهایتاً به همین binary تبدیل می‌شود.
-
-## 7.3 فعال بودن priority بدون وابستگی به ماشین
-
-می‌توان تعریف کمکی داشت:
-
-`Y[r,k] = sum_m X[r,k,m]`
-
-که یا explicit binary باشد یا expression.
-
-برای حذف symmetry:
-
-`Y[r,k+1] <= Y[r,k]`
-
-یعنی slot 3 بدون slot 1 و 2 فعال نشود.
-
-## 7.4 Start / End
-
-`S[r,k] >= 0`
-
-`E[r,k] >= 0`
-
-زمان شروع/پایان priority فعال.
-
-مدت زمان به quantity وابسته می‌شود. برای machine `m`:
-
-`duration = t_cm * Q + g_c*(Q-X) + f_cm*X`
-
-که کاملاً خطی است:
-
-`duration = (t_cm+g_c) Q + (f_cm-g_c) X`
-
-پس variable lot sizing با continuous-time MILP سازگار است.
-
-## 7.5 Window selection
-
-`Z[r,k,m,w] ∈ {0,1}`
-
-اگر priority `(r,k)` روی `m` در availability block `w` اجرا شود.
-
-این variable فقط برای blockهای واقعیِ جداشده با downtime/gap لازم است؛ مرز shiftهای touching نباید بی‌دلیل job را قطع کند.
-
-## 7.6 Sequence
-
-`A[i,j,m] ∈ {0,1}`
-
-اگر priority `i` بلافاصله قبل از priority `j` روی machine `m` باشد.
-
-این متغیر برای setup sequence-dependent لازم است و از `Q` قابل حذف نیست.
-
-## 7.7 Shared inventory allocation / material flow
-
-حداقل دو گزینه برای نسخه joint:
-
-### گزینه A — allocation variable
-
-`INV_USE[p,c] >= 0`
-
-مقدار موجودی shared compound `c` که به route محصول `p` تخصیص می‌یابد.
-
-`sum_p INV_USE[p,c] <= I_c^0`
-
-### گزینه B — explicit flow
-
-`F[r -> r'] >= 0`
-
-جریان final-equivalent از stage بالادست به پایین‌دست. این دقیق‌تر است و برای WIP/provenance مناسب‌تر، ولی مدل بزرگ‌تر می‌شود.
-
-پیشنهاد اولیه: **A برای نسخه صنعتی اول، B وقتی WIP lot-level و storage وارد شد.**
-
-## 7.8 Shortage / service
-
-`SHORT[p,h] >= 0`
-
-کمبود cumulative محصول `p` تا checkpoint `h`.
-
-این بهتر از یک shortage فقط در انتهای روز است، چون service را به زمان تحویل وصل می‌کند.
-
-## 7.9 Replanning stability
-
-متغیرهای کمکی برای:
-
-- machine change؛
-- absolute start deviation؛
-- cancellation/addition of previously planned flexible priorities.
-
-Frozen/in-progress work باید hard state باشد، نه فقط penalty.
+این طراحی بهتر از ساختن demand قراردادی برای intermediateهاست، چون اگر Final امروز به موقع نرسد، مدل همچنان می‌تواند upstream لازم را برای تکمیل زودتر در look-ahead تولید کند، بدون اینکه intermediate را به هدف مستقل تبدیل کنیم.
 
 ---
 
-# 8. پیشنهاد نهایی برای جلسه
+# 7. دو افق: Service در برابر Planning
 
-## چیزی که پیشنهاد می‌کنیم قطعی شود
+بازخورد جلسه نشان داد یک افق واحد 24 ساعته کافی نیست.
 
-**Primary quantity decision:**
+## Service horizon
 
-`Q[r,k,m]`
+```text
+H_service
+```
 
-نه صرفاً `Q[c,k,m]`.
+جایی که تعهد اصلی امروز سنجیده می‌شود؛ مثلاً 24 ساعت.
 
-چون `r` مشخص می‌کند این compound متعلق به کدام product/stage/direct/rework است و route/due/aging گم نمی‌شود.
+## Planning/look-ahead horizon
 
-در کنار آن حداقل این variables لازم‌اند:
+```text
+H_plan >= H_service
+```
 
-- `X[r,k,m]` — activation/assignment؛
-- `S[r,k], E[r,k]` — زمان؛
-- `Z[r,k,m,w]` — availability block؛
-- `A[i,j,m]` — sequence؛
-- `INV_USE[p,c]` یا flow equivalent — shared inventory؛
-- `SHORT[p,h]` — shortage.
+جایی که schedule اجازه ادامه دارد؛ مثلاً 32 ساعت.
 
-یعنی نگرانی «چند متغیر جدا سخت لینک می‌شوند» درست است، ولی راه‌حل حذف آن‌ها نیست؛ راه‌حل این است که **یک هویت واحد `(r,k)`** داشته باشیم و همه variables به همان هویت وصل شوند.
+پس اگر محصول تا 24h قابل تحویل نباشد، shortage پایان روز صفرسازی نمی‌شود؛ اما مدل می‌تواند route آن را بعد از 24h ادامه دهد و دیرکرد جبرانی را کم کند.
 
----
-
-# 9. سه رویکرد برای تصمیم جلسه
-
-| رویکرد | مزیت | مشکل | پیشنهاد |
-|---|---|---|---|
-| فقط `Q[c,k,m]` | ساده در نگاه اول | route provenance، due، sequence، setup و shared compound مبهم | رد برای مدل کامل |
-| jobهای از قبل fixed + assignment/start | ساده‌تر و فعلاً پیاده‌سازی شده | lot size قبل solve قفل می‌شود و false infeasibility ممکن است | baseline فعلی، نه مقصد نهایی |
-| `Q[r,k,m] + X + S/E + Z + A` | quantity و machine joint، route-safe، variable lot size واقعی | MILP بزرگ‌تر ولی ساختار استاندارد و قابل دفاع | **پیشنهاد نهایی** |
+این distinction باید از همین پایه مدل وجود داشته باشد.
 
 ---
 
-# 10. مواردی که جلسه باید صریحاً تصمیم بگیرد
+# 8. Demand checkpoints و late recovery
 
-1. آیا `priority` یک **lot identity** است یا یک **position/order number**؟ پیشنهاد: lot identity؛ sequence جدا.
-2. آیا min/max batch برای هر compound ثابت است یا machine-dependent هم می‌تواند باشد؟
-3. آیا یک priority می‌تواند split بین دو mixer شود؟ پیشنهاد: **خیر**؛ هر priority یک mixer.
-4. آیا demand فقط end-of-day است یا checkpointهای داخل روز داریم؟
-5. shared inventory را policy-based تخصیص دهیم یا joint decision؟ پیشنهاد: joint.
-6. WIP را lot-level وارد کنیم یا aggregate؟ پیشنهاد برای production: lot-level.
-7. shift extension را بر اساس usage واقعی continuous calendar قیمت‌گذاری کنیم یا nominal-shift ownership؟ پیشنهاد: usage واقعی.
-8. آیا surplus قبل از tardiness اهمیت دارد؟ این باید بعد از تثبیت variables در جلسه objective جدا تصمیم‌گیری شود.
+`H` مجموعه checkpointهای service است.
+
+می‌تواند فعلاً فقط EOD داشته باشد یا چند checkpoint داخل روز.
+
+`H+` recovery checkpoints بعد از due اصلی است؛ مثلاً:
+
+```text
+24h, 26h, 28h, 30h, 32h
+```
+
+برای checkpointهای بعد از EOD، demand امروز ثابت نگه داشته می‌شود تا مدل معلوم کند shortage چه زمانی جبران می‌شود.
+
+متغیر اصلی:
+
+```text
+SHORT[f,h] >= 0
+```
+
+و معیار جدید قابل استفاده در objective:
+
+```text
+RECOVERY_AREA = sum_f sum_{h in H+} Delta_h * SHORT[f,h]
+```
+
+است.
+
+این دقیقاً تمایز بین دو schedule را می‌گیرد که هر دو در 24h یک کمبود دارند ولی یکی آن را دو ساعت زودتر جبران می‌کند.
 
 ---
 
-# 11. چیزهایی که فعلاً نباید قاطی این جلسه شوند
+# 9. Inventory / WIP parameters
 
-تا وقتی Sets/Indices/Parameters/Variables freeze نشده‌اند، نهایی‌کردن این موارد زود است:
+نسخه ساده:
 
-- ترتیب دقیق 13 سطح objective؛
-- وزن/utility surplus؛
-- exact form همه soft constraints؛
-- انتخاب نهایی MILP vs CP-SAT vs hybrid برای production؛
-- RL/simulator reward.
+```text
+I_c^0
+```
 
-اما variables باید طوری انتخاب شوند که بعداً این‌ها را بدون بازنویسی هسته مدل پشتیبانی کنند.
+برای usable aggregate inventory.
+
+نسخه production-grade بهتر:
+
+```text
+L^0 = initial inventory/WIP lots
+qty_l^0
+ready_l^0
+comp_l
+prov_l
+```
+
+تا aging/QC/provenance و shared consumption دقیق‌تر باشند.
+
+Shared inventory نباید قبل از solve با ترتیب deterministic به productها قفل شود؛ در مقصد نهایی allocation باید endogenous باشد.
 
 ---
 
-# 12. تعریف کوتاه قابل دفاع در جلسه
+# 10. Weighing / preparation — اصلاح stage-specific
 
-اگر پرسیده شد «پس متغیر اصلی شما چیست؟»:
+بازخورد جلسه:
 
-> متغیر اصلی مقدار، `Q[r,k,m]` است: تعداد batch از operation مشخصِ یک route در priority-slot `k` روی mixer `m`. برای اینکه این مقدار در یک MILP پیوسته‌زمانی قابل schedule و sequence باشد، binary فعال‌سازی `X`، زمان‌های `S/E` و sequence variable نیز لازم‌اند. بنابراین quantity و machine را joint می‌کنیم، ولی تصمیم‌های منطقی/زمانی را مصنوعی داخل یک متغیر واحد پنهان نمی‌کنیم.
+- heavy compound در replanning ممکن است 2 ساعت weighing lead بخواهد؛
+- این lead برای **Master1** است؛
+- Master2 از Master1 آماده استفاده می‌کند و نباید همان lead را دوباره بگیرد.
+
+پس:
+
+```text
+weigh_lead_r = 7200   if heavy(r)=1 and stage_r=Master1 and weighing_not_done
+weigh_lead_r = 0      otherwise
+```
+
+و earliest release از state واقعی ساخته می‌شود.
+
+اگر weighing واقعاً capacity-limited باشد، بعداً resource constraint مستقل لازم است؛ در foundation فعلی release-time abstraction قابل قبول است.
+
+---
+
+# 11. Calendar / downtime / shift
+
+Availability باید interval-based باشد:
+
+```text
+[a_mw, b_mw]
+```
+
+نه فقط «ماشین امروز 20 ساعت در دسترس است».
+
+Downtime بین intervalها hard unavailable است.
+
+## Shift
+
+Production variable را shift-indexed نمی‌کنیم، چون continuous start/end زمان دقیق را می‌دهد.
+
+اما shift set `V` را برای:
+
+- reporting؛
+- mapping output؛
+- overtime/extension accounting؛
+- و در صورت نیاز model-selected shift mode
+
+نگه می‌داریم.
+
+اگر شرکت از APS بخواهد بین normal/overlap/cooperation mode انتخاب کند، آن تصمیم با binary مستقل وارد می‌شود؛ نه با اضافه‌کردن shift index به `Q`.
+
+---
+
+# 12. Decision Variables
+
+## 12.1 Quantity / assignment
+
+```text
+Q[r,k,m] in Z_+
+X[r,k,m] in {0,1}
+Y[r,k] in {0,1}
+```
+
+- `Q`: چقدر تولید؟
+- `X`: روی کدام mixer و آیا فعال؟
+- `Y`: آیا priority وجود دارد؟
+
+روابط پایه:
+
+```text
+L_rm X[r,k,m] <= Q[r,k,m] <= U_rm X[r,k,m]
+sum_m X[r,k,m] = Y[r,k]
+Y[r,k+1] <= Y[r,k]
+```
+
+## 12.2 Start / End
+
+```text
+S[r,k] >= 0
+E[r,k] >= 0
+```
+
+Machine index لازم نیست چون assignment یکتا است.
+
+## 12.3 Availability block
+
+```text
+Z[r,k,m,w] in {0,1}
+```
+
+## 12.4 Sequence
+
+```text
+A[i,j,m] in {0,1}
+```
+
+اگر priority `i` بلافاصله قبل از `j` روی `m` باشد.
+
+## 12.5 Material flow
+
+```text
+F[i,j] >= 0
+G[i,j] in {0,1}
+IUSE[l,j] >= 0
+```
+
+`F` مقدار upstream material منتقل‌شده به downstream lot است و `G` timing/precedence آن link را فعال می‌کند.
+
+## 12.6 Service checkpoint completion
+
+```text
+B[r,k,h] in {0,1}
+V[r,k,h] >= 0
+SHORT[f,h] >= 0
+```
+
+برای محاسبه output واقعی تکمیل‌شده تا هر checkpoint.
+
+---
+
+# 13. Duration با variable quantity
+
+Duration همچنان linear است:
+
+```text
+E[r,k] - S[r,k]
+ = sum_m ((t_rm + g_rm) Q[r,k,m]
+        + (fixed_rm - g_rm) X[r,k,m])
+```
+
+پس variable lot sizing به‌خودی‌خود formulation را nonlinear نمی‌کند.
+
+---
+
+# 14. Material-flow contract
+
+برای arc `(u,v) in A^R` و downstream priority `j=(v,k)`:
+
+```text
+sum_i F[i,j] + sum_l IUSE[l,j]
+ = a_uv * quantity(j)
+```
+
+و برای upstream priority `i`:
+
+```text
+sum_j F[i,j] <= quantity(i)
+```
+
+اگر `F[i,j] > 0`، timing باید آماده‌بودن material را رعایت کند:
+
+```text
+S_j >= E_i + age_u
+```
+
+با binary `G[i,j]` و Big-M محدود.
+
+این structure هم predecessor را روشن می‌کند، هم shared inventory را، هم orphan upstream production را کاهش می‌دهد.
+
+---
+
+# 15. Setup contract
+
+setup باید حداقل pair-dependent باشد:
+
+```text
+setup[i,j,m] = setup[comp_i, comp_j, m]
+```
+
+و constraint sequence:
+
+```text
+S_j >= E_i + setup[i,j,m] - M_seq[i,j,m](1-A[i,j,m])
+```
+
+اگر داده کارخانه نشان دهد heavy/class/stage نیز مؤثر است، mapping را دقیق‌تر می‌کنیم.
+
+---
+
+# 16. Big-M contract
+
+استفاده از `inf` یا یک Big-M global بسیار بزرگ ممنوع است.
+
+برای sequence:
+
+```text
+M_seq[i,j,m] = UB(E_i) + setup[i,j,m] - LB(S_j)
+```
+
+برای route precedence:
+
+```text
+M_flow[i,j] = UB(E_i) + age_i - LB(S_j)
+```
+
+Bounds از release، availability، route lags و `H_plan` ساخته می‌شوند.
+
+این هم numerics را بهتر می‌کند و هم branch-and-bound را کوچک‌تر.
+
+---
+
+# 17. Replanning state
+
+در replanning باید stateها جدا باشند:
+
+- completed؛
+- running؛
+- frozen؛
+- flexible baseline.
+
+برای running work لازم است حداقل:
+
+```text
+machine
+qty_done
+qty_remaining
+remaining_time
+```
+
+ثبت شود.
+
+Completed production باید به inventory/WIP state تبدیل شود، نه اینکه دوباره future job فرض شود.
+
+---
+
+# 18. چیزی که از solution باید قابل استخراج باشد
+
+برای هر priority:
+
+```text
+product
+stage
+compound
+quantity
+mixer
+start
+end
+shift/reporting interval
+setup predecessor
+setup duration
+aging-ready time
+material source/provenance
+on-time/late status
+recovery checkpoint
+replanning deviation flags
+```
+
+پس حتی بدون shift index روی `Q`، خروجی کارخانه دقیقاً می‌تواند بگوید چه compoundی، چه زمانی، روی کدام mixer و در کدام شیفت تولید شود.
+
+---
+
+# 19. مواردی که هنوز تصمیم می‌خواهند
+
+1. `H_plan` واقعی چند ساعت باشد؟
+2. آیا aging از پایان کل priority است یا batch-level؟
+3. آیا downstream می‌تواند upstream را قبل از completion کامل priority مصرف کند؟
+4. setup دقیقاً pair-dependent است یا class/stage هم اثر دارد؟
+5. coefficient `a_uv` از چه منبعی و با چه unit/rounding rule می‌آید؟
+6. shift mode انتخاب model است یا فقط report؟
+7. weighing یک release lead ساده است یا resource ظرفیت‌دار؟
+8. recovery objective نسبت به fairness و surplus utility کجا قرار گیرد؟
+
+---
+
+# 20. تعریف کوتاه قابل دفاع
+
+> متغیر مقدار اصلی مدل `Q[r,k,m]` است؛ `r=(product,stage)` هویت route operation را نگه می‌دارد. Priority یک lot identity است، نه شماره ترتیب ماشین. Sequence و setup با predecessor واقعی مدل می‌شوند؛ route با arcهای صریح `A^R` و material flow نگه داشته می‌شود؛ تقاضا فقط Final است؛ service در افق اصلی سنجیده می‌شود ولی schedule می‌تواند در look-ahead ادامه یابد تا کمبودهای بعد از موعد را هرچه زودتر جبران کند. Shift از زمان‌بندی استخراج می‌شود مگر اینکه انتخاب نوع shift خودش تصمیم APS باشد.
+
+مرجع constraint phase: `docs/MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`.
