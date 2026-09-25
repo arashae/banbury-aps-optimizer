@@ -7,6 +7,7 @@ from .swap_search import improve_pair_swaps
 from .preflight import validate_inputs as _validate_inputs
 from .lot_policy_validation import validate_lot_sizing_policy
 from .preprocess import effective_shifts, frozen_job_specs, normalized_scenario
+from .v4_runtime import prepare_v4_runtime_scenario, solve_v4_heuristic
 
 
 def validate_inputs(plant, scenario):
@@ -51,6 +52,8 @@ __all__ = [
     "eligible_machines",
     "lot_limit",
     "solve",
+    "solve_v4_heuristic",
+    "prepare_v4_runtime_scenario",
     "heuristic_solve",
     "improve_schedule",
     "improve_pair_swaps",
