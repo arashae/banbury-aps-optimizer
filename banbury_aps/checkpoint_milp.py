@@ -86,6 +86,7 @@ def add_checkpoint_service_model(
     jobs: Sequence[Any],
     jobs_by_id: Mapping[str, Any],
     present: Mapping[int, int],
+    missing: Mapping[int, int] | None,
     end: Mapping[int, int],
     end_ub: Mapping[int, float],
     plant: Mapping[str, Any],
@@ -95,13 +96,16 @@ def add_checkpoint_service_model(
     recovery_checkpoints_sec: Sequence[int],
     epsilon_sec: float = 1.0,
 ) -> CheckpointMilpArtifacts:
-    """Add exact-by-checkpoint Final completion and shortage variables.
+    """Add exact-by-checkpoint service variables for the transitional v6 MILP.
 
-    This helper is intentionally solver-agnostic except for the small Builder API
-    already used by MILP v4/v5: ``var``, ``le``, ``ge`` and ``eq``. It does not
-    claim exact continuous recovery-area optimization; it creates exact checkpoint
-    service variables plus right/left Riemann recovery expressions whose gap can be
-    audited against the event-based continuous v4 policy.
+    Final-product service is checkpoint-aware. Direct and line-rework shortages keep
+    the existing v4 contract: their generated lot ``missing`` variables contribute to
+    the EOD total-service stage, but they are not part of Final recovery-area/fairness.
+
+    The helper is solver-agnostic except for the small Builder API used by MILP v4/v5:
+    ``var``, ``le``, ``ge`` and ``eq``. It creates exact checkpoint completion and
+    shortage variables plus right/left recovery expressions; it does not claim exact
+    continuous event-time recovery optimization.
     """
     checkpoints = _ordered_checkpoints(
         service_horizon_sec=service_horizon_sec,
@@ -144,7 +148,6 @@ def add_checkpoint_service_model(
                     integer=True,
                 )
                 completion_by[i, h_index] = variable
-                # Completion is impossible when the lot is absent.
                 builder.le({variable: 1.0, present[i]: -1.0}, 0.0)
 
                 # B=1 => end+age <= checkpoint.
@@ -157,12 +160,7 @@ def add_checkpoint_service_model(
                     float(checkpoint) - age + late_m,
                 )
 
-                # Canonical reverse implication for integer-second semantics:
                 # present=1 and B=0 => end+age >= checkpoint + epsilon.
-                #
-                # end >= T - M*B - M*(1-present)
-                #     = T - M*B - M + M*present
-                # => end + M*B - M*present >= T - M
                 threshold = float(checkpoint) + epsilon - age
                 early_m = max(1.0, threshold)
                 builder.ge(
@@ -197,7 +195,6 @@ def add_checkpoint_service_model(
             for i in final_jobs.get(product, []):
                 equiv = float(getattr(jobs[i], "qty", 0) or 0) / coefficient
                 _add_term(expr, completion_by[i, h_index], equiv)
-            # SHORT >= D - inventory - completed_final_equiv.
             builder.ge(expr, float(quantity) - inventory)
 
             if h_index == 0:
@@ -211,7 +208,6 @@ def add_checkpoint_service_model(
                 )
 
             if h_index > 0:
-                # Physical service accumulation is monotone, so shortage cannot rise.
                 builder.le(
                     {
                         short: 1.0,
@@ -219,6 +215,23 @@ def add_checkpoint_service_model(
                     },
                     0.0,
                 )
+
+    # Match objective_policy_v4._service_at_checkpoint: direct and line-rework
+    # missing quantities participate in EOD total service shortage only.
+    if missing is not None:
+        for i, job in enumerate(jobs):
+            if str(getattr(job, "source", "")) not in {"direct", "line_rework"}:
+                continue
+            variable = missing.get(i)
+            if variable is None:
+                raise ValueError(
+                    f"missing variable is required for service-facing job {getattr(job, 'id', i)}"
+                )
+            _add_term(
+                eod_shortage_expr,
+                variable,
+                float(getattr(job, "qty", 0) or 0),
+            )
 
     recovery_right_expr: Dict[int, float] = {}
     recovery_left_expr: Dict[int, float] = {}
