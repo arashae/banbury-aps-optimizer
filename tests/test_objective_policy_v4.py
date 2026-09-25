@@ -48,17 +48,25 @@ def _case(ready_after_age_sec):
             "tardiness_sec": max(0, ready_after_age_sec - 86400),
         }
     ]
-    return hierarchical_objective_v4(
-        schedule, [], jobs, plant, scenario
-    )
+    return hierarchical_objective_v4(schedule, [], jobs, plant, scenario)
 
 
 def test_same_eod_shortage_but_earlier_recovery_is_ranked_better():
-    early = _case(90000)
-    late = _case(100000)
+    # Both completions happen before the first reporting checkpoint (93600), so a
+    # checkpoint-only metric would see both as fully recovered there. The exact
+    # batch-second recovery area must still distinguish their actual lateness.
+    early = _case(88000)
+    late = _case(92000)
 
     assert early.key[0] == late.key[0] == 10.0
     assert early.key[1] == late.key[1] == 1.0
+    assert early.key[2] == 10.0 * (88000 - 86400)
+    assert late.key[2] == 10.0 * (92000 - 86400)
     assert early.key[2] < late.key[2]
     assert early.metrics["objective_mode"] == "hierarchical_v4"
-    assert late.metrics["recovery_area_batch_seconds"] > 0
+
+
+def test_unrecovered_shortage_is_carried_to_planning_horizon():
+    audit = _case(120000)  # beyond the 115200 planning horizon
+    assert audit.key[0] == 10.0
+    assert audit.key[2] == 10.0 * (115200 - 86400)
