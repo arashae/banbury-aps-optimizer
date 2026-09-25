@@ -35,7 +35,7 @@ def _nonnegative_int(value: Any, field: str) -> int:
         raise ValueError(f"{field} must be a non-negative integer")
     try:
         parsed = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{field} must be numeric") from exc
     if not isfinite(parsed) or parsed < 0 or abs(parsed - round(parsed)) > 1e-9:
         raise ValueError(f"{field} must be a non-negative integer")
@@ -43,9 +43,11 @@ def _nonnegative_int(value: Any, field: str) -> int:
 
 
 def _positive_float(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be finite and > 0")
     try:
         parsed = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{field} must be numeric") from exc
     if not isfinite(parsed) or parsed <= 0:
         raise ValueError(f"{field} must be finite and > 0")
@@ -53,12 +55,7 @@ def _positive_float(value: Any, field: str) -> float:
 
 
 def resolve_horizon_policy(scenario: Mapping[str, Any]) -> HorizonPolicy:
-    """Resolve service vs planning horizons without changing legacy semantics.
-
-    Legacy scenarios with only ``horizon_sec`` use the same value for both horizons.
-    A longer planning horizon is enabled only when explicitly configured.
-    Recovery checkpoints are also explicit: no arbitrary cadence is invented.
-    """
+    """Resolve customer-service and planning horizons without changing legacy use."""
     legacy = _nonnegative_int(scenario.get("horizon_sec", 0), "horizon_sec")
     service = _nonnegative_int(
         scenario.get("service_horizon_sec", legacy), "service_horizon_sec"
@@ -94,9 +91,14 @@ def build_route_graph(
 ) -> tuple[dict[str, RouteOperation], tuple[RouteArc, ...]]:
     """Build explicit route-operation identities and sparse predecessor arcs.
 
-    ``route_stage_coefficients[p][c]`` follows the existing repository contract:
-    physical batches of stage compound ``c`` per one final-equivalent product batch.
-    Thus an adjacent arc coefficient is gamma_upstream / gamma_downstream.
+    ``route_stage_coefficients[p][c]`` is the current repository convention:
+    physical batches of compound ``c`` per one final-equivalent product batch.
+    Therefore an adjacent material coefficient is ``gamma_upstream/gamma_downstream``.
+
+    The current coefficient schema is compound-keyed, not stage-indexed. A route that
+    repeats the same compound would therefore be ambiguous if the two occurrences
+    needed different coefficients, so vNext rejects repeated compounds until a
+    stage-indexed coefficient source is introduced.
     """
     routes = plant.get("routes", {})
     compounds = plant.get("compounds", {})
@@ -115,11 +117,27 @@ def build_route_graph(
         if not isinstance(raw_route, Sequence) or isinstance(raw_route, (str, bytes)):
             raise ValueError(f"route {product!r} must be a sequence")
         route = [str(c) for c in raw_route]
+        if not route:
+            raise ValueError(f"route {product!r} must not be empty")
+        if len(set(route)) != len(route):
+            raise ValueError(
+                f"route {product!r} repeats a compound; the current "
+                "route_stage_coefficients schema is compound-keyed and cannot "
+                "represent stage-specific repeated-compound coefficients safely"
+            )
+
         per_product = coeffs.get(product, {})
         if not isinstance(per_product, Mapping):
             raise ValueError(
                 f"route_stage_coefficients[{product!r}] must be a mapping"
             )
+        unknown_coefficients = {str(key) for key in per_product} - set(route)
+        if unknown_coefficients:
+            raise ValueError(
+                f"route_stage_coefficients[{product!r}] references compound(s) "
+                f"outside the route: {sorted(unknown_coefficients)}"
+            )
+
         product_ops: list[RouteOperation] = []
         for idx, compound in enumerate(route):
             if compound not in compounds:
@@ -131,11 +149,11 @@ def build_route_graph(
                 f"route_stage_coefficients[{product!r}][{compound!r}]",
             )
             comp_spec = compounds[compound]
-            stage_name = (
-                str(comp_spec.get("type", f"stage_{idx + 1}"))
-                if isinstance(comp_spec, Mapping)
-                else f"stage_{idx + 1}"
-            )
+            if not isinstance(comp_spec, Mapping):
+                raise ValueError(
+                    f"plant.compounds[{compound!r}] must be a mapping"
+                )
+            stage_name = str(comp_spec.get("type", f"stage_{idx + 1}"))
             op_id = f"{product}::S{idx + 1}::{compound}"
             op = RouteOperation(
                 id=op_id,
@@ -148,18 +166,75 @@ def build_route_graph(
             )
             operations[op_id] = op
             product_ops.append(op)
+
         for upstream, downstream in zip(product_ops, product_ops[1:]):
+            coefficient = (
+                upstream.batches_per_final_equivalent
+                / downstream.batches_per_final_equivalent
+            )
+            if not isfinite(coefficient) or coefficient <= 0:
+                raise ValueError(
+                    f"invalid adjacent conversion on {upstream.id}->{downstream.id}"
+                )
             arcs.append(
                 RouteArc(
                     upstream=upstream.id,
                     downstream=downstream.id,
-                    upstream_batches_per_downstream_batch=(
-                        upstream.batches_per_final_equivalent
-                        / downstream.batches_per_final_equivalent
-                    ),
+                    upstream_batches_per_downstream_batch=coefficient,
                 )
             )
     return operations, tuple(arcs)
+
+
+def _compound_type(compound: str, plant: Mapping[str, Any]) -> str:
+    compounds = plant.get("compounds", {})
+    if not isinstance(compounds, Mapping) or compound not in compounds:
+        raise ValueError(f"unknown compound {compound!r}")
+    spec = compounds[compound]
+    if not isinstance(spec, Mapping):
+        raise ValueError(f"plant.compounds[{compound!r}] must be a mapping")
+    return str(spec.get("type", ""))
+
+
+def _legacy_transition_fallback(
+    previous_compound: str,
+    next_compound: str,
+    machine: str,
+    plant: Mapping[str, Any],
+) -> int:
+    """Match ``core.transition_setup`` when no explicit pair value exists."""
+    rules = plant.get("rules", {})
+    if not isinstance(rules, Mapping):
+        raise ValueError("plant.rules must be a mapping")
+    fallback = rules.get("between_priority_sec", {})
+    if not isinstance(fallback, Mapping):
+        raise ValueError("rules.between_priority_sec must be a mapping")
+    base = _nonnegative_int(
+        fallback.get(machine, 0), f"between_priority_sec[{machine!r}]"
+    )
+
+    previous_type = _compound_type(previous_compound, plant).strip().lower()
+    next_type = _compound_type(next_compound, plant).strip().lower()
+    previous_is_final = previous_type == "final"
+    previous_is_rework = "rework" in previous_type
+    next_is_master = "master" in next_type
+
+    extra = 0
+    if machine == "B" and next_is_master and (previous_is_final or previous_is_rework):
+        compounds = plant.get("compounds", {})
+        zflap = compounds.get("ZFLAP") if isinstance(compounds, Mapping) else None
+        if not isinstance(zflap, Mapping):
+            raise ValueError(
+                "legacy B Final/Rework -> Master setup requires compound 'ZFLAP'"
+            )
+        mix = zflap.get("mix_sec", {})
+        if not isinstance(mix, Mapping):
+            raise ValueError("plant.compounds['ZFLAP'].mix_sec must be a mapping")
+        zflap_sec = _nonnegative_int(
+            mix.get("B", 180), "plant.compounds['ZFLAP'].mix_sec['B']"
+        )
+        extra += 2 * zflap_sec
+    return base + extra
 
 
 def setup_seconds(
@@ -168,7 +243,7 @@ def setup_seconds(
     machine: str,
     plant: Mapping[str, Any],
 ) -> int:
-    """Resolve sequence-dependent setup with a backward-compatible fallback.
+    """Resolve pairwise setup, falling back to the implemented legacy transition.
 
     Preferred schema::
 
@@ -177,7 +252,9 @@ def setup_seconds(
             A:
               CHRUX: {DHRUX: 420}
 
-    Missing transition entries fall back to ``between_priority_sec[m]``.
+    An explicit pair is the complete setup for that transition. Missing pairs use
+    the current runtime fallback, including the special B Final/Rework -> Master
+    ZFLAP cleaning rule; they do not silently fall back to base time only.
     """
     rules = plant.get("rules", {})
     if not isinstance(rules, Mapping):
@@ -203,11 +280,8 @@ def setup_seconds(
                     "setup_sec_by_transition"
                     f"[{machine}][{previous_compound}][{next_compound}]",
                 )
-    fallback = rules.get("between_priority_sec", {})
-    if not isinstance(fallback, Mapping):
-        raise ValueError("rules.between_priority_sec must be a mapping")
-    return _nonnegative_int(
-        fallback.get(machine, 0), f"between_priority_sec[{machine!r}]"
+    return _legacy_transition_fallback(
+        previous_compound, next_compound, machine, plant
     )
 
 
@@ -221,18 +295,19 @@ def stage_specific_release_sec(
     plant: Mapping[str, Any],
     weighing_lead_sec: int = 7200,
 ) -> int:
-    """Apply the reviewed 2h preparation lead only to heavy Master-1 work."""
+    """Apply the reviewed preparation lead only to pending heavy Master1 work."""
     base = _nonnegative_int(base_release_sec, "base_release_sec")
     now = _nonnegative_int(replan_time_sec, "replan_time_sec")
     lead = _nonnegative_int(weighing_lead_sec, "weighing_lead_sec")
     if not isinstance(weighing_not_done, bool):
         raise ValueError("weighing_not_done must be boolean")
     rules = plant.get("rules", {})
-    heavy = (
-        set(rules.get("weighing_heavy_masters", []))
-        if isinstance(rules, Mapping)
-        else set()
-    )
+    if not isinstance(rules, Mapping):
+        raise ValueError("plant.rules must be a mapping")
+    raw_heavy = rules.get("weighing_heavy_masters", []) or []
+    if not isinstance(raw_heavy, Sequence) or isinstance(raw_heavy, (str, bytes)):
+        raise ValueError("rules.weighing_heavy_masters must be a sequence")
+    heavy = {str(value) for value in raw_heavy}
     normalized_stage = stage_name.strip().lower().replace("_", " ")
     is_master1 = normalized_stage in {"master 1", "master1", "m1"}
     if weighing_not_done and is_master1 and compound in heavy:
@@ -299,7 +374,7 @@ def shift_overlap_seconds(
             label = str(
                 shift.get("label", shift.get("name", f"shift_{idx + 1}"))
             )
-            out[label] = overlap
+            out[label] = out.get(label, 0) + overlap
     return out
 
 
@@ -328,9 +403,11 @@ def cumulative_shortage_by_checkpoint(
         normalized_completions.append((end_i, qty_f))
     normalized_completions.sort()
 
+    parsed_checkpoints = sorted(
+        {_nonnegative_int(value, "checkpoint") for value in checkpoints_sec}
+    )
     out: dict[int, float] = {}
-    for raw_checkpoint in sorted(set(checkpoints_sec)):
-        checkpoint = _nonnegative_int(raw_checkpoint, "checkpoint")
+    for checkpoint in parsed_checkpoints:
         completed = sum(
             qty for end, qty in normalized_completions if end <= checkpoint
         )
@@ -343,22 +420,31 @@ def recovery_area(
     service_horizon_sec: int,
     shortage_by_checkpoint: Mapping[int, float],
 ) -> float:
-    """Discrete late-recovery area: sum Delta_t_h * SHORT_h at right endpoints."""
+    """Right-endpoint discrete recovery area for reporting/linearization."""
     service = _nonnegative_int(service_horizon_sec, "service_horizon_sec")
     previous = service
+    previous_shortage: float | None = None
     area = 0.0
-    for raw_checkpoint in sorted(shortage_by_checkpoint):
-        checkpoint = _nonnegative_int(raw_checkpoint, "checkpoint")
+    parsed = sorted(
+        (
+            _nonnegative_int(raw_checkpoint, "checkpoint"),
+            float(raw_shortage),
+        )
+        for raw_checkpoint, raw_shortage in shortage_by_checkpoint.items()
+    )
+    for checkpoint, shortage in parsed:
         if checkpoint <= service:
             raise ValueError(
                 "recovery checkpoints must be after service horizon"
             )
-        shortage = float(shortage_by_checkpoint[raw_checkpoint])
         if not isfinite(shortage) or shortage < 0:
             raise ValueError("shortage must be finite and non-negative")
+        if previous_shortage is not None and shortage > previous_shortage + 1e-9:
+            raise ValueError("shortage must be non-increasing across checkpoints")
         delta = checkpoint - previous
         area += delta * shortage
         previous = checkpoint
+        previous_shortage = shortage
     return area
 
 
@@ -371,4 +457,9 @@ def required_upstream_batches(
         raise ValueError(
             "downstream_batches must be finite and non-negative"
         )
-    return qty * arc.upstream_batches_per_downstream_batch
+    coefficient = float(arc.upstream_batches_per_downstream_batch)
+    if not isfinite(coefficient) or coefficient <= 0:
+        raise ValueError(
+            "arc.upstream_batches_per_downstream_batch must be finite and > 0"
+        )
+    return qty * coefficient
