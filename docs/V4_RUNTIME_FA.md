@@ -1,6 +1,6 @@
 # Runtime اجرایی hierarchical_v4 — بازنگری جلسه 2026-09-25
 
-این سند مرز بین **مدل هدف vNext** و **runtime اجرایی فعلی v4** را روشن می‌کند.
+این سند مرز بین **مدل هدف vNext**، **runtime اجرایی فعلی v4** و **زیرساخت exact-v6** را روشن می‌کند.
 
 ## 1. چرا runtime جدا ساخته شد؟
 
@@ -74,7 +74,7 @@ default_due_sec = service_horizon_sec
 
 این distinction ضروری است. اگر `horizon_sec` را فقط به 32h افزایش بدهیم ولی due را نیز ناخواسته 32h کنیم، مدل دیگر shortage ساعت 24 را به‌درستی نمی‌بیند.
 
-این preparation اکنون در `banbury_aps/v4_scenario.py` متمرکز است و API مستقیم، CLI و portfolio همگی از یک قرارداد استفاده می‌کنند.
+این preparation در `banbury_aps/v4_scenario.py` متمرکز است و API مستقیم، CLI و portfolio همگی از یک قرارداد استفاده می‌کنند.
 
 ---
 
@@ -101,7 +101,19 @@ RECOVERY_AREA = 10 * 2h
 
 و اگر همان 10 batch چهار ساعت بعد برسند، area دو برابر است.
 
-`recovery_checkpoints_sec` همچنان برای گزارش useful است؛ ranking اصلی audit به checkpoint resolution وابسته نیست.
+`recovery_checkpoints_sec` همچنان برای گزارش و exact-v6 مفید است؛ ranking heuristic اصلی audit به checkpoint resolution وابسته نیست.
+
+برای سنجش خطای discretization، audit اکنون دو مقدار دیگر هم می‌دهد:
+
+```text
+RIGHT_ENDPOINT_AREA <= CONTINUOUS_AREA <= LEFT_ENDPOINT_AREA
+```
+
+برای shortage نزولی:
+
+- right endpoint یک lower bound خوش‌بینانه است؛
+- left endpoint یک upper bound محافظه‌کارانه است؛
+- فاصله‌ی این دو، envelope خطای checkpointهاست.
 
 ---
 
@@ -123,6 +135,8 @@ Candidateها lexicographically مقایسه می‌شوند:
 12. baseline start deviation؛
 13. sequence setup؛
 14. makespan.
+
+Production utility فقط به Finalی اعتبار می‌دهد که تا `H_plan` **usable** شده باشد. اگر mixing قبل از `H_plan` تمام شود ولی aging بعد از `H_plan` تمام شود، surplus utility نمی‌گیرد.
 
 ترتیب بالا **runtime proposal** است، نه plant-approved policy نهایی.
 
@@ -160,7 +174,7 @@ release(CHSUX)
 
 Master2 با همین flag دوباره 2h lead نمی‌گیرد.
 
-Unknown compound، زمان منفی یا مقدار non-integer در v4 runtime reject می‌شود.
+Unknown compound، زمان منفی، non-finite یا مقدار non-integer در v4 runtime reject می‌شود.
 
 ---
 
@@ -185,26 +199,27 @@ setup_sec_by_transition[m][previous][next]
 
 **کل setup لازم برای همان transition** است.
 
-اگر pair صریح وجود نداشته باشد، runtime v4 به `transition_setup` فعلی fallback می‌کند تا backward compatibility حفظ شود.
+اگر pair صریح وجود نداشته باشد، runtime v4 به transition logic فعلی fallback می‌کند؛ این fallback شامل cleaning ویژه‌ی `B: Final/Rework -> Master` نیز هست و فقط `between_priority_sec` ساده نیست.
 
 ### وضعیت implementation فعلی
 
-Transition matrix اکنون دو بار enforce می‌شود:
+Transition matrix در سه سطح حضور دارد:
 
-1. **داخل constructor:** `banbury_aps/heuristic_v4.py` در gap insertion، setup قبل و بعد candidate را با `transition_setup_v4` محاسبه می‌کند. بنابراین candidate از ابتدا با gap واقعی pair ساخته می‌شود.
-2. **validator مستقل:** بعد از ساخت candidate، ترتیب هر mixer دوباره بازسازی می‌شود و شرط زیر مستقل چک می‌شود:
+1. **constructor:** `banbury_aps/heuristic_v4.py` در gap insertion setup قبل و بعد candidate را با `transition_setup_v4` محاسبه می‌کند؛
+2. **local search:** `banbury_aps/local_search_v4.py` هر sequence جدید را با همان transition setup بازسازی می‌کند؛
+3. **validator مستقل:** بعد از انتخاب جواب، ترتیب هر mixer دوباره چک می‌شود:
 
 ```text
 start(next) >= end(previous) + setup(previous,next,m)
 ```
 
-اگر نقض شود candidate قبل از ranking معتبر v4 رد می‌شود.
-
-پس setup matrix دیگر فقط یک metric objective یا post-hoc warning نیست؛ هم در construction و هم در validation حضور دارد.
+پس setup matrix نه metric تزئینی است و نه warning post-hoc؛ construction، improvement و validation همگی آن را enforce می‌کنند.
 
 ---
 
-## 8. Constructive v4 runtime
+## 8. Constructive و local-search v4
+
+### Constructor
 
 `banbury_aps/heuristic_v4.py` یک candidate اتمیک می‌سازد و این semantics را native دارد:
 
@@ -216,45 +231,140 @@ start(next) >= end(previous) + setup(previous,next,m)
 - pairwise transition setup در gap insertion؛
 - current lot generation و current machine eligibility.
 
-`banbury_aps/v4_runtime.py` چند candidate با seedهای متفاوت می‌سازد و آن‌ها را فقط با policy key v4 مقایسه می‌کند.
+### Native local search
 
-این solver **heuristic** است. `exact_optimality_claimed=false` در KPI ثبت می‌شود.
+`banbury_aps/local_search_v4.py` relocation و cross-machine relocation را بررسی می‌کند. هر candidate از صفر تحت قیود زیر rebuild می‌شود:
 
----
+- technology precedence؛
+- aging lag؛
+- release؛
+- availability/downtime؛
+- frozen/fixed state؛
+- machine eligibility؛
+- pairwise v4 setup.
 
-## 9. Exact solver boundary
+حرکت فقط وقتی پذیرفته می‌شود که کلید کامل `hierarchical_v4` بهتر شود؛ legacy scalar اجازه‌ی trade-off روی service/recovery بالادستی را ندارد.
 
-در v4:
+### Engine contract
 
-```yaml
-engine: milp
+```text
+engine=heuristic   -> constructive portfolio only
+engine=hybrid      -> constructive + v4 local relocation
+engine=local       -> constructive + v4 local relocation
+engine=auto        -> local phase if local_search_enabled=true
+engine=matheuristic -> rejected for now
+engine=milp         -> rejected for now
 ```
 
-فعلاً عمداً reject می‌شود؛ همچنین public exact entry point اگر `hierarchical_v4` دریافت کند fail-fast می‌کند و آن را به MILP v5 نمی‌فرستد.
+`matheuristic` تا وقتی repair MILP با semantics v4 ساخته نشده فعال نمی‌شود.
 
-دلیل: MILP v5 فعلی service balance را با `present[Final]` می‌سازد و completion relative to `H_service` را به‌عنوان variable مستقل مدل نمی‌کند. وصل‌کردن v4 به همان backend بدون تغییر formulation، جواب مسئله دیگری را با label اشتباه «v4 exact» تولید می‌کند.
+### Budget
 
-برای exact v4 حداقل این موارد لازم‌اند:
+constructorها و local phase یک monotonic phase-admission budget مشترک دارند. phaseای که قبل از deadline شروع شده می‌تواند اتمیک تمام شود؛ phase جدید بعد از deadline شروع نمی‌شود. overrun احتمالی صریحاً در KPI ثبت می‌شود.
 
-- completion/usable-by-service variables؛
-- service balance در checkpoint EOD؛
-- post-EOD recovery representation؛
-- proof ledger برای recovery stage؛
-- parity test بین exact objective و independent v4 audit.
-
-نکته: اگر exact solver آینده recovery را فقط روی checkpointها linearize کند، آن solver باید صریحاً **checkpoint approximation** نامیده شود؛ چون objective audit فعلی continuous بین eventهاست.
-
-تا آن زمان:
+این runtime همچنان heuristic/search است:
 
 ```text
 exact_optimality_claimed = false
 ```
 
-در KPI ثبت می‌شود.
+---
+
+## 9. Shift reporting
+
+بازه‌های مدیریتی از effective capacity جدا نگه داشته می‌شوند. ورودی می‌تواند برای هر shift این metadata را داشته باشد:
+
+```yaml
+- start_sec: 0
+  end_sec: 25200
+  label: Shift-1
+  mode: normal
+```
+
+خروجی v4 می‌تواند شامل این‌ها باشد:
+
+```text
+shift_label
+shift_mode
+reporting_shift_labels
+reporting_shift_modes
+reporting_shift_count
+```
+
+اگر downtime subtraction یا continuous-window merge ساختار capacity solver را عوض کند، label مدیریتی اصلی از `reporting_shifts` حفظ می‌شود.
 
 ---
 
-## 10. Joint Q model boundary
+## 10. Exact-v6 Phase A — checkpoint service model
+
+فایل اجرایی:
+
+```text
+banbury_aps/checkpoint_milp.py
+```
+
+وجود دارد. این فقط design doc نیست؛ یک formulation block قابل‌استفاده با Builder فعلی است.
+
+متغیر اصلی checkpoint:
+
+```text
+B[i,h] = 1  iff Final i is usable by checkpoint h
+```
+
+با semantics:
+
+```text
+B[i,h]=1 => E_i + age_i <= H_h
+present_i=1 and B[i,h]=0 => E_i + age_i >= H_h + epsilon
+B[i,h] <= B[i,h+1]
+```
+
+سپس:
+
+```text
+SHORT[p,h] >= demand_p - final_inventory_p
+             - sum_i final_equiv_i * B[i,h]
+```
+
+Phase A فعلی تولید می‌کند:
+
+- `complete_by[i,h]`؛
+- shortage در EOD و checkpointها؛
+- fairness در EOD؛
+- EOD total service expression شامل direct/rework missing؛
+- monotone shortage؛
+- right-endpoint recovery expression؛
+- left-endpoint recovery bound.
+
+تست‌های مرزی نوشته شده‌اند برای:
+
+- usable دقیقاً در EOD؛
+- usable یک ثانیه بعد از EOD؛
+- aging که completion فیزیکی قبل EOD را به service-late تبدیل می‌کند؛
+- monotone completion flags؛
+- parity با audit مستقل v4.
+
+### Naming/proof boundary
+
+حتی بعد از اتصال این block به scheduling MILP:
+
+```text
+exact checkpoint formulation
+```
+
+با
+
+```text
+exact continuous recovery formulation
+```
+
+یکی نیست.
+
+تا وقتی equivalence ثابت نشده باشد، proof checkpoint نباید به‌عنوان proof دقیق integral پیوسته معرفی شود. continuous audit و envelope right/left مرجع مستقل باقی می‌مانند.
+
+---
+
+## 11. Joint Q model boundary
 
 runtime v4 هنوز generated-job architecture فعلی را اجرا می‌کند.
 
@@ -268,7 +378,14 @@ G[i,j]
 
 و endogenous shared inventory/material flow هنوز solver runtime را جایگزین نکرده است.
 
-بنابراین دو لایه را جدا نگه می‌داریم:
+`build_route_graph` فعلی عمداً این inputهای مبهم را رد می‌کند:
+
+- route خالی؛
+- compound تکراری در route وقتی coefficient source هنوز compound-keyed است؛
+- coefficient برای compound خارج route؛
+- coefficient صفر/منفی/non-finite.
+
+برای repeated compound واقعی در یک route، schema بعدی باید coefficient را stage-indexed کند، نه اینکه دو stage را با یک key compound مخلوط کند.
 
 ### executable now
 
@@ -276,10 +393,12 @@ G[i,j]
 - checkpoint-aware service accounting؛
 - exact continuous recovery-area audit؛
 - heavy Master1 weighing release؛
-- transition setup native در constructor؛
+- transition setup native در constructor و local search؛
 - independent transition setup hard validation؛
 - multi-start v4 candidate ranking؛
-- independent existing validator + v4 validator؛
+- native relocation/cross-machine improvement؛
+- shift reporting metadata؛
+- checkpoint-MILP Phase-A block؛
 - CLI و Python API مستقل.
 
 ### target formulation
@@ -288,13 +407,14 @@ G[i,j]
 - endogenous material flow؛
 - joint shared inventory allocation؛
 - lot-level WIP/provenance؛
-- exact v4 MILP / decomposition.
+- pair-swap/LNS/matheuristic v4؛
+- full exact v4/v6 scheduling MILP یا decomposition.
 
 ---
 
-## 11. Test boundary
+## 12. Test / CI boundary
 
-تست‌های جدید/گسترش‌یافته:
+تست‌های جدید/گسترش‌یافته شامل این‌ها هستند:
 
 - `tests/test_model_vnext_contract.py`
 - `tests/test_objective_policy_v4.py`
@@ -302,7 +422,17 @@ G[i,j]
 - `tests/test_v4_runtime.py`
 - `tests/test_v4_transition_setup.py`
 - `tests/test_heuristic_v4_setup_insertion.py`
+- `tests/test_local_search_v4.py`
 - `tests/test_v4_api_dispatch.py`
 - `tests/test_v4_exact_boundary.py`
+- `tests/test_checkpoint_milp.py`
+- `tests/test_checkpoint_milp_parity.py`
 
-GitHub Actions فعلی قبل از اجرای stepها fail می‌شود (`steps=null`). بنابراین until runner infrastructure is restored، CI failure evidence of code failure نیست؛ و در عین حال full-suite pass نیز ادعا نمی‌شود.
+GitHub Actions فعلی workflow استاندارد `ubuntu-latest` دارد، ولی job قبل از runner allocation تمام می‌شود:
+
+```text
+runner_id = 0
+steps = []
+```
+
+بنابراین failure hosted فعلی evidence of code failure نیست؛ و در عین حال full-suite pass نیز ادعا نمی‌شود. PR تا اجرای regression معتبر Draft می‌ماند.
