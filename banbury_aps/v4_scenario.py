@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from typing import Any, Dict, Mapping
 
@@ -17,8 +18,12 @@ def _nonnegative_int(value: Any, field: str) -> int:
         parsed = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be numeric") from exc
-    if parsed < 0 or abs(parsed - round(parsed)) > 1e-9:
-        raise ValueError(f"{field} must be a non-negative integer")
+    if (
+        not math.isfinite(parsed)
+        or parsed < 0
+        or abs(parsed - round(parsed)) > 1e-9
+    ):
+        raise ValueError(f"{field} must be a finite non-negative integer")
     return int(round(parsed))
 
 
@@ -42,10 +47,6 @@ def prepare_v4_runtime_scenario(
         )
     out["objective_mode"] = mode
 
-    # Keep management/reporting intervals separate from solver-effective capacity.
-    # normalized_scenario may subtract downtime or merge touching windows and thereby
-    # lose user labels/modes. Preserve the original shift definitions unless a
-    # dedicated reporting_shifts mapping was supplied explicitly.
     if "reporting_shifts" not in out:
         raw_shifts = out.get("shifts", {})
         if raw_shifts is not None and not isinstance(raw_shifts, Mapping):
