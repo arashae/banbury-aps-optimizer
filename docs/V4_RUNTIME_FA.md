@@ -43,6 +43,8 @@ python optimizer_v4.py \
 - `summary.json`
 - `validation.json`
 
+برای v4 از `optimizer_v4.py` استفاده کنید. `optimizer.py` خط پایدار v3/legacy است و عمداً semantics جدید را بی‌صدا فعال نمی‌کند.
+
 ---
 
 ## 3. Horizon contract
@@ -71,6 +73,8 @@ default_due_sec = service_horizon_sec
 می‌شود.
 
 این distinction ضروری است. اگر `horizon_sec` را فقط به 32h افزایش بدهیم ولی due را نیز ناخواسته 32h کنیم، مدل دیگر shortage ساعت 24 را به‌درستی نمی‌بیند.
+
+این preparation اکنون در `banbury_aps/v4_scenario.py` متمرکز است و API مستقیم، CLI و portfolio همگی از یک قرارداد استفاده می‌کنند.
 
 ---
 
@@ -183,22 +187,42 @@ setup_sec_by_transition[m][previous][next]
 
 اگر pair صریح وجود نداشته باشد، runtime v4 به `transition_setup` فعلی fallback می‌کند تا backward compatibility حفظ شود.
 
-### وضعیت implementation
+### وضعیت implementation فعلی
 
-Constructor فعلی هنوز transition matrix را native داخل insertion search استفاده نمی‌کند. برای جلوگیری از false feasibility:
+Transition matrix اکنون دو بار enforce می‌شود:
 
-1. candidate با scheduler فعلی ساخته می‌شود؛
-2. v4 validator sequence را مستقل بازسازی می‌کند؛
-3. setup واقعی pair را بررسی می‌کند؛
-4. اگر `start(next) < end(prev) + setup(prev,next,m)` باشد، candidate قبل از ranking رد می‌شود.
+1. **داخل constructor:** `banbury_aps/heuristic_v4.py` در gap insertion، setup قبل و بعد candidate را با `transition_setup_v4` محاسبه می‌کند. بنابراین candidate از ابتدا با gap واقعی pair ساخته می‌شود.
+2. **validator مستقل:** بعد از ساخت candidate، ترتیب هر mixer دوباره بازسازی می‌شود و شرط زیر مستقل چک می‌شود:
 
-پس matrix از نظر **feasibility سخت** enforce می‌شود، هرچند search هنوز از آن برای ساخت candidate استفاده نمی‌کند.
+```text
+start(next) >= end(previous) + setup(previous,next,m)
+```
 
-مرحله بعدی runtime این است که همین lookup داخل gap-insertion/local-search native شود تا rejection rate کاهش یابد.
+اگر نقض شود candidate قبل از ranking معتبر v4 رد می‌شود.
+
+پس setup matrix دیگر فقط یک metric objective یا post-hoc warning نیست؛ هم در construction و هم در validation حضور دارد.
 
 ---
 
-## 8. Exact solver boundary
+## 8. Constructive v4 runtime
+
+`banbury_aps/heuristic_v4.py` یک candidate اتمیک می‌سازد و این semantics را native دارد:
+
+- route precedence و aging فعلی؛
+- availability windows / downtime؛
+- fixed/frozen jobs؛
+- service-critical route protection؛
+- Heavy Master1 release ناشی از weighing state؛
+- pairwise transition setup در gap insertion؛
+- current lot generation و current machine eligibility.
+
+`banbury_aps/v4_runtime.py` چند candidate با seedهای متفاوت می‌سازد و آن‌ها را فقط با policy key v4 مقایسه می‌کند.
+
+این solver **heuristic** است. `exact_optimality_claimed=false` در KPI ثبت می‌شود.
+
+---
+
+## 9. Exact solver boundary
 
 در v4:
 
@@ -206,7 +230,7 @@ Constructor فعلی هنوز transition matrix را native داخل insertion s
 engine: milp
 ```
 
-فعلاً عمداً reject می‌شود.
+فعلاً عمداً reject می‌شود؛ همچنین public exact entry point اگر `hierarchical_v4` دریافت کند fail-fast می‌کند و آن را به MILP v5 نمی‌فرستد.
 
 دلیل: MILP v5 فعلی service balance را با `present[Final]` می‌سازد و completion relative to `H_service` را به‌عنوان variable مستقل مدل نمی‌کند. وصل‌کردن v4 به همان backend بدون تغییر formulation، جواب مسئله دیگری را با label اشتباه «v4 exact» تولید می‌کند.
 
@@ -218,6 +242,8 @@ engine: milp
 - proof ledger برای recovery stage؛
 - parity test بین exact objective و independent v4 audit.
 
+نکته: اگر exact solver آینده recovery را فقط روی checkpointها linearize کند، آن solver باید صریحاً **checkpoint approximation** نامیده شود؛ چون objective audit فعلی continuous بین eventهاست.
+
 تا آن زمان:
 
 ```text
@@ -228,7 +254,7 @@ exact_optimality_claimed = false
 
 ---
 
-## 9. Joint Q model boundary
+## 10. Joint Q model boundary
 
 runtime v4 هنوز generated-job architecture فعلی را اجرا می‌کند.
 
@@ -248,11 +274,13 @@ G[i,j]
 
 - two horizons؛
 - checkpoint-aware service accounting؛
-- exact recovery-area audit؛
+- exact continuous recovery-area audit؛
 - heavy Master1 weighing release؛
-- explicit transition setup hard validation؛
+- transition setup native در constructor؛
+- independent transition setup hard validation؛
 - multi-start v4 candidate ranking؛
-- independent existing validator + v4 setup validator.
+- independent existing validator + v4 validator؛
+- CLI و Python API مستقل.
 
 ### target formulation
 
@@ -264,14 +292,17 @@ G[i,j]
 
 ---
 
-## 10. Test boundary
+## 11. Test boundary
 
-تست‌های جدید:
+تست‌های جدید/گسترش‌یافته:
 
 - `tests/test_model_vnext_contract.py`
 - `tests/test_objective_policy_v4.py`
 - `tests/test_service_accounting.py`
 - `tests/test_v4_runtime.py`
 - `tests/test_v4_transition_setup.py`
+- `tests/test_heuristic_v4_setup_insertion.py`
+- `tests/test_v4_api_dispatch.py`
+- `tests/test_v4_exact_boundary.py`
 
 GitHub Actions فعلی قبل از اجرای stepها fail می‌شود (`steps=null`). بنابراین until runner infrastructure is restored، CI failure evidence of code failure نیست؛ و در عین حال full-suite pass نیز ادعا نمی‌شود.
