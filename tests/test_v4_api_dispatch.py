@@ -91,7 +91,38 @@ def test_public_improve_schedule_dispatches_to_native_v4_local_search(monkeypatc
     assert "by_machine" in result.kpis
 
 
-def test_public_v4_local_search_rejects_hard_due_until_exact_backend_exists():
+def test_public_pair_swap_dispatches_to_native_v4_search(monkeypatch):
+    import banbury_aps.api as api
+
+    plant, scenario = _plant_and_scenario()
+    base = SolveResult("X", True, 0.0, None, 0.0, "", [], [], {})
+    called = {}
+
+    def fake_pair(plant_arg, scenario_arg, base_arg):
+        called["objective_mode"] = scenario_arg["objective_mode"]
+        called["base"] = base_arg
+        return SolveResult(
+            "HEURISTIC_V4_PAIR_SWAP_IMPROVED",
+            True,
+            0.0,
+            None,
+            0.1,
+            "improved",
+            [],
+            [],
+            {},
+        )
+
+    monkeypatch.setattr(api, "_improve_pair_swaps_v4", fake_pair)
+    result = api.improve_pair_swaps(plant, scenario, base)
+
+    assert called["objective_mode"] == "hierarchical_v4"
+    assert called["base"] is base
+    assert result.kpis["engine"] == "hierarchical_v4_pair_swap"
+    assert "by_machine" in result.kpis
+
+
+def test_public_v4_search_rejects_hard_due_until_exact_backend_exists():
     import pytest
     import banbury_aps.api as api
 
@@ -101,3 +132,5 @@ def test_public_v4_local_search_rejects_hard_due_until_exact_backend_exists():
 
     with pytest.raises(ValueError, match="matching exact v4/checkpoint backend"):
         api.improve_schedule(plant, scenario, base)
+    with pytest.raises(ValueError, match="matching exact v4/checkpoint backend"):
+        api.improve_pair_swaps(plant, scenario, base)
