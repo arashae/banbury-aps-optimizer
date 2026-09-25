@@ -8,10 +8,26 @@ from .api import generate_jobs, heuristic_solve, validate_result
 from .capacity_policy import overtime_tier_usage
 from .core import SolveResult
 from .model_vnext import resolve_horizon_policy, stage_specific_release_sec
-from .objective_policy_v4 import hierarchical_objective_v4
+from .v4_policy_runtime import (
+    hierarchical_objective_v4_runtime,
+    transition_setup_violations,
+    validate_transition_setup_matrix,
+)
 
 
 _V4_MODES = {"hierarchical_v4", "lexicographic_v4"}
+
+
+def _nonnegative_int(value: Any, field: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a non-negative integer")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be numeric") from exc
+    if parsed < 0 or abs(parsed - round(parsed)) > 1e-9:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return int(round(parsed))
 
 
 def prepare_v4_runtime_scenario(
@@ -31,6 +47,13 @@ def prepare_v4_runtime_scenario(
       horizon;
     - optional weighing state delays only heavy ``Master 1`` compounds.
     """
+    setup_errors = validate_transition_setup_matrix(plant)
+    if setup_errors:
+        preview = "; ".join(error["detail"] for error in setup_errors[:3])
+        raise ValueError(
+            f"Invalid setup_sec_by_transition ({len(setup_errors)} error(s)): {preview}"
+        )
+
     out = deepcopy(dict(scenario))
     mode = str(out.get("objective_mode", "hierarchical_v4")).lower()
     if mode not in _V4_MODES:
@@ -61,32 +84,55 @@ def prepare_v4_runtime_scenario(
     remaining_raw = out.get("weighing_remaining_sec_by_compound", {}) or {}
     if not isinstance(remaining_raw, Mapping):
         raise ValueError("weighing_remaining_sec_by_compound must be a mapping")
+    remaining = {
+        str(compound): _nonnegative_int(
+            value, f"weighing_remaining_sec_by_compound[{compound!r}]"
+        )
+        for compound, value in remaining_raw.items()
+    }
 
     release_raw = out.get("release_by_compound_sec", {}) or {}
     if not isinstance(release_raw, Mapping):
         raise ValueError("release_by_compound_sec must be a mapping")
-    release = {str(key): int(value) for key, value in release_raw.items()}
+    release = {
+        str(key): _nonnegative_int(value, f"release_by_compound_sec[{key!r}]")
+        for key, value in release_raw.items()
+    }
 
-    replan_time = int(out.get("replan_time_sec", 0) or 0)
-    default_lead = int(out.get("weighing_lead_sec", 7200) or 0)
+    replan_time = _nonnegative_int(
+        out.get("replan_time_sec", 0) or 0, "replan_time_sec"
+    )
+    default_lead = _nonnegative_int(
+        out.get("weighing_lead_sec", 7200) or 0, "weighing_lead_sec"
+    )
     compounds = plant.get("compounds", {})
     if not isinstance(compounds, Mapping):
         raise ValueError("plant.compounds must be a mapping")
+
+    known_compounds = {str(compound) for compound in compounds}
+    unknown_weighing = (pending | set(remaining)) - known_compounds
+    if unknown_weighing:
+        raise ValueError(
+            "weighing state references unknown compound(s): "
+            + ", ".join(sorted(unknown_weighing))
+        )
+    unknown_release = set(release) - known_compounds
+    if unknown_release:
+        raise ValueError(
+            "release_by_compound_sec references unknown compound(s): "
+            + ", ".join(sorted(unknown_release))
+        )
 
     for compound, spec in compounds.items():
         if not isinstance(spec, Mapping):
             continue
         stage_name = str(spec.get("type", ""))
         compound_name = str(compound)
-        explicit_remaining = remaining_raw.get(compound_name)
+        explicit_remaining = remaining.get(compound_name)
         is_pending = compound_name in pending or explicit_remaining is not None
         if not is_pending:
             continue
-        lead = (
-            int(explicit_remaining)
-            if explicit_remaining is not None
-            else default_lead
-        )
+        lead = explicit_remaining if explicit_remaining is not None else default_lead
         release[compound_name] = stage_specific_release_sec(
             compound=compound_name,
             stage_name=stage_name,
@@ -110,10 +156,27 @@ def _audit_candidate(
     if not result.success:
         return (1.0, *([float("inf")] * 14))
 
+    setup_errors = transition_setup_violations(
+        result.schedule, jobs_by_id, plant
+    )
+    result.kpis["v4_transition_setup_validation"] = {
+        "valid": not setup_errors,
+        "error_count": len(setup_errors),
+        "errors": setup_errors,
+    }
+    if setup_errors:
+        result.success = False
+        result.status = "V4_SETUP_VALIDATION_FAILED"
+        result.message += (
+            f" | v4 transition setup validation failed with {len(setup_errors)} "
+            "error(s)"
+        )
+        return (1.0, *([float("inf")] * 14))
+
     overtime_cost, overtime_detail = overtime_tier_usage(
         result.schedule, scenario
     )
-    audit = hierarchical_objective_v4(
+    audit = hierarchical_objective_v4_runtime(
         result.schedule,
         result.unscheduled,
         jobs_by_id,
@@ -129,7 +192,9 @@ def _audit_candidate(
         "note": (
             "Candidate ranking uses service-horizon shortage, EOD fairness, exact "
             "post-service shortage area, then production utility and operational "
-            "criteria. This is heuristic search; exact optimality is not claimed."
+            "criteria. Explicit transition setup matrix entries are audited as hard "
+            "feasibility requirements. This is heuristic search; exact optimality "
+            "is not claimed."
         ),
     }
     return (0.0, *audit.key)
@@ -147,7 +212,8 @@ def solve_v4_heuristic(
     it for v4 would mislabel the mathematical problem.
 
     The current v4 runtime therefore uses multiple one-restart constructive schedules
-    and selects the incumbent with the exact v4 audit key.
+    and selects the incumbent with the exact v4 audit key. Explicit pairwise setup
+    data are independently checked on every candidate before it can be selected.
     """
     working = prepare_v4_runtime_scenario(plant, scenario)
     if bool(working.get("hard_due_dates", False)):
@@ -235,6 +301,11 @@ def solve_v4_heuristic(
                 "status": candidate.status,
                 "success": bool(candidate.success),
                 "key": list(key),
+                "v4_setup_valid": bool(
+                    candidate.kpis.get(
+                        "v4_transition_setup_validation", {}
+                    ).get("valid", candidate.success)
+                ),
             }
         )
         if best is None or key < best_key:
@@ -263,6 +334,15 @@ def solve_v4_heuristic(
         _audit_candidate(best, plant, working, jobs_by_id)
 
     validation = validate_result(best, plant, working)
+    setup_errors = transition_setup_violations(
+        best.schedule, jobs_by_id, plant
+    )
+    if setup_errors:
+        validation = dict(validation)
+        validation["errors"] = list(validation.get("errors", [])) + setup_errors
+        validation["error_count"] = len(validation["errors"])
+        validation["valid"] = False
+        validation["v4_transition_setup_error_count"] = len(setup_errors)
     validation["solver_success"] = bool(best.success)
     validation["release_eligible"] = bool(best.success and validation["valid"])
     best.kpis["validation"] = validation
@@ -276,7 +356,7 @@ def solve_v4_heuristic(
     portfolio_seconds = time.perf_counter() - started
     best.solve_seconds = portfolio_seconds
     best.kpis["engine"] = "hierarchical_v4_heuristic_portfolio"
-    best.kpis["engine_revision"] = "v4-runtime-1"
+    best.kpis["engine_revision"] = "v4-runtime-2"
     best.kpis["objective_mode"] = working["objective_mode"]
     best.kpis["service_horizon_sec"] = working["service_horizon_sec"]
     best.kpis["planning_horizon_sec"] = working["planning_horizon_sec"]
@@ -290,6 +370,12 @@ def solve_v4_heuristic(
         "candidates": candidate_log,
         "exact_optimality_claimed": False,
         "joint_Q_formulation_active": False,
+        "transition_setup_matrix_enforced_by_post_validation": True,
+        "constructive_setup_semantics": (
+            "Current constructor still uses legacy transition logic; explicit matrix "
+            "entries are hard-validated before candidate acceptance. Native insertion "
+            "with the matrix is the next runtime migration."
+        ),
         "implementation_boundary": (
             "Runs the current generated-job scheduler with reviewed v4 service/"
             "recovery ranking. Joint Q[r,k,m] lot sizing/material flow and an exact "
