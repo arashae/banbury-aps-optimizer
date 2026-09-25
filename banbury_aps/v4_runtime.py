@@ -9,6 +9,7 @@ from .capacity_policy import overtime_tier_usage
 from .core import SolveResult
 from .local_search_v4 import improve_schedule_v4
 from .search_budget import inject_search_deadline
+from .swap_search_v4 import improve_pair_swaps_v4
 from .v4_policy_runtime import (
     hierarchical_objective_v4_runtime,
     transition_setup_violations,
@@ -21,7 +22,6 @@ def _annotate_shift_reporting(
     result: SolveResult,
     scenario: Mapping[str, Any],
 ) -> None:
-    """Attach user-facing shift labels/modes without changing capacity semantics."""
     for row in result.schedule:
         reporting = reporting_shift_membership(
             machine=str(row.get("machine", "")),
@@ -46,10 +46,7 @@ def _audit_candidate(
         return (1.0, *([float("inf")] * 14))
 
     _annotate_shift_reporting(result, scenario)
-
-    setup_errors = transition_setup_violations(
-        result.schedule, jobs_by_id, plant
-    )
+    setup_errors = transition_setup_violations(result.schedule, jobs_by_id, plant)
     result.kpis["v4_transition_setup_validation"] = {
         "valid": not setup_errors,
         "error_count": len(setup_errors),
@@ -64,9 +61,7 @@ def _audit_candidate(
         )
         return (1.0, *([float("inf")] * 14))
 
-    overtime_cost, overtime_detail = overtime_tier_usage(
-        result.schedule, scenario
-    )
+    overtime_cost, overtime_detail = overtime_tier_usage(result.schedule, scenario)
     audit = hierarchical_objective_v4_runtime(
         result.schedule,
         result.unscheduled,
@@ -83,27 +78,61 @@ def _audit_candidate(
         "note": (
             "Candidate ranking uses service-horizon shortage, EOD fairness, exact "
             "post-service shortage area, then production utility and operational "
-            "criteria. Explicit transition setup matrix entries are enforced during "
-            "construction and independently revalidated. Shift labels/modes are "
-            "reporting metadata and do not change capacity unless encoded in the "
-            "availability inputs. This is heuristic/search runtime; exact MILP "
-            "optimality is not claimed."
+            "criteria. Transition setup is enforced in construction/search and "
+            "independently revalidated. Shift labels/modes are reporting metadata. "
+            "This is heuristic/search runtime; exact MILP optimality is not claimed."
         ),
     }
     return (0.0, *audit.key)
+
+
+def _run_improvement_phase(
+    *,
+    phase_name: str,
+    improve,
+    plant: Dict[str, Any],
+    working: Dict[str, Any],
+    best: SolveResult,
+    best_key: Tuple[float, ...],
+    jobs_by_id: Mapping[str, Any],
+    deadline: float,
+):
+    if not best.success:
+        return best, best_key, {
+            "phase": phase_name,
+            "admitted": False,
+            "reason": "no_successful_incumbent",
+        }
+    if time.perf_counter() >= deadline:
+        return best, best_key, {
+            "phase": phase_name,
+            "admitted": False,
+            "reason": "shared_wall_budget_exhausted",
+        }
+
+    phase_scenario = deepcopy(working)
+    inject_search_deadline(phase_scenario, deadline)
+    started = time.perf_counter()
+    candidate = improve(plant, phase_scenario, best)
+    candidate_key = _audit_candidate(candidate, plant, working, jobs_by_id)
+    accepted = candidate.success and candidate_key <= best_key
+    row = {
+        "phase": phase_name,
+        "admitted": True,
+        "accepted": bool(accepted),
+        "wall_seconds": round(time.perf_counter() - started, 6),
+        "key": list(candidate_key),
+    }
+    if accepted:
+        return candidate, candidate_key, row
+    return best, best_key, row
 
 
 def solve_v4_heuristic(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Executable hierarchical-v4 constructive/hybrid search portfolio.
-
-    ``heuristic`` runs the native setup-aware constructive portfolio only.
-    ``hybrid`` and ``local`` add the native v4 relocation/cross-machine neighborhood.
-    ``auto`` uses that local phase when ``local_search_enabled`` is true (default).
-    No exact MILP or matheuristic label is accepted until a matching backend exists.
-    """
+    """Executable hierarchical-v4 constructive/hybrid search portfolio."""
     working = prepare_v4_runtime_scenario(plant, scenario)
     if bool(working.get("hard_due_dates", False)):
         raise ValueError(
@@ -138,6 +167,7 @@ def solve_v4_heuristic(
             and bool(working.get("local_search_enabled", True))
         )
     )
+    pair_requested = local_requested and bool(working.get("pair_swap_enabled", True))
     selected_engine_label = (
         "hierarchical_v4_hybrid"
         if local_requested
@@ -165,6 +195,7 @@ def solve_v4_heuristic(
                     "exact_optimality_claimed": False,
                     "joint_Q_formulation_active": False,
                     "native_local_search_available": True,
+                    "native_pair_swap_available": True,
                 },
             },
         )
@@ -195,19 +226,12 @@ def solve_v4_heuristic(
         candidate_scenario = deepcopy(working)
         candidate_scenario["heuristic_seed"] = base_seed + 104729 * sample
         candidate_scenario["heuristic_restarts"] = 1
-        remaining = max(0.01, deadline - time.perf_counter())
-        candidate_scenario["solver_time_limit_sec"] = remaining
+        candidate_scenario["solver_time_limit_sec"] = max(
+            0.01, deadline - time.perf_counter()
+        )
         inject_search_deadline(candidate_scenario, deadline)
-
-        # One admitted constructor is atomic. It may finish after the portfolio
-        # deadline; no additional candidate is admitted afterward and the overrun is
-        # reported explicitly below.
-        candidate = heuristic_solve(
-            plant, candidate_scenario, restarts=1
-        )
-        key = _audit_candidate(
-            candidate, plant, working, jobs_by_id
-        )
+        candidate = heuristic_solve(plant, candidate_scenario, restarts=1)
+        key = _audit_candidate(candidate, plant, working, jobs_by_id)
         candidate_log.append(
             {
                 "sample": sample,
@@ -215,13 +239,11 @@ def solve_v4_heuristic(
                 "status": candidate.status,
                 "success": bool(candidate.success),
                 "key": list(key),
-                "wall_seconds": round(
-                    time.perf_counter() - candidate_started, 6
-                ),
+                "wall_seconds": round(time.perf_counter() - candidate_started, 6),
                 "v4_setup_valid": bool(
-                    candidate.kpis.get(
-                        "v4_transition_setup_validation", {}
-                    ).get("valid", candidate.success)
+                    candidate.kpis.get("v4_transition_setup_validation", {}).get(
+                        "valid", candidate.success
+                    )
                 ),
                 "constructor": candidate.kpis.get("engine"),
             }
@@ -255,58 +277,42 @@ def solve_v4_heuristic(
                     "budget_overrun_sec": round(max(0.0, elapsed - wall_budget), 6),
                     "exact_optimality_claimed": False,
                     "native_local_search_available": True,
+                    "native_pair_swap_available": True,
                 },
             },
         )
 
-    if local_requested and best.success:
-        if time.perf_counter() < deadline:
-            local_scenario = deepcopy(working)
-            inject_search_deadline(local_scenario, deadline)
-            local_started = time.perf_counter()
-            improved = improve_schedule_v4(plant, local_scenario, best)
-            improved_key = _audit_candidate(
-                improved, plant, working, jobs_by_id
-            )
-            accepted = improved.success and improved_key <= best_key
-            phase_log.append(
-                {
-                    "phase": "v4_local_search",
-                    "admitted": True,
-                    "accepted": bool(accepted),
-                    "wall_seconds": round(
-                        time.perf_counter() - local_started, 6
-                    ),
-                    "key": list(improved_key),
-                }
-            )
-            if accepted:
-                best = improved
-                best_key = improved_key
-        else:
-            phase_log.append(
-                {
-                    "phase": "v4_local_search",
-                    "admitted": False,
-                    "reason": "shared_wall_budget_exhausted",
-                }
-            )
-    elif local_requested:
-        phase_log.append(
-            {
-                "phase": "v4_local_search",
-                "admitted": False,
-                "reason": "no_successful_constructive_incumbent",
-            }
+    if local_requested:
+        best, best_key, phase = _run_improvement_phase(
+            phase_name="v4_local_search",
+            improve=improve_schedule_v4,
+            plant=plant,
+            working=working,
+            best=best,
+            best_key=best_key,
+            jobs_by_id=jobs_by_id,
+            deadline=deadline,
         )
+        phase_log.append(phase)
+
+    if pair_requested:
+        best, best_key, phase = _run_improvement_phase(
+            phase_name="v4_pair_swap",
+            improve=improve_pair_swaps_v4,
+            plant=plant,
+            working=working,
+            best=best,
+            best_key=best_key,
+            jobs_by_id=jobs_by_id,
+            deadline=deadline,
+        )
+        phase_log.append(phase)
 
     if best.success:
         _audit_candidate(best, plant, working, jobs_by_id)
 
     validation = validate_result(best, plant, working)
-    setup_errors = transition_setup_violations(
-        best.schedule, jobs_by_id, plant
-    )
+    setup_errors = transition_setup_violations(best.schedule, jobs_by_id, plant)
     if setup_errors:
         validation = dict(validation)
         validation["errors"] = list(validation.get("errors", [])) + setup_errors
@@ -326,7 +332,7 @@ def solve_v4_heuristic(
     portfolio_seconds = time.perf_counter() - started
     best.solve_seconds = portfolio_seconds
     best.kpis["engine"] = selected_engine_label
-    best.kpis["engine_revision"] = "v4-runtime-6"
+    best.kpis["engine_revision"] = "v4-runtime-7"
     best.kpis["objective_mode"] = working["objective_mode"]
     best.kpis["service_horizon_sec"] = working["service_horizon_sec"]
     best.kpis["planning_horizon_sec"] = working["planning_horizon_sec"]
@@ -338,12 +344,10 @@ def solve_v4_heuristic(
         "wall_budget_sec": wall_budget,
         "portfolio_wall_seconds": round(portfolio_seconds, 6),
         "budget_exhausted": portfolio_seconds >= wall_budget,
-        "budget_overrun_sec": round(
-            max(0.0, portfolio_seconds - wall_budget), 6
-        ),
+        "budget_overrun_sec": round(max(0.0, portfolio_seconds - wall_budget), 6),
         "budget_semantics": (
-            "shared phase-admission budget: an admitted constructor/local evaluation "
-            "finishes atomically; no new phase starts after deadline"
+            "shared phase-admission budget: an admitted constructor/neighborhood "
+            "evaluation finishes atomically; no new phase starts after deadline"
         ),
         "selected_key": list(best_key),
         "candidates": candidate_log,
@@ -354,11 +358,12 @@ def solve_v4_heuristic(
         "transition_setup_independent_post_validation": True,
         "shift_reporting_labels_enabled": True,
         "native_local_search_available": True,
+        "native_pair_swap_available": True,
         "matheuristic_available": False,
         "implementation_boundary": (
-            "Uses current generated fixed lots/routes with native v4 transition setup, "
-            "exact continuous v4 audit ranking and a v4-native relocation search. "
-            "Joint Q[r,k,m] material flow, pair-swap/LNS repair and an exact "
+            "Uses current generated fixed lots/routes with native v4 setup, exact "
+            "continuous v4 audit ranking, relocation and pair-swap neighborhoods. "
+            "Joint Q[r,k,m] material flow, v4 LNS/MILP repair and an exact "
             "v4/checkpoint scheduling MILP remain separate migrations."
         ),
     }
