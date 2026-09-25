@@ -11,6 +11,7 @@ from banbury_aps.objective_policy import service_shortage
 from banbury_aps.service_accounting import (
     allocated_final_inventory_equivalents,
     scheduled_final_equivalents,
+    scheduled_final_equivalents_by_checkpoint,
 )
 
 
@@ -86,6 +87,58 @@ def test_final_stage_coefficient_is_converted_to_customer_equivalents():
     )
     assert shortage["service_available_by_product"] == {"P": 10.0}
     assert shortage["total_service_shortage_batches"] == 0.0
+
+
+def test_checkpoint_service_uses_ready_after_age_not_only_end_time():
+    plant = {
+        "routes": {"P": ["F"]},
+        "route_stage_coefficients": {},
+    }
+    job = _final_job("P__F__L1", "P", "F", 4)
+    job.age_after_sec = 100
+    jobs = {job.id: job}
+    schedule = [{"job_id": job.id, "end_sec": 1000}]
+
+    assert scheduled_final_equivalents_by_checkpoint(
+        schedule, jobs, plant, 1099
+    ) == {}
+    assert scheduled_final_equivalents_by_checkpoint(
+        schedule, jobs, plant, 1100
+    ) == {"P": 4.0}
+
+
+def test_checkpoint_service_does_not_double_credit_duplicate_rows():
+    plant = {
+        "routes": {"P": ["F"]},
+        "route_stage_coefficients": {},
+    }
+    job = _final_job("P__F__L1", "P", "F", 4)
+    jobs = {job.id: job}
+    schedule = [
+        {"job_id": job.id, "ready_after_age_sec": 900},
+        {"job_id": job.id, "ready_after_age_sec": 950},
+    ]
+
+    assert scheduled_final_equivalents_by_checkpoint(
+        schedule, jobs, plant, 1000
+    ) == {"P": 4.0}
+
+
+def test_checkpoint_service_uses_first_valid_duplicate_row_as_canonical():
+    plant = {
+        "routes": {"P": ["F"]},
+        "route_stage_coefficients": {},
+    }
+    job = _final_job("P__F__L1", "P", "F", 4)
+    jobs = {job.id: job}
+    schedule = [
+        {"job_id": job.id, "ready_after_age_sec": 1200},
+        {"job_id": job.id, "ready_after_age_sec": 900},
+    ]
+
+    assert scheduled_final_equivalents_by_checkpoint(
+        schedule, jobs, plant, 1000
+    ) == {}
 
 
 def test_direct_shortage_uses_canonical_job_quantity_not_output_row_payload():
