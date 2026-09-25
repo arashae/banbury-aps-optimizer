@@ -95,11 +95,12 @@ def solve_v4_heuristic(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> SolveResult:
-    """Executable hierarchical-v4 portfolio on the current generated-job runtime.
+    """Executable hierarchical-v4 constructive portfolio.
 
-    Each candidate is built by the native v4 gap-insertion constructor through the
-    public heuristic API, then independently ranked by the exact continuous recovery
-    audit. Exact MILP optimality and the future joint-Q formulation are not claimed.
+    Current v4 has a native setup-aware constructor and independent v4 audit, but no
+    v4-native relocation/pair-swap/LNS neighborhood yet. Therefore ``auto`` and
+    ``heuristic`` are accepted; hybrid/local labels fail fast instead of silently
+    falling back to constructive search.
     """
     working = prepare_v4_runtime_scenario(plant, scenario)
     if bool(working.get("hard_due_dates", False)):
@@ -115,16 +116,15 @@ def solve_v4_heuristic(
             "engine='milp' is not yet supported for hierarchical_v4 because MILP v5 "
             "does not implement service-checkpoint/recovery-area semantics."
         )
-    if requested_engine not in {
-        "auto",
-        "heuristic",
-        "hybrid",
-        "matheuristic",
-        "local",
-    }:
+    if requested_engine in {"hybrid", "matheuristic", "local"}:
         raise ValueError(
-            "hierarchical_v4 runtime engine must be auto/heuristic/hybrid/"
-            "matheuristic/local"
+            f"engine={requested_engine!r} is not yet a native hierarchical_v4 "
+            "search engine. Use engine='auto' or 'heuristic'; v4 local/pair/LNS "
+            "neighborhoods must be implemented before those labels are accepted."
+        )
+    if requested_engine not in {"auto", "heuristic"}:
+        raise ValueError(
+            "hierarchical_v4 runtime engine must currently be auto or heuristic"
         )
 
     jobs, _, _, _ = generate_jobs(plant, working)
@@ -144,6 +144,12 @@ def solve_v4_heuristic(
                 "objective_mode": working["objective_mode"],
                 "service_horizon_sec": working["service_horizon_sec"],
                 "planning_horizon_sec": working["planning_horizon_sec"],
+                "v4_runtime": {
+                    "requested_engine": requested_engine,
+                    "selected_engine": "hierarchical_v4_heuristic_portfolio",
+                    "exact_optimality_claimed": False,
+                    "joint_Q_formulation_active": False,
+                },
             },
         )
 
@@ -168,12 +174,16 @@ def solve_v4_heuristic(
     for sample in range(requested_candidates):
         if time.perf_counter() >= deadline:
             break
+        candidate_started = time.perf_counter()
         candidate_scenario = deepcopy(working)
         candidate_scenario["heuristic_seed"] = base_seed + 104729 * sample
         candidate_scenario["heuristic_restarts"] = 1
         remaining = max(0.01, deadline - time.perf_counter())
         candidate_scenario["solver_time_limit_sec"] = remaining
 
+        # One admitted constructor is atomic. It may finish after the portfolio
+        # deadline; no additional candidate is admitted afterward and the overrun is
+        # reported explicitly below.
         candidate = heuristic_solve(
             plant, candidate_scenario, restarts=1
         )
@@ -187,6 +197,9 @@ def solve_v4_heuristic(
                 "status": candidate.status,
                 "success": bool(candidate.success),
                 "key": list(key),
+                "wall_seconds": round(
+                    time.perf_counter() - candidate_started, 6
+                ),
                 "v4_setup_valid": bool(
                     candidate.kpis.get(
                         "v4_transition_setup_validation", {}
@@ -200,12 +213,13 @@ def solve_v4_heuristic(
             best_key = key
 
     if best is None or best_key is None:
+        elapsed = time.perf_counter() - started
         return SolveResult(
             "TIME_LIMIT_NO_INCUMBENT",
             False,
             None,
             None,
-            time.perf_counter() - started,
+            elapsed,
             "v4 search budget expired before a constructive candidate completed",
             [],
             [],
@@ -214,6 +228,15 @@ def solve_v4_heuristic(
                 "objective_mode": working["objective_mode"],
                 "requested_candidates": requested_candidates,
                 "evaluated_candidates": 0,
+                "v4_runtime": {
+                    "requested_engine": requested_engine,
+                    "selected_engine": "hierarchical_v4_heuristic_portfolio",
+                    "wall_budget_sec": wall_budget,
+                    "portfolio_wall_seconds": round(elapsed, 6),
+                    "budget_exhausted": True,
+                    "budget_overrun_sec": round(max(0.0, elapsed - wall_budget), 6),
+                    "exact_optimality_claimed": False,
+                },
             },
         )
 
@@ -243,16 +266,25 @@ def solve_v4_heuristic(
     portfolio_seconds = time.perf_counter() - started
     best.solve_seconds = portfolio_seconds
     best.kpis["engine"] = "hierarchical_v4_heuristic_portfolio"
-    best.kpis["engine_revision"] = "v4-runtime-4"
+    best.kpis["engine_revision"] = "v4-runtime-5"
     best.kpis["objective_mode"] = working["objective_mode"]
     best.kpis["service_horizon_sec"] = working["service_horizon_sec"]
     best.kpis["planning_horizon_sec"] = working["planning_horizon_sec"]
     best.kpis["v4_runtime"] = {
         "requested_engine": requested_engine,
+        "selected_engine": "hierarchical_v4_heuristic_portfolio",
         "requested_candidates": requested_candidates,
         "evaluated_candidates": len(candidate_log),
         "wall_budget_sec": wall_budget,
         "portfolio_wall_seconds": round(portfolio_seconds, 6),
+        "budget_exhausted": portfolio_seconds >= wall_budget,
+        "budget_overrun_sec": round(
+            max(0.0, portfolio_seconds - wall_budget), 6
+        ),
+        "budget_semantics": (
+            "phase-admission budget: an admitted constructive candidate finishes "
+            "atomically; no later candidate starts after deadline"
+        ),
         "selected_key": list(best_key),
         "candidates": candidate_log,
         "exact_optimality_claimed": False,
@@ -260,10 +292,12 @@ def solve_v4_heuristic(
         "transition_setup_native_in_constructor": True,
         "transition_setup_independent_post_validation": True,
         "shift_reporting_labels_enabled": True,
+        "native_local_search_available": False,
         "implementation_boundary": (
             "Uses current generated fixed lots/routes with native v4 transition setup "
-            "and exact v4 audit ranking. Joint Q[r,k,m] lot sizing/material flow and "
-            "an exact v4 MILP remain separate migrations."
+            "and exact v4 audit ranking. Joint Q[r,k,m] lot sizing/material flow, "
+            "v4-native improvement neighborhoods and an exact v4/checkpoint MILP "
+            "remain separate migrations."
         ),
     }
     return best
