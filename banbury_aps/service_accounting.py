@@ -133,6 +133,10 @@ def scheduled_final_equivalents_by_checkpoint(
     ``ready_after_age_sec`` that canonical value is used; otherwise it is reconstructed
     from the generated job. This is intentionally separate from the legacy all-horizon
     accounting so hierarchical_v3 reproducibility is unchanged.
+
+    Duplicate schedule rows never create extra service credit. For consistency with
+    the existing canonical accounting, the first valid route-Final row for a job id
+    is authoritative; duplicates are ignored even when they carry conflicting times.
     """
     checkpoint = float(checkpoint_sec)
     if not math.isfinite(checkpoint) or checkpoint < 0:
@@ -147,6 +151,7 @@ def scheduled_final_equivalents_by_checkpoint(
         job = jobs_by_id.get(job_id)
         if job is None or not _is_route_final(job):
             continue
+        seen.add(job_id)
         try:
             ready = float(
                 row.get(
@@ -159,7 +164,6 @@ def scheduled_final_equivalents_by_checkpoint(
             continue
         if not math.isfinite(ready) or ready > checkpoint + 1e-9:
             continue
-        seen.add(job_id)
         product = str(getattr(job, "product", ""))
         coefficient = final_stage_coefficient(product, plant)
         totals[product] = totals.get(product, 0.0) + float(
