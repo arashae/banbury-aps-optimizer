@@ -36,6 +36,7 @@ def _solve_fixed_end(end_value: int, *, age_sec: int = 0):
         jobs=jobs,
         jobs_by_id={job.id: job},
         present={0: present},
+        missing=None,
         end={0: end},
         end_ub={0: 90000.0},
         plant=plant,
@@ -49,7 +50,6 @@ def _solve_fixed_end(end_value: int, *, age_sec: int = 0):
     objective = np.zeros(len(builder.names), dtype=float)
     for variable, coefficient in artifacts.eod_shortage_expr.items():
         objective[variable] = coefficient
-    # Tiny deterministic model; exact HiGHS proof should be immediate.
     result = milp(
         c=objective,
         integrality=integrality,
@@ -71,7 +71,6 @@ def test_final_ready_one_second_after_service_horizon_is_late_at_eod():
     values, artifacts = _solve_fixed_end(86401)
     assert values[artifacts.completion_by[0, 0]] < 0.5
     assert abs(values[artifacts.shortage["P", 0]] - 1.0) <= 1e-9
-    # It is still recoverable by the later checkpoints/planning horizon.
     assert values[artifacts.completion_by[0, 1]] > 0.5
     assert values[artifacts.completion_by[0, 2]] > 0.5
 
@@ -91,6 +90,64 @@ def test_completion_flags_are_monotone_across_checkpoints():
     assert flags == sorted(flags)
     assert flags[0] < 0.5
     assert flags[-1] > 0.5
+
+
+def test_direct_and_line_rework_missing_are_in_eod_service_stage_only():
+    builder = Builder()
+    jobs = [
+        SimpleNamespace(
+            id="DIRECT__D__L1",
+            compound="D",
+            qty=3,
+            product="DIRECT:D",
+            stage_index=0,
+            stage_count=1,
+            compound_type="Master 1",
+            age_after_sec=0,
+            source="direct",
+        ),
+        SimpleNamespace(
+            id="REWORK__R__L1",
+            compound="R",
+            qty=2,
+            product="REWORK:R",
+            stage_index=0,
+            stage_count=1,
+            compound_type="Line Rework",
+            age_after_sec=0,
+            source="line_rework",
+        ),
+    ]
+    present = {
+        i: builder.var(f"present[{i}]", 0, 1, integer=True)
+        for i in range(2)
+    }
+    missing = {
+        i: builder.var(f"missing[{i}]", 0, 1, integer=True)
+        for i in range(2)
+    }
+    end = {i: builder.var(f"end[{i}]", 0, 90000) for i in range(2)}
+    for i in range(2):
+        builder.eq({present[i]: 1.0, missing[i]: 1.0}, 1.0)
+
+    artifacts = add_checkpoint_service_model(
+        builder=builder,
+        jobs=jobs,
+        jobs_by_id={job.id: job for job in jobs},
+        present=present,
+        missing=missing,
+        end=end,
+        end_ub={0: 90000.0, 1: 90000.0},
+        plant={"routes": {}, "route_stage_coefficients": {}},
+        scenario={"demand_by_product": {}, "usable_inventory": {}},
+        service_horizon_sec=86400,
+        planning_horizon_sec=90000,
+        recovery_checkpoints_sec=[88200],
+    )
+    assert artifacts.eod_shortage_expr[missing[0]] == 3.0
+    assert artifacts.eod_shortage_expr[missing[1]] == 2.0
+    assert missing[0] not in artifacts.recovery_right_expr
+    assert missing[1] not in artifacts.recovery_right_expr
 
 
 def test_fractional_checkpoint_is_rejected_instead_of_truncated():
@@ -114,6 +171,7 @@ def test_fractional_checkpoint_is_rejected_instead_of_truncated():
             jobs=[job],
             jobs_by_id={job.id: job},
             present={0: present},
+            missing=None,
             end={0: end},
             end_ub={0: 90000.0},
             plant={"routes": {"P": ["F"]}, "route_stage_coefficients": {}},
