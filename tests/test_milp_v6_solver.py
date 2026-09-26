@@ -182,7 +182,7 @@ def test_exact_v6_shared_final_inventory_is_allocated_once_and_reduces_productio
 def test_exact_v6_extension_tier_is_chosen_and_charged_end_to_end():
     plant = _base_plant()
     plant["compounds"]["F"]["mix_sec"]["A"] = 15
-    scenario = _scenario(service=20, planning=20, demand=1, checkpoints=[])
+    scenario = _scenario(service=19, planning=20, demand=1, checkpoints=[20])
     scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 10}]}
     scenario["shift_extension_policy"] = {
         "enabled": True,
@@ -196,10 +196,10 @@ def test_exact_v6_extension_tier_is_chosen_and_charged_end_to_end():
 
     assert result.success
     assert result.kpis["eod_shortage_by_product"]["P"] == pytest.approx(0.0)
-    assert result.kpis["shift_extension_cost"] == pytest.approx(5.0)
-    used = result.kpis["shift_extension_used_tiers"]
+    assert result.kpis["extension_cost"] == pytest.approx(5.0)
+    used = result.kpis["shift_extension"]["selected_used_tiers"]
     assert len(used) == 1
-    assert used[0]["tier_label"] == "extended"
+    assert used[0]["label"] == "extended"
     extension_stage = next(
         row for row in result.kpis["lexicographic_stages"] if row["name"] == "extension_cost"
     )
@@ -210,7 +210,7 @@ def test_exact_v6_extension_tier_is_chosen_and_charged_end_to_end():
 def test_exact_v6_applies_machine_downtime_before_extension_tier_choice():
     plant = _base_plant()
     plant["compounds"]["F"]["mix_sec"]["A"] = 6
-    scenario = _scenario(service=20, planning=20, demand=1, checkpoints=[])
+    scenario = _scenario(service=19, planning=20, demand=1, checkpoints=[20])
     scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 10}]}
     scenario["machine_downtime"] = {"A": [{"start_sec": 5, "end_sec": 8}]}
     scenario["shift_extension_policy"] = {
@@ -226,7 +226,7 @@ def test_exact_v6_applies_machine_downtime_before_extension_tier_choice():
     assert result.success
     final = next(row for row in result.schedule if row["compound"] == "F")
     assert final["start_sec"] >= 8 - 1e-7
-    assert result.kpis["shift_extension_cost"] == pytest.approx(5.0)
+    assert result.kpis["extension_cost"] == pytest.approx(5.0)
 
 
 def test_exact_v6_rejects_unimplemented_direct_service_instead_of_silently_ignoring_it():
