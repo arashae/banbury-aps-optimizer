@@ -1,6 +1,6 @@
 """Planning-horizon surplus and production-utility block for joint-Q.
 
-Customer shortage is already modeled by :mod:`joint_checkpoint_milp`.  This module
+Customer shortage is already modeled by :mod:`joint_checkpoint_milp`. This module
 turns the planning-horizon balance into an exact shortage/surplus split and exposes the
 reviewed piecewise utility without crediting Final quantity before it is usable.
 """
@@ -55,6 +55,42 @@ def _add(expr: Dict[int, float], variable: int, coefficient: float) -> None:
     expr[int(variable)] = expr.get(int(variable), 0.0) + coefficient
 
 
+def _inventory_exprs(
+    raw: Mapping[str, Mapping[int, float]] | None,
+    demand: Mapping[str, float],
+) -> Dict[str, Dict[int, float]]:
+    if raw is None:
+        return {product: {} for product in demand}
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "initial_final_inventory_equiv_expr_by_product must be a mapping"
+        )
+    unknown = {str(product) for product in raw} - set(demand)
+    if unknown:
+        raise ValueError(
+            "initial Final inventory expressions reference product(s) without "
+            "positive service demand: " + ", ".join(sorted(unknown))
+        )
+    out: Dict[str, Dict[int, float]] = {product: {} for product in demand}
+    for product in demand:
+        expression = raw.get(product, {})
+        if not isinstance(expression, Mapping):
+            raise ValueError(
+                f"initial_final_inventory_equiv_expr_by_product[{product!r}] "
+                "must be a variable-coefficient mapping"
+            )
+        for variable, coefficient in expression.items():
+            parsed = float(coefficient)
+            if not math.isfinite(parsed) or parsed < 0:
+                raise ValueError(
+                    f"initial Final inventory expression for {product!r} must "
+                    "use finite non-negative coefficients"
+                )
+            if abs(parsed) > 1e-15:
+                out[product][int(variable)] = parsed
+    return out
+
+
 def add_joint_surplus_utility_model(
     *,
     builder: Any,
@@ -65,18 +101,23 @@ def add_joint_surplus_utility_model(
     initial_final_inventory_equiv_by_product: Mapping[str, float] | None,
     quantity_ub_by_slot: Mapping[Tuple[str, int], float],
     production_utility_policy: Mapping[str, Any] | None,
+    initial_final_inventory_equiv_expr_by_product: Mapping[
+        str, Mapping[int, float]
+    ]
+    | None = None,
+    initial_final_inventory_equiv_ub_by_product: Mapping[str, float] | None = None,
 ) -> JointSurplusMilpArtifacts:
     """Add exact planning shortage/surplus balance and piecewise surplus utility.
 
-    Only Final quantity usable by the *last checkpoint* (which the checkpoint block
-    guarantees is ``H_plan`` when planning extends beyond service) receives surplus
-    credit.  For each product::
+    Only Final quantity usable by the *last checkpoint* receives surplus credit. For
+    each product, fixed and endogenous usable Final inventory are both included::
 
-        short_plan - surplus_plan + usable_final_equiv = demand - initial_inventory
+        short_plan - surplus_plan + inventory_expr + usable_final_equiv
+            = demand - fixed_inventory
 
     A binary side variable prevents positive shortage and positive surplus
-    simultaneously.  If production utility is enabled, surplus is decomposed into
-    the reviewed first band and beyond-target band.  Minimizing the returned negative
+    simultaneously. If production utility is enabled, surplus is decomposed into the
+    reviewed first band and beyond-target band. Minimizing the returned negative
     utility expression is equivalent to maximizing::
 
         alpha * min(surplus, target) + beta * max(0, surplus-target)
@@ -147,6 +188,29 @@ def add_joint_surplus_utility_model(
         )
         for product in demand
     }
+    inventory_expr = _inventory_exprs(
+        initial_final_inventory_equiv_expr_by_product, demand
+    )
+    inventory_ub_raw = initial_final_inventory_equiv_ub_by_product or {}
+    if not isinstance(inventory_ub_raw, Mapping):
+        raise ValueError(
+            "initial_final_inventory_equiv_ub_by_product must be a mapping"
+        )
+    inventory_expr_ub = {
+        product: _finite_nonnegative(
+            inventory_ub_raw.get(product, 0.0),
+            f"initial_final_inventory_equiv_ub_by_product[{product!r}]",
+        )
+        for product in demand
+    }
+    if any(inventory_expr[p] and p not in inventory_ub_raw for p in demand):
+        missing = sorted(
+            p for p in demand if inventory_expr[p] and p not in inventory_ub_raw
+        )
+        raise ValueError(
+            "inventory expression upper bounds are required for product(s): "
+            + ", ".join(missing)
+        )
 
     final_operation_by_product: Dict[str, RouteOperation] = {}
     for op_id, operation in operations.items():
@@ -191,7 +255,7 @@ def add_joint_surplus_utility_model(
                 f"joint model has no slots for Final operation {operation.id!r}"
             )
 
-        maximum_usable = initial[product]
+        maximum_usable = initial[product] + inventory_expr_ub[product]
         for slot in slot_ids:
             key = (operation.id, int(slot))
             if key not in quantity_ub_by_slot:
@@ -206,7 +270,9 @@ def add_joint_surplus_utility_model(
             raise ValueError(
                 f"checkpoint artifacts missing planning shortage for {product!r}"
             )
-        surplus = builder.var(f"J_SURPLUS_PLAN[{product}]", 0.0, surplus_ub)
+        surplus = builder.var(
+            f"J_SURPLUS_PLAN[{product}]", 0.0, surplus_ub
+        )
         side = builder.var(
             f"J_SERVICE_SURPLUS_SIDE[{product}]", 0.0, 1.0, integer=True
         )
@@ -214,6 +280,8 @@ def add_joint_surplus_utility_model(
         side_var[product] = side
 
         balance: Dict[int, float] = {short: 1.0, surplus: -1.0}
+        for variable, coefficient in inventory_expr[product].items():
+            _add(balance, variable, coefficient)
         for slot in slot_ids:
             usable = checkpoint.usable_quantity_by.get(
                 (operation.id, int(slot), planning_index)
@@ -227,18 +295,25 @@ def add_joint_surplus_utility_model(
         builder.eq(balance, demand_quantity - initial[product])
         planning_balance_expr[product] = balance
 
-        # side=0 -> surplus=0, side=1 -> shortage=0.
-        builder.le({short: 1.0, side: demand_quantity}, demand_quantity)
-        builder.le({surplus: 1.0, side: -surplus_ub}, 0.0)
+        builder.le(
+            {short: 1.0, side: demand_quantity}, demand_quantity
+        )
+        builder.le(
+            {surplus: 1.0, side: -surplus_ub}, 0.0
+        )
 
         cap = min(target[product], surplus_ub)
-        first = builder.var(f"J_SURPLUS_TO_TARGET[{product}]", 0.0, cap)
+        first = builder.var(
+            f"J_SURPLUS_TO_TARGET[{product}]", 0.0, cap
+        )
         beyond = builder.var(
             f"J_SURPLUS_BEYOND_TARGET[{product}]", 0.0, surplus_ub
         )
         first_band_var[product] = first
         beyond_band_var[product] = beyond
-        builder.eq({first: 1.0, beyond: 1.0, surplus: -1.0}, 0.0)
+        builder.eq(
+            {first: 1.0, beyond: 1.0, surplus: -1.0}, 0.0
+        )
 
         if enabled:
             if alpha:
@@ -246,8 +321,6 @@ def add_joint_surplus_utility_model(
             if beta:
                 negative_utility_expr[beyond] = -beta
         else:
-            # With utility disabled, force a deterministic decomposition so audit
-            # values cannot drift between equivalent MILP incumbents.
             builder.eq({first: 1.0}, 0.0)
             builder.eq({beyond: 1.0, surplus: -1.0}, 0.0)
 
