@@ -20,7 +20,7 @@ def _solve(builder):
 
 
 def _build(fixed_jobs):
-    operation = RouteOperation("P::F", "P", 0, 1, "Final", "F", 1.0)
+    operation = RouteOperation("P::S1::F", "P", 0, 1, "Final", "F", 1.0)
     builder = Builder()
     joint = add_joint_quantity_model(
         builder=builder,
@@ -50,7 +50,7 @@ def _build(fixed_jobs):
 def test_fixed_slot_forces_presence_machine_start_and_quantity():
     builder, operation, joint, fixed = _build(
         {
-            "V6__P::F__K1": {
+            "V6__P::S1::F__K1": {
                 "machine": "B",
                 "start_sec": 5,
                 "qty_batches": 2,
@@ -71,7 +71,7 @@ def test_fixed_slot_supports_explicit_operation_identity():
     builder, operation, joint, fixed = _build(
         {
             "external-row": {
-                "operation_id": "P::F",
+                "operation_id": "P::S1::F",
                 "slot_index": 0,
                 "machine": "A",
                 "qty": 3,
@@ -84,9 +84,26 @@ def test_fixed_slot_supports_explicit_operation_identity():
     assert result.x[joint.q_total_var[operation.id, 0]] == pytest.approx(3.0)
 
 
+def test_legacy_generated_route_job_id_maps_to_same_v6_slot():
+    builder, operation, joint, fixed = _build(
+        {
+            "P__S1__F__L1": {
+                "machine": "A",
+                "start_sec": 4,
+                "qty_batches": 2,
+            }
+        }
+    )
+    result = _solve(builder)
+    assert result.x is not None
+    assert (operation.id, 0) in fixed.fixed_by_slot
+    assert result.x[joint.start_var[operation.id, 0]] == pytest.approx(4.0)
+    assert result.x[joint.q_total_var[operation.id, 0]] == pytest.approx(2.0)
+
+
 def test_fixed_slot_rejects_unavailable_machine():
     with pytest.raises(ValueError, match="unavailable machine"):
-        _build({"V6__P::F__K1": {"machine": "C"}})
+        _build({"V6__P::S1::F__K1": {"machine": "C"}})
 
 
 def test_unresolvable_legacy_fixed_id_fails_instead_of_being_ignored():
