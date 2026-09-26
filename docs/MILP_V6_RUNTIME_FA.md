@@ -13,95 +13,79 @@ service_horizon_sec: 86400
 planning_horizon_sec: 115200
 ```
 
-یا از CLI:
+بدون `engine: exact_v6`، مرز exact قدیمی حفظ می‌شود و `hierarchical_v4` به اشتباه وارد MILP v5 نمی‌شود.
 
-```bash
-python optimizer_v4.py \
-  --plant plant.yaml \
-  --scenario examples/scenario_v4_recovery.yaml \
-  --engine exact_v6 \
-  --out outputs/v6
-```
+## بلوک‌های اجرایی فعلی
 
-اگر `hierarchical_v4` بدون `engine: exact_v6` به API exact فرستاده شود، boundary قدیمی حفظ می‌شود و مدل به اشتباه به MILP v5 هدایت نمی‌شود.
-
-## چیزی که اکنون در یک MILP واحد ساخته می‌شود
-
-`banbury_aps/milp_v6.py` این اجزا را compose می‌کند:
+`banbury_aps/milp_v6.py` اکنون این اجزا را در یک MILP compose می‌کند:
 
 1. `Q[r,k,m]`، assignment، activation و زمان شروع/پایان priority؛
-2. انتخاب availability window واقعی هر ماشین؛
-3. duration وابسته به تعداد batch؛
-4. مسیر sequence هر ماشین و setup وابسته به transition؛
+2. availability window واقعی بعد از downtime؛
+3. lot-size endogenous و duration وابسته به quantity؛
+4. sequence هر mixer و setup وابسته به predecessor/successor؛
 5. conservation موجودی مشترک compoundهای میانی؛
-6. provenance سطح lot و جلوگیری از double consumption؛
-7. precedence واقعی material link همراه با Age؛
-8. allocation endogenous موجودی Final مشترک بین محصولات؛
-9. service در `H_service` و checkpointهای recovery بر اساس همان quantityهای endogenous؛
-10. surplus/production utility فقط برای Final قابل‌استفاده تا `H_plan`؛
-11. tardiness هر Final priority بر مبنای `end + age - due`؛
-12. emergency/contamination expressions بر مبنای quantity واقعی `Q[r,k,m]`؛
-13. heavy-weighing state و violation قبل از reset توسط Master2؛
-14. خروجی schedule استاندارد و KPIهای service/recovery/utility/tardiness/sequence/model-size.
+6. provenance سطح lot، جلوگیری از double consumption و Age precedence؛
+7. allocation endogenous موجودی Final مشترک بین محصولات؛
+8. service در `H_service` و recovery checkpointها از همان quantityهای endogenous؛
+9. surplus/production utility فقط برای Final قابل‌استفاده تا `H_plan`؛
+10. tardiness هر Final priority بر پایه‌ی `end + age - due`؛
+11. انتخاب endogenous tier تمدید شیفت و cost آن؛
+12. emergency/contamination quantity penalties؛
+13. heavy-weighing state، Master2 reset و heavy adjacency؛
+14. baseline machine/start stability؛
+15. hard fixed-slot constraints برای replanning؛
+16. خروجی استاندارد `SolveResult` و KPIهای model/service/recovery/replanning.
 
-در نتیجه مقدار lot دیگر قبل از solve تثبیت نمی‌شود. همان متغیر مقداری که ظرفیت، زمان و مصرف material را تعیین می‌کند، customer service، surplus و penaltyهای assignment را هم تعیین می‌کند.
+## service demand و production target
 
-## service demand با production target یکی نیست
-
-`prepare_operational_scenario` تقاضای واقعی مشتری را در `_service_demand_by_product` نگه می‌دارد. اگر `production_utility_policy` روشن باشد، `demand_by_product` به سقف تولید اختیاری گسترش پیدا می‌کند.
+`prepare_operational_scenario` تقاضای واقعی مشتری را در `_service_demand_by_product` نگه می‌دارد. وقتی `production_utility_policy` روشن باشد، `demand_by_product` سقف تولید اختیاری را نگه می‌دارد.
 
 exact-v6 این دو را جدا مصرف می‌کند:
 
-- `service_demand_by_product`: فقط برای shortage/fairness/recovery؛
-- `production_target_by_product`: سقف availability برنامه‌ریزی‌شده برای تولید + موجودی Final تخصیص‌یافته.
+- `service_demand_by_product`: shortage/fairness/recovery؛
+- `production_target_by_product`: سقف تولید + موجودی Final تخصیص‌یافته.
 
-بنابراین فعال‌کردن surplus utility هیچ‌وقت deadline یا demand مشتری را بزرگ‌تر نشان نمی‌دهد.
+پس surplus policy تقاضای مشتری یا deadline را تغییر نمی‌دهد.
 
-## allocation موجودی Final مشترک
+## موجودی Final مشترک
 
-موجودی Final دیگر route-by-route copy نمی‌شود. `final_inventory_milp.py` برای هر محصول allocation فیزیکی می‌سازد و برای هر Final compound یک conservation مشترک دارد:
-
-```text
-sum_p FINAL_INV_ALLOC[p,c] + FINAL_INV_UNALLOCATED[c] = initial_final_inventory[c]
-```
-
-بعد allocation فیزیکی با coefficient نهایی هر محصول به final-equivalent تبدیل می‌شود. در نتیجه اگر دو محصول Final compound مشترک داشته باشند، یک batch موجودی فقط یک‌بار service credit می‌گیرد.
-
-همچنین سقف تولید به شکل availability cap اعمال می‌شود:
+`final_inventory_milp.py` موجودی Final را route-by-route کپی نمی‌کند. برای هر Final compound یک conservation مشترک وجود دارد:
 
 ```text
-allocated_final_inventory_equiv[p] + produced_final_equiv[p] <= production_target[p]
+sum_p FINAL_INV_ALLOC[p,c] + FINAL_INV_UNALLOCATED[c]
+= initial_final_inventory[c]
 ```
 
-پس موجودی اولیه نمی‌تواند علاوه بر cap تولید، دوباره به‌صورت surplus اضافی حساب شود.
+و سقف availability هر محصول نیز اعمال می‌شود:
 
-اگر یک compound موجود در `usable_inventory` هم‌زمان Final customer stock و upstream material یک route دیگر باشد، v6 فعلاً fail-fast می‌کند تا زمانی که allocation مشترک service-vs-material برای همان pool صریحاً مدل شود.
+```text
+allocated_final_inventory_equiv[p]
++ produced_final_equiv[p]
+<= production_target[p]
+```
+
+اگر یک compound موجود در `usable_inventory` هم‌زمان Final customer stock و upstream material route دیگری باشد، v6 هنوز fail-fast می‌کند؛ چون sharing بین service allocation و material provenance برای همان pool باید صریح مدل شود.
 
 ## production utility
 
-`joint_surplus_milp.py` در آخرین checkpoint یعنی `H_plan` balance دقیق shortage/surplus را می‌سازد. فقط Finalی که `end + age <= H_plan` باشد utility می‌گیرد.
-
-برای هر محصول:
-
-```text
-short_plan - surplus_plan
-+ allocated_final_inventory_equiv
-+ usable_final_output_equiv
-= service_demand
-```
-
-و utility همان قرارداد reviewed است:
+فقط outputای که تا `H_plan` واقعاً usable شده باشد utility می‌گیرد:
 
 ```text
 U = alpha * min(surplus, target)
-  + beta  * max(0, surplus - target)
+  + beta  * max(0, surplus-target)
 ```
 
-با `alpha >= beta >= 0`. در lexicographic solve، `negative_production_utility` minimize می‌شود که معادل maximize کردن `U` است.
+با شرط:
 
-## hierarchy اجرایی فعلی
+```text
+alpha >= beta >= 0
+```
 
-ترتیب stageها در `banbury_aps/v6_stage_policy.py` متمرکز و regression-tested است:
+در solve مرحله‌ای، `negative_production_utility` minimize می‌شود.
+
+## hierarchy اجرایی
+
+ترتیب stageها در `v6_stage_policy.py` ثابت و regression-tested است:
 
 1. `total_service_shortage_batches`
 2. `max_shortage_ratio`
@@ -118,78 +102,133 @@ U = alpha * min(surplus, target)
 13. `sequence_setup_sec`
 14. `makespan_sec`
 
-Production utility اکنون stage واقعی است وقتی policy فعال باشد. Extension و baseline stability هنوز public exact-v6 scope نیستند و فعلاً به‌صورت `TRIVIAL_ZERO` در جایگاه ثابت خود ثبت می‌شوند.
+هر stage غیرصفر فقط وقتی شروع می‌شود که stage قبلی طبق proof criterion بسته شده باشد. `lexicographic_fix_tolerance` مطلق است، نه درصدی.
 
-هر stage غیرصفر فقط در صورت بسته‌شدن proof قبلی شروع می‌شود. `lexicographic_fix_tolerance` یک tolerance مطلق است، نه درصدی از مقدار objective.
+## shift extension
 
-## tardiness در joint-Q
+`prepare_operational_scenario` ابتدا calendar را تا بزرگ‌ترین tier گسترش می‌دهد و `normalized_scenario` downtime را از آن کم می‌کند. سپس `shift_extension_milp.py` انتخاب tier را دوباره endogenous می‌کند.
 
-برای هر Final priority فعال متغیر `JTARD[r,k]` داخل MILP وجود دارد:
+برای هر nominal shift یک one-hot tier داریم. اگر priority از یک effective window استفاده کند، end آن فقط تا endpoint tier انتخاب‌شده مجاز است. stage ششم مجموع cost tierهای انتخابی را minimize می‌کند.
+
+Downtime-split windowها به nominal shift اصلی map می‌شوند؛ در نتیجه شکستن یک شیفت به چند segment باعث charge اشتباه 420/440/460/480 نمی‌شود.
+
+KPIهای مرتبط:
 
 ```text
-JTARD[r,k] >= E[r,k] + age[r] - due[p]
+extension_cost
+shift_extension.enabled
+shift_extension.selected_used_tiers
 ```
-
-برای priority غیرفعال tardiness صفر است. convention با runtime فعلی هماهنگ است: lateness یک‌بار به‌ازای هر priority نهایی زمان‌بندی‌شده جمع می‌شود و quantity-weighted seconds نیست.
-
-## وضعیت weighing relief
-
-machine-sequence block state مربوط به heavy weighing را روی مسیر واقعی ماشین propagate می‌کند:
-
-- source هر ماشین با state صفر شروع می‌شود؛
-- Heavy state را فعال می‌کند؛
-- Master 2 آن را reset می‌کند؛
-- compound عادی state را حفظ می‌کند؛
-- اگر Heavy جدید در حالی اجرا شود که state هنوز فعال است، `weighing_relief_expr` یک violation ثبت می‌کند.
-
-پس فقط Heavyهای کاملاً adjacent بررسی نمی‌شوند. اگر بین دو Heavy یک کار عادی بیاید ولی Master2 نیاید، violation همچنان باقی می‌ماند. `heavy_adjacencies` معیار جداگانه و پایین‌تر در hierarchy است.
 
 ## emergency و contamination
 
-`joint_policy_milp.py` expressionهای quantity-weighted را مستقیماً از `Q[r,k,m]` می‌سازد. public exact-v6 فعلاً emergency flags را fail-fast می‌کند، بنابراین این stageها در scope پذیرفته‌شده معمولاً صفر هستند؛ algebra و ترتیب objective از قبل آماده است.
+eligibility فعلی پروژه مستقیماً flagهای زیر را مصرف می‌کند:
+
+```text
+allow_emergency_binvx_on_c
+allow_emergency_line_rework_on_b
+```
+
+exact-v6 دیگر این flagها را fail-fast نمی‌کند. اگر emergency assignment واقعاً انتخاب شود، `joint_policy_milp.py` مقدار `Q[r,k,m]` را quantity-weighted وارد stageهای emergency و contamination می‌کند.
+
+برای نمونه BINVX روی C هم emergency و هم C-contamination ثبت می‌شود.
+
+## baseline stability
+
+`joint_stability_milp.py` دو objective پایین‌اولویت را native ساخته است:
+
+```text
+baseline_machine_changes
+baseline_start_deviation_sec
+```
+
+Baseline می‌تواند با یکی از سه identity زیر داده شود:
+
+1. ID خروجی v6:
+
+```text
+V6__P::S1::F__K1
+```
+
+2. ID route legacy:
+
+```text
+P__S1__F__L1
+```
+
+که به‌طور deterministic به `P::S1::F / K1` map می‌شود؛
+
+3. identity صریح:
+
+```yaml
+operation_id: P::S1::F
+slot_index: 0
+```
+
+Legacy `DIRECT__...` و `REWORK__...` عمداً map نمی‌شوند، چون exact-v6 هنوز service contract آن عملیات را نهایی نکرده است.
+
+## fixed / freeze replanning
+
+`joint_fixed_milp.py` hard state زیر را برای slot هدف اعمال می‌کند:
+
+- active بودن slot؛
+- `machine`؛
+- `start_sec`؛
+- `qty_batches` یا `qty`.
+
+`end` جداگانه freeze نمی‌شود؛ از duration equation native joint-Q نتیجه می‌شود تا دو تعریف متناقض duration ایجاد نشود.
+
+مسیر public exact-v6 قبل از solve از همان `normalized_scenario` مشترک عبور می‌کند. بنابراین اگر `freeze_until_sec` baseline rowها را به `fixed_jobs` تبدیل کند، route job IDهای legacy نیز اکنون به slot متناظر v6 map می‌شوند.
+
+## weighing relief
+
+state روی sequence واقعی mixer propagate می‌شود:
+
+- source با state صفر؛
+- Heavy state را set می‌کند؛
+- Master2 reset می‌کند؛
+- کار عادی state را حفظ می‌کند؛
+- Heavy بعدی قبل از reset یک `weighing_relief_violations` ثبت می‌کند.
+
+پس rule فقط adjacency ساده نیست.
 
 ## checkpoint-exact با continuous-exact فرق دارد
 
-v6 فعلی برای checkpoint formulation exact است. اگر checkpointها `24h, 26h, 28h, 32h` باشند، قابل‌استفاده‌بودن Final در همان نقاط دقیقاً داخل MILP مدل می‌شود.
+v6 برای checkpoint formulation exact است. اگر checkpointها `24h, 26h, 28h, 32h` باشند، usability در همان نقاط داخل MILP دقیق است.
 
-اما recovery objective فعلی right-endpoint checkpoint area است. اگر دو جواب هر دو بین 24h و 26h recover شوند، این objective الزاماً 25h را از 25.5h تشخیص نمی‌دهد.
+اما recovery objective فعلی right-endpoint checkpoint area است. بنابراین ممکن است دو recovery داخل یک فاصله checkpoint از نظر stage سوم یکسان دیده شوند.
 
-runtime heuristic v4 همچنان audit مستقل event-time را دارد:
+runtime heuristic v4 همچنان continuous event-time audit را دارد:
 
 ```text
 RECOVERY_AREA = integral_[H_service,H_plan] SHORT(t) dt
 ```
 
-پس `OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6` به معنی اثبات optimality برای continuous event-time recovery نیست.
+پس:
 
-## scopeهایی که v6 فعلاً fail-fast می‌کند
+```text
+OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6
+```
 
-برای جلوگیری از جواب ظاهراً معتبر ولی ناقص، این موارد هنوز silently ignore نمی‌شوند و error می‌دهند:
+به معنی optimality برای continuous event-time recovery نیست.
 
-- `direct_requirements`
-- `line_rework_requested`
-- `fixed_jobs`
-- انتخاب endogenous shift-extension tier
-- baseline stability objective
-- emergency BINVX-on-C
-- emergency line-rework-on-B
-- due date محصول متفاوت از `H_service`
+## scopeهای هنوز باز
 
-production/surplus utility دیگر در این فهرست نیست و به‌صورت native در exact-v6 مدل شده است.
+موارد زیر هنوز عمداً fail-fast یا خارج از exact claim هستند:
 
-همچنین هنوز running state کامل برای QC، pallet، operator، raw material و resource-capacity جداگانه وارد orchestration نشده است.
+- `direct_requirements`؛
+- `line_rework_requested` به‌عنوان customer-facing service؛
+- due date محصول متفاوت از `H_service`؛
+- sharing یک initial compound pool بین Final service stock و upstream material؛
+- running WIP/QC/pallet/operator/raw-material resource state کامل؛
+- partial consumption داخل یک priority قبل از completion/aging کامل؛
+- continuous event-time recovery objective داخل MILP.
 
-## وضعیت partial consumption
+### چرا Direct/Rework هنوز باز است؟
 
-مدل فعلی lot-level فرض می‌کند downstream فقط از sourceای استفاده کند که آن source به اندازه‌ی Age خودش usable شده است. مصرف تدریجی قبل از کامل‌شدن priority به‌صورت plant-authoritative هنوز تصمیم‌گیری نشده و عمداً حدس زده نشده است.
+در runtime v4 موجود، shortage Direct/Rework از `unscheduled` بودن می‌آید و checkpoint readiness آن‌ها مثل Final محاسبه نمی‌شود؛ recovery area نیز فقط Final product را دنبال می‌کند. سند مدل فقط گفته Direct/Rework می‌توانند operation باشند، ولی service/checkpoint semantics آن‌ها را نهایی نکرده است. exact-v6 تا روشن‌شدن این قرارداد، رفتار جدید را حدس نمی‌زند.
 
-## معنی status
-
-- `OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6`: تمام stageهای فعال/پیاده‌شده با proof criterion تنظیم‌شده بسته شده‌اند و stageهای خالی `TRIVIAL_ZERO` ثبت شده‌اند.
-- `CHECKPOINT_LEXICOGRAPHIC_V6_LIMIT_REACHED`: incumbent معتبر وجود دارد اما همه‌ی stageهای لازم prove نشده‌اند.
-- `V6_INFEASIBLE` یا `V6_*`: برای formulation پشتیبانی‌شده جواب معتبر پیدا نشده است.
-
-KPIهای boundary:
+## status و boundary
 
 ```text
 checkpoint_exact = true
@@ -197,8 +236,8 @@ continuous_recovery_exact = false
 full_v4_hierarchy_exact = false
 ```
 
-KPIهای جدید شامل `service_demand_by_product`، `production_target_by_product`، allocation موجودی Final، planning-horizon surplus، `production_utility`، tardiness و sequence penalties هستند.
+`full_v4_hierarchy_exact=false` به‌خاطر continuous recovery و scopeهای باز بالا باقی می‌ماند، نه به‌خاطر utility/extension/stability؛ این stageها اکنون native هستند.
 
 ## CI
 
-تا زمان نگارش این سند، GitHub Actions branch قبل از اجرای workflow stepها terminate می‌شود و job با `steps=null` ثبت می‌شود. بنابراین failure فعلی CI نه proof شکست pytest است و نه proof pass شدن regression کامل. PR باید تا اجرای یک regression قابل اعتماد Draft بماند.
+در آخرین head بررسی‌شده، GitHub Actions job در حدود دو ثانیه با `steps=[]` تمام شده است؛ checkout/setup/pytest اصلاً اجرا نشده‌اند. بنابراین conclusion فعلی CI evidence شکست تست‌ها نیست و evidence pass هم نیست. PR تا اجرای regression قابل‌اعتماد Draft می‌ماند.
