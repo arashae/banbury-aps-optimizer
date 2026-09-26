@@ -257,4 +257,4 @@ full_v4_hierarchy_exact = false
 
 ## CI
 
-GitHub Actions در headهای اخیر job را با `steps=null` و بدون runner واقعی تمام کرده است؛ checkout/setup/pytest اجرا نشده‌اند. بنابراین conclusion فعلی CI نه evidence شکست تست‌هاست و نه evidence pass شدن regression کامل. PR تا اجرای regression قابل‌اعتماد Draft می‌ماند.
+در آخرین اجرای متصل به head فعلی، CI run #503 با failure تمام شد، اما job آزمون `steps=null` و `logs_url=null` برگرداند؛ بنابراین checkout/setup/pytest اجرا نشده و این run نتیجه‌ای دربارهٔ pass یا fail تست‌های کد نمی‌دهد. PR تا اجرای regression کامل روی runner قابل‌اعتماد Draft می‌ماند.
