@@ -154,7 +154,14 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         assert_valid_inputs(plant, prepared)
         assert_solver_rule_scope_supported(plant)
         prepared = _apply_lexicographic_proof_contract(prepared)
-        result = _solve_checkpoint_joint_v6(plant, prepared)
+
+        # Use the same shared capacity preparation as the older exact engines:
+        # machine downtime is subtracted from solver-facing windows and a freeze
+        # boundary materializes baseline rows into fixed_jobs. v6 consumes the former
+        # natively and deliberately rejects the latter until fixed/replanning support
+        # is implemented, rather than silently ignoring either operational state.
+        working = normalized_scenario(prepared)
+        result = _solve_checkpoint_joint_v6(plant, working)
         result.kpis["lexicographic_proof_contract"] = {
             "allow_approximate": bool(
                 prepared.get("allow_approximate_lexicographic_proof", False)
@@ -162,7 +169,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "requested_mip_rel_gap": float(
                 prepared.get("lexicographic_mip_rel_gap", 0.0)
             ),
-            "proof_gap": float(prepared.get("lexicographic_proof_gap", 1e-9)),
+            "proof_gap": float(
+                prepared.get("lexicographic_proof_gap", 1e-9)
+            ),
             "fix_tolerance": float(
                 prepared.get("lexicographic_fix_tolerance", 1e-7)
             ),
