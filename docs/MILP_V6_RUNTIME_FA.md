@@ -76,7 +76,24 @@ allocated_final_inventory_equiv[p]
 <= production_target[p]
 ```
 
-اگر یک compound موجود در `usable_inventory` هم‌زمان Final customer stock و upstream material route دیگری باشد، v6 هنوز fail-fast می‌کند؛ چون sharing بین service allocation و material provenance برای همان pool باید صریح مدل شود.
+وقتی یک compound هم‌زمان Final محصولی و ماده‌ی ورودی route دیگری است، موجودی اولیه با یک تراز فیزیکی مشترک تقسیم می‌شود:
+
+```text
+sum_p FINAL_INV_ALLOC[p,c] + FINAL_INV_UNALLOCATED[c]
+= initial_stock[c]
+upstream_initial_supply[c] = FINAL_INV_UNALLOCATED[c]
+```
+
+بنابراین اگر ۵ بچ موجود باشد و ۳ بچ به خدمت مشتری تخصیص یابد، حداکثر ۲ بچ برای مصرف upstream می‌ماند. همین متغیر مانده هم در تراز تجمیعی compound و هم در ظرفیت source-level provenance استفاده می‌شود.
+
+برای Final تولیدشده نیز مقدار قابل‌اعتبار برای مشتری از مصرف ماده جداست:
+
+```text
+FINAL_SERVICE_Q[r,k] + produced_material_outflow[r,k]
+<= Q[r,k]
+```
+
+Checkpointهای service و recovery از `FINAL_SERVICE_Q` استفاده می‌کنند؛ در نتیجه یک بچ تولیدی نیز هم‌زمان خدمت مشتری و ورودی route دیگر شمرده نمی‌شود.
 
 ## production utility
 
