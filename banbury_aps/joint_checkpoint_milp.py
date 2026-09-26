@@ -146,6 +146,7 @@ def add_joint_checkpoint_service_model(
         str, Mapping[int, float]
     ]
     | None = None,
+    service_quantity_var_by_slot: Mapping[Tuple[str, int], int] | None = None,
     epsilon_sec: float = 1.0,
 ) -> JointCheckpointMilpArtifacts:
     """Add service-horizon and recovery constraints directly on joint-Q slots.
@@ -271,7 +272,8 @@ def add_joint_checkpoint_service_model(
                 )
 
             present = joint.y_var[key]
-            quantity = joint.q_total_var[key]
+            service_quantity_vars = service_quantity_var_by_slot or {}
+            quantity = service_quantity_vars.get(key, joint.q_total_var[key])
             end = joint.end_var[key]
             previous_completion = None
             previous_usable = None
