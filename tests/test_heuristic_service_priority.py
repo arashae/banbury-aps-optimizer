@@ -21,6 +21,7 @@ def _job(job_id, product, qty, stage, count, compound, source="route"):
         stage_count=count,
         compound_type="Final" if stage == count - 1 else "Master 1",
         source=source,
+        mandatory=False,
     )
 
 
@@ -50,9 +51,8 @@ def test_service_critical_marks_only_demand_final_lots_and_their_predecessors():
 def test_usable_final_inventory_reduces_service_critical_production_requirement():
     jobs = [
         _job("F1", "P", 5, 0, 1, "FINAL"),
-        _job("F2", "P", 5, 0, 1, "FINAL"),
     ]
-    predecessors = {0: [], 1: []}
+    predecessors = {0: []}
     plant = {"routes": {"P": ["FINAL"]}}
     scenario = {
         "_service_demand_by_product": {"P": 10},
