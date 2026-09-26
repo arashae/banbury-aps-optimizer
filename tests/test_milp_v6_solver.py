@@ -69,6 +69,26 @@ def test_public_solve_routes_explicit_exact_v6_and_optimizes_joint_quantity():
     final_row = next(row for row in result.schedule if row["compound"] == "F")
     assert final_row["start_sec"] == pytest.approx(0.0)
     assert final_row["end_sec"] == pytest.approx(30.0)
+    assert final_row["tardiness_sec"] == pytest.approx(0.0)
+
+    stage_names = [row["name"] for row in result.kpis["lexicographic_stages"]]
+    assert stage_names == [
+        "total_service_shortage_batches",
+        "max_shortage_ratio",
+        "checkpoint_recovery_right_endpoint_batch_seconds",
+        "negative_production_utility",
+        "total_tardiness_sec",
+        "extension_cost",
+        "emergency_batches",
+        "c_contamination_batches",
+        "weighing_relief_violations",
+        "heavy_adjacencies",
+        "baseline_machine_changes",
+        "baseline_start_deviation_sec",
+        "sequence_setup_sec",
+        "makespan_sec",
+    ]
+    assert result.kpis["total_tardiness_sec"] == pytest.approx(0.0)
 
 
 def test_exact_v6_records_eod_shortage_then_recovers_after_master_aging():
@@ -87,6 +107,9 @@ def test_exact_v6_records_eod_shortage_then_recovers_after_master_aging():
     final = next(row for row in result.schedule if row["compound"] == "F")
     assert final["start_sec"] >= master["end_sec"] + 100 - 1e-7
     assert final["ready_after_age_sec"] <= 150 + 1e-7
+    # Earliest feasible path is M 0-10, 100s aging, F 110-120: 70s late vs H_service=50.
+    assert final["tardiness_sec"] == pytest.approx(70.0)
+    assert result.kpis["total_tardiness_sec"] == pytest.approx(70.0)
 
 
 def test_exact_v6_rejects_unimplemented_direct_service_instead_of_silently_ignoring_it():
