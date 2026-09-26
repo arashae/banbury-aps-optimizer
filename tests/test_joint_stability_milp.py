@@ -23,7 +23,7 @@ def _solve(builder, objective):
 
 
 def _build(baseline):
-    operation = RouteOperation("P::F", "P", 0, 1, "Final", "F", 1.0)
+    operation = RouteOperation("P::S1::F", "P", 0, 1, "Final", "F", 1.0)
     builder = Builder()
     joint = add_joint_quantity_model(
         builder=builder,
@@ -54,7 +54,7 @@ def _build(baseline):
 
 def test_baseline_machine_and_start_are_preferred_when_feasible():
     builder, operation, joint, stability = _build(
-        {"V6__P::F__K1": {"machine": "B", "start_sec": 7}}
+        {"V6__P::S1::F__K1": {"machine": "B", "start_sec": 7}}
     )
     objective = {
         **{var: 100.0 * coef for var, coef in stability.machine_change_expr.items()},
@@ -77,8 +77,8 @@ def test_baseline_machine_and_start_are_preferred_when_feasible():
 def test_explicit_operation_and_slot_identity_is_supported():
     builder, operation, joint, stability = _build(
         {
-            "legacy-name": {
-                "operation_id": "P::F",
+            "external-row": {
+                "operation_id": "P::S1::F",
                 "slot_index": 0,
                 "machine": "A",
                 "start_sec": 4,
@@ -88,6 +88,16 @@ def test_explicit_operation_and_slot_identity_is_supported():
     result = _solve(builder, stability.start_deviation_expr)
     assert result.x is not None
     assert (operation.id, 0) in stability.baseline_by_slot
+
+
+def test_legacy_generated_route_baseline_maps_to_same_v6_slot():
+    builder, operation, joint, stability = _build(
+        {"P__S1__F__L1": {"machine": "A", "start_sec": 6}}
+    )
+    result = _solve(builder, stability.start_deviation_expr)
+    assert result.x is not None
+    assert (operation.id, 0) in stability.baseline_by_slot
+    assert result.x[joint.start_var[operation.id, 0]] == pytest.approx(6.0)
 
 
 def test_unresolvable_legacy_baseline_id_fails_instead_of_silently_dropping_stability():
