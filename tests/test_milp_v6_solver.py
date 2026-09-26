@@ -337,17 +337,14 @@ def _shared_final_upstream_inventory_plant():
     return {
         "machines": {"A": {}},
         "compounds": {
-            # Production is intentionally beyond H_plan; opening stock is the only
-            # feasible source of C for either customer service or P2's material flow.
-            "C": {
-                "type": "Master 1",
-                "mix_sec": {"A": 1000},
-                "age_after_sec": 0,
-            },
+            "B": {"type": "Master 1", "mix_sec": {"A": 10}, "age_after_sec": 0},
+            "C": {"type": "Master 1", "mix_sec": {"A": 10}, "age_after_sec": 0},
             "F": {"type": "Final", "mix_sec": {"A": 10}, "age_after_sec": 0},
             "ZFLAP": {"type": "Cleaner", "mix_sec": {"A": 10}, "age_after_sec": 0},
         },
-        "routes": {"P1": ["C"], "P2": ["C", "F"]},
+        # P1's Final stock and P2's intermediate requirement both use physical C.
+        # The B predecessor prevents either route from creating C for free.
+        "routes": {"P1": ["B", "C"], "P2": ["B", "C", "F"]},
         "rules": {
             "between_priority_sec": {"A": 0},
             "default_inter_batch_gap_sec": 0,
@@ -355,17 +352,17 @@ def _shared_final_upstream_inventory_plant():
             "final_default_max_batches_per_priority": 20,
             "weighing_heavy_masters": [],
             "avoid_consecutive_on_A": [],
-            "eligibility_overrides": {"C": ["A"], "F": ["A"]},
+            "eligibility_overrides": {"B": ["A"], "C": ["A"], "F": ["A"]},
         },
     }
 
 
 def _shared_final_upstream_scenario(opening_c):
-    scenario = _scenario(service=100, planning=200, demand=1)
+    scenario = _scenario(service=10, planning=20, demand=1, checkpoints=[20])
     scenario["demand_by_product"] = {"P1": 1, "P2": 1}
     scenario["usable_inventory"] = {"C": opening_c}
+    scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 20}]}
     return scenario
-
 
 def test_public_v6_does_not_double_use_one_initial_final_batch_as_material():
     result = solve(
