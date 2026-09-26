@@ -1,0 +1,783 @@
+from __future__ import annotations
+
+import math
+import time
+from typing import Any, Dict, Mapping, Sequence, Tuple
+
+import numpy as np
+from scipy.optimize import milp
+
+from .core import SolveResult, eligible_machines
+from .joint_checkpoint_milp import add_joint_checkpoint_service_model
+from .joint_quantity_milp import add_joint_quantity_model
+from .lot_sizing import lot_size_bounds
+from .machine_sequence_milp import add_machine_sequence_model
+from .material_flow_milp import add_material_flow_model
+from .material_provenance_milp import (
+    DownstreamMaterialLot,
+    InventoryMaterialLot,
+    MaterialRequirement,
+    ProducedMaterialLot,
+    add_material_provenance_model,
+)
+from .milp_v4 import Builder
+from .model_vnext import build_route_graph, resolve_horizon_policy
+
+
+_SUPPORTED_MODES = {"hierarchical_v4", "lexicographic_v4"}
+_SUPPORTED_ENGINES = {"exact_v6", "milp_v6", "checkpoint_milp_v6"}
+
+
+def _status_name(status: int) -> str:
+    return {
+        0: "OPTIMAL",
+        1: "LIMIT_REACHED",
+        2: "INFEASIBLE",
+        3: "UNBOUNDED",
+        4: "ERROR",
+    }.get(int(status), f"STATUS_{status}")
+
+
+def _gap_of(result: Any) -> float | None:
+    value = getattr(result, "mip_gap", None)
+    if value is None:
+        return None
+    parsed = float(value)
+    return parsed if np.isfinite(parsed) else None
+
+
+def _expr_value(expr: Mapping[int, float], values: np.ndarray) -> float:
+    return float(sum(float(coef) * float(values[int(idx)]) for idx, coef in expr.items()))
+
+
+def _objective_vector(size: int, expr: Mapping[int, float]) -> np.ndarray:
+    out = np.zeros(size, dtype=float)
+    for variable, coefficient in expr.items():
+        if abs(float(coefficient)) > 1e-15:
+            out[int(variable)] = float(coefficient)
+    return out
+
+
+def _nonnegative_float(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be finite and non-negative")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be numeric") from exc
+    if not math.isfinite(parsed) or parsed < 0:
+        raise ValueError(f"{field} must be finite and non-negative")
+    return parsed
+
+
+def _positive_int(value: Any, field: str) -> int:
+    parsed = _nonnegative_float(value, field)
+    if parsed <= 0 or abs(parsed - round(parsed)) > 1e-9:
+        raise ValueError(f"{field} must be a positive integer")
+    return int(round(parsed))
+
+
+def _validate_supported_scope(plant: Mapping[str, Any], scenario: Mapping[str, Any]) -> None:
+    mode = str(scenario.get("objective_mode", "hierarchical_v4")).lower()
+    if mode not in _SUPPORTED_MODES:
+        raise ValueError(f"MILP v6 requires objective_mode in {sorted(_SUPPORTED_MODES)}")
+    engine = str(scenario.get("engine", "")).lower()
+    if engine not in _SUPPORTED_ENGINES:
+        raise ValueError(
+            "MILP v6 is opt-in; set engine to one of " + ", ".join(sorted(_SUPPORTED_ENGINES))
+        )
+
+    unsupported = []
+    if any(float(v) > 0 for v in (scenario.get("direct_requirements", {}) or {}).values()):
+        unsupported.append("direct_requirements")
+    if any(float(v) > 0 for v in (scenario.get("line_rework_requested", {}) or {}).values()):
+        unsupported.append("line_rework_requested")
+    if scenario.get("fixed_jobs"):
+        unsupported.append("fixed_jobs")
+    if bool((scenario.get("shift_extension_policy", {}) or {}).get("enabled", False)):
+        unsupported.append("shift_extension_policy.enabled")
+    if bool((scenario.get("production_utility_policy", {}) or {}).get("enabled", False)):
+        unsupported.append("production_utility_policy.enabled")
+    if scenario.get("baseline_schedule") or scenario.get("baseline_jobs"):
+        unsupported.append("baseline stability objective")
+    if bool(scenario.get("allow_emergency_binvx_on_c", False)):
+        unsupported.append("allow_emergency_binvx_on_c")
+    if bool(scenario.get("allow_emergency_line_rework_on_b", False)):
+        unsupported.append("allow_emergency_line_rework_on_b")
+    if unsupported:
+        raise ValueError(
+            "exact_v6 checkpoint solver does not yet implement: "
+            + ", ".join(unsupported)
+        )
+
+    due = scenario.get("due_by_product_sec", {}) or {}
+    service = resolve_horizon_policy(scenario).service_horizon_sec
+    nonservice_due = {
+        str(product): value
+        for product, value in due.items()
+        if int(value) != int(service)
+    }
+    if nonservice_due:
+        raise ValueError(
+            "exact_v6 currently requires product due dates to equal service_horizon_sec; "
+            f"unsupported due_by_product_sec={nonservice_due}"
+        )
+
+    if not isinstance(plant.get("machines", {}), Mapping) or not plant.get("machines"):
+        raise ValueError("plant.machines must be a non-empty mapping")
+
+
+def _rule_lot_max(compound: str, compound_type: str, plant: Mapping[str, Any]) -> int:
+    rules = plant.get("rules", {})
+    explicit = rules.get("max_batches_per_priority", {}) or {}
+    if compound in explicit:
+        return _positive_int(explicit[compound], f"max_batches_per_priority[{compound!r}]")
+    if compound_type == "Final":
+        return _positive_int(rules.get("final_default_max_batches_per_priority", 60), "final_default_max_batches_per_priority")
+    if compound_type == "Line Rework":
+        return _positive_int(rules.get("line_rework_max_batches_per_priority", 30), "line_rework_max_batches_per_priority")
+    return _positive_int(rules.get("default_max_batches_per_priority", 999999), "default_max_batches_per_priority")
+
+
+def _processing_parameters(
+    compound: str,
+    machine: str,
+    plant: Mapping[str, Any],
+) -> Tuple[float, float, float]:
+    compounds = plant.get("compounds", {})
+    spec = compounds[compound]
+    rules = plant.get("rules", {})
+    raw_mix = (spec.get("mix_sec", {}) or {}).get(machine)
+    if raw_mix is None:
+        raw_mix = (
+            (rules.get("duration_fallback_sec", {}) or {})
+            .get(compound, {})
+            .get(machine)
+        )
+    if raw_mix is None:
+        raise ValueError(f"No processing time for {compound} on {machine}")
+    processing = _nonnegative_float(raw_mix, f"mix_sec[{compound}][{machine}]")
+    if processing <= 0:
+        raise ValueError(f"mix_sec[{compound}][{machine}] must be > 0")
+    gap = _nonnegative_float(
+        spec.get("inter_batch_gap_sec", rules.get("default_inter_batch_gap_sec", 0)),
+        f"inter_batch_gap_sec[{compound}]",
+    )
+    fixed = 0.0
+    if machine == "B" and compound in {"CCQRW", "CKUW"}:
+        fixed += float(plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240))
+    if machine == "C" and compound in {"AHSUW", "AHTUW"}:
+        fixed += float(rules.get("c_zflap_clean_sec", 180))
+    return processing, gap, fixed
+
+
+def _machine_lot_bounds(
+    compound: str,
+    machine: str,
+    plant: Mapping[str, Any],
+    scenario: Mapping[str, Any],
+) -> Tuple[int, int]:
+    spec = plant["compounds"][compound]
+    processing, gap, fixed = _processing_parameters(compound, machine, plant)
+    windows = list((scenario.get("shifts", {}) or {}).get(machine, []))
+    fit_caps = []
+    for window in windows:
+        width = max(0.0, float(window["end_sec"]) - float(window["start_sec"]) - fixed)
+        if width <= 0:
+            continue
+        if gap > 0:
+            cap = int(math.floor((width + gap + 1e-9) / (processing + gap)))
+        else:
+            cap = int(math.floor(width / processing + 1e-9))
+        if cap > 0:
+            fit_caps.append(cap)
+    if not fit_caps:
+        raise ValueError(f"{compound} has no positive lot that fits a {machine} capacity window")
+    hard_max = min(
+        _rule_lot_max(compound, str(spec.get("type", "")), plant),
+        max(fit_caps),
+    )
+    minimum, maximum, _ = lot_size_bounds(compound, dict(plant), dict(scenario), hard_max)
+    return int(minimum), int(maximum)
+
+
+def _gross_upper_by_operation(
+    operations: Mapping[str, Any],
+    demand: Mapping[str, float],
+) -> Dict[str, int]:
+    own: Dict[str, int] = {}
+    pool_total: Dict[str, int] = {}
+    for op_id, operation in operations.items():
+        product_demand = float(demand.get(operation.product, 0.0))
+        quantity = int(math.ceil(product_demand * float(operation.batches_per_final_equivalent) - 1e-9))
+        own[op_id] = max(0, quantity)
+        pool_total[operation.compound] = pool_total.get(operation.compound, 0) + max(0, quantity)
+    out = {}
+    for op_id, operation in operations.items():
+        if operation.stage_index == operation.stage_count - 1:
+            out[op_id] = max(1, own[op_id])
+        else:
+            # Shared same-code intermediates are fungible in the reviewed model. Give
+            # every operation carrying that code enough headroom to serve the pool;
+            # makespan/setup objectives suppress gratuitous duplicate production.
+            out[op_id] = max(1, pool_total.get(operation.compound, own[op_id]))
+    return out
+
+
+def _build_model_inputs(
+    plant: Mapping[str, Any],
+    scenario: Mapping[str, Any],
+    operations: Mapping[str, Any],
+) -> Dict[str, Any]:
+    machines = [str(machine) for machine in plant["machines"]]
+    demand = {
+        str(product): _nonnegative_float(qty, f"demand_by_product[{product!r}]")
+        for product, qty in (scenario.get("demand_by_product", {}) or {}).items()
+        if float(qty) > 0
+    }
+    gross_upper = _gross_upper_by_operation(operations, demand)
+
+    eligible: Dict[str, list[str]] = {}
+    lot_bounds: Dict[Tuple[str, str], Tuple[int, int]] = {}
+    processing: Dict[Tuple[str, str], float] = {}
+    gap: Dict[Tuple[str, str], float] = {}
+    fixed: Dict[Tuple[str, str], float] = {}
+    slots: Dict[str, int] = {}
+    quantity_ub_by_slot: Dict[Tuple[str, int], float] = {}
+
+    for op_id, operation in operations.items():
+        candidates = [
+            str(machine)
+            for machine in eligible_machines(operation.compound, dict(plant), dict(scenario))
+            if str(machine) in machines and (scenario.get("shifts", {}) or {}).get(str(machine))
+        ]
+        if not candidates:
+            raise ValueError(f"operation {op_id!r}/{operation.compound} has no eligible machine")
+        eligible[op_id] = candidates
+        machine_maxima = []
+        for machine in candidates:
+            minimum, maximum = _machine_lot_bounds(operation.compound, machine, plant, scenario)
+            lot_bounds[op_id, machine] = (minimum, maximum)
+            p, g, f = _processing_parameters(operation.compound, machine, plant)
+            processing[op_id, machine] = p
+            gap[op_id, machine] = g
+            fixed[op_id, machine] = f
+            machine_maxima.append(maximum)
+
+        conservative_slot_capacity = max(1, min(machine_maxima))
+        slot_count = max(1, int(math.ceil(gross_upper[op_id] / conservative_slot_capacity)))
+        configured_cap = int(scenario.get("v6_max_slots_per_operation", 80))
+        if slot_count > configured_cap:
+            raise ValueError(
+                f"operation {op_id!r} requires {slot_count} priority slots, above "
+                f"v6_max_slots_per_operation={configured_cap}"
+            )
+        slots[op_id] = slot_count
+        slot_ub = float(max(machine_maxima))
+        for slot in range(slot_count):
+            quantity_ub_by_slot[op_id, slot] = slot_ub
+
+    release_by_compound = scenario.get("release_by_compound_sec", {}) or {}
+    release = {
+        op_id: _nonnegative_float(
+            release_by_compound.get(operation.compound, 0),
+            f"release_by_compound_sec[{operation.compound!r}]",
+        )
+        for op_id, operation in operations.items()
+    }
+    return {
+        "machines": machines,
+        "demand": demand,
+        "eligible": eligible,
+        "lot_bounds": lot_bounds,
+        "processing": processing,
+        "gap": gap,
+        "fixed": fixed,
+        "slots": slots,
+        "quantity_ub_by_slot": quantity_ub_by_slot,
+        "release": release,
+        "gross_upper": gross_upper,
+    }
+
+
+def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
+    """Solve the reviewed joint-Q target as a checkpoint-exact staged MILP.
+
+    This is intentionally narrower than the full v4 policy. It is exact for the
+    implemented checkpoint formulation, quantity/assignment/timing, machine sequence,
+    pooled material conservation and lot-level material provenance. It does *not*
+    claim exact continuous event-time recovery or the still-unimplemented v4 stages
+    rejected by :func:`_validate_supported_scope`.
+    """
+    started = time.time()
+    _validate_supported_scope(plant, scenario)
+    horizons = resolve_horizon_policy(scenario)
+    operations, arcs = build_route_graph(plant)
+    demand = {
+        str(product): float(qty)
+        for product, qty in (scenario.get("demand_by_product", {}) or {}).items()
+        if float(qty) > 0
+    }
+    unknown_demand = sorted(set(demand) - set(plant.get("routes", {})))
+    if unknown_demand:
+        raise ValueError("unknown demanded product route(s): " + ", ".join(unknown_demand))
+    if not demand:
+        return SolveResult(
+            "NO_JOBS",
+            True,
+            0.0,
+            0.0,
+            0.0,
+            "No positive route demand",
+            [],
+            [],
+            {
+                "engine": "highs_checkpoint_joint_q_v6",
+                "engine_revision": "v6",
+                "objective_mode": str(scenario.get("objective_mode", "hierarchical_v4")),
+                "lexicographic_stages": [],
+                "checkpoint_exact": True,
+                "continuous_recovery_exact": False,
+            },
+        )
+
+    # Ignore operations belonging only to products with zero demand. This keeps the
+    # target MILP sparse while retaining cross-product sharing among demanded routes.
+    operations = {
+        op_id: op for op_id, op in operations.items() if op.product in demand
+    }
+    arcs = tuple(
+        arc for arc in arcs if arc.upstream in operations and arc.downstream in operations
+    )
+    inputs = _build_model_inputs(plant, scenario, operations)
+    builder = Builder()
+
+    joint = add_joint_quantity_model(
+        builder=builder,
+        operations=operations,
+        machines=inputs["machines"],
+        slots_by_operation=inputs["slots"],
+        eligible_machines_by_operation=inputs["eligible"],
+        lot_bounds=inputs["lot_bounds"],
+        processing_sec_per_batch=inputs["processing"],
+        inter_batch_gap_sec=inputs["gap"],
+        fixed_inside_priority_sec=inputs["fixed"],
+        availability_windows_by_machine=scenario.get("shifts", {}),
+        release_sec_by_operation=inputs["release"],
+        horizon_sec=horizons.planning_horizon_sec,
+    )
+
+    # Operation totals are explicit variables so aggregate material conservation can
+    # be composed with slot-level quantity/timing/provenance.
+    operation_total_var: Dict[str, int] = {}
+    operation_total_ub: Dict[str, float] = {}
+    for op_id, slot_ids in joint.slot_ids_by_operation.items():
+        upper = sum(inputs["quantity_ub_by_slot"][op_id, slot] for slot in slot_ids)
+        total = builder.var(f"QOP[{op_id}]", 0.0, upper, integer=True)
+        expression = {total: 1.0}
+        for slot in slot_ids:
+            expression[joint.q_total_var[op_id, slot]] = -1.0
+        builder.eq(expression, 0.0)
+        operation_total_var[op_id] = total
+        operation_total_ub[op_id] = upper
+
+    sequence = add_machine_sequence_model(
+        builder=builder,
+        joint=joint,
+        operations=operations,
+        machines=inputs["machines"],
+        plant=plant,
+        horizon_sec=horizons.planning_horizon_sec,
+        earliest_start_by_operation=inputs["release"],
+    )
+
+    usable_inventory = {
+        str(compound): _nonnegative_float(qty, f"usable_inventory[{compound!r}]")
+        for compound, qty in (scenario.get("usable_inventory", {}) or {}).items()
+        if float(qty) > 0
+    }
+    material = add_material_flow_model(
+        builder=builder,
+        operations=operations,
+        arcs=arcs,
+        production_var=operation_total_var,
+        production_ub=operation_total_ub,
+        initial_inventory_by_compound={
+            compound: quantity
+            for compound, quantity in usable_inventory.items()
+            if compound in {op.compound for op in operations.values()}
+        },
+    )
+
+    produced_lots: Dict[str, ProducedMaterialLot] = {}
+    downstream_lots: Dict[str, DownstreamMaterialLot] = {}
+    requirements: list[MaterialRequirement] = []
+    incoming_by_downstream: Dict[str, list[Any]] = {}
+    for arc in arcs:
+        incoming_by_downstream.setdefault(arc.downstream, []).append(arc)
+
+    for op_id, operation in operations.items():
+        age = _nonnegative_float(
+            plant["compounds"][operation.compound].get("age_after_sec", 0),
+            f"age_after_sec[{operation.compound!r}]",
+        )
+        for slot in joint.slot_ids_by_operation[op_id]:
+            lot_id = f"{op_id}::K{slot}"
+            produced_lots[lot_id] = ProducedMaterialLot(
+                id=lot_id,
+                compound=operation.compound,
+                quantity_var=joint.q_total_var[op_id, slot],
+                quantity_ub=inputs["quantity_ub_by_slot"][op_id, slot],
+                end_var=joint.end_var[op_id, slot],
+                latest_end_sec=float(horizons.planning_horizon_sec),
+                age_after_sec=age,
+            )
+            if incoming_by_downstream.get(op_id):
+                downstream_lots[lot_id] = DownstreamMaterialLot(
+                    id=lot_id,
+                    quantity_var=joint.q_total_var[op_id, slot],
+                    quantity_ub=inputs["quantity_ub_by_slot"][op_id, slot],
+                    start_var=joint.start_var[op_id, slot],
+                    earliest_start_sec=float(inputs["release"].get(op_id, 0.0)),
+                )
+                for arc in incoming_by_downstream[op_id]:
+                    upstream = operations[arc.upstream]
+                    requirements.append(
+                        MaterialRequirement(
+                            sink_lot_id=lot_id,
+                            upstream_compound=upstream.compound,
+                            upstream_batches_per_downstream_batch=float(
+                                arc.upstream_batches_per_downstream_batch
+                            ),
+                        )
+                    )
+
+    inventory_lots = {
+        f"INV::{compound}": InventoryMaterialLot(
+            id=f"INV::{compound}",
+            compound=compound,
+            quantity=quantity,
+            ready_sec=0.0,
+        )
+        for compound, quantity in usable_inventory.items()
+        if quantity > 0 and compound in {op.compound for op in operations.values()}
+    }
+    provenance = add_material_provenance_model(
+        builder=builder,
+        produced_lots=produced_lots,
+        inventory_lots=inventory_lots,
+        downstream_lots=downstream_lots,
+        requirements=requirements,
+    )
+
+    final_inventory_equiv: Dict[str, float] = {}
+    age_by_operation: Dict[str, float] = {}
+    for op_id, operation in operations.items():
+        age_by_operation[op_id] = float(
+            plant["compounds"][operation.compound].get("age_after_sec", 0) or 0
+        )
+        if operation.stage_index == operation.stage_count - 1:
+            physical = float(usable_inventory.get(operation.compound, 0.0))
+            final_inventory_equiv[operation.product] = (
+                physical / float(operation.batches_per_final_equivalent)
+            )
+
+    checkpoint = add_joint_checkpoint_service_model(
+        builder=builder,
+        joint=joint,
+        operations=operations,
+        demand_by_product=demand,
+        initial_final_inventory_equiv_by_product=final_inventory_equiv,
+        quantity_ub_by_slot=inputs["quantity_ub_by_slot"],
+        age_after_sec_by_operation=age_by_operation,
+        service_horizon_sec=horizons.service_horizon_sec,
+        planning_horizon_sec=horizons.planning_horizon_sec,
+        recovery_checkpoints_sec=horizons.recovery_checkpoints_sec,
+    )
+
+    makespan = builder.var("V6_CMAX", 0.0, float(horizons.planning_horizon_sec))
+    for end_var in joint.end_var.values():
+        builder.ge({makespan: 1.0, end_var: -1.0}, 0.0)
+
+    stages = [
+        ("total_service_shortage_batches", dict(checkpoint.eod_shortage_expr)),
+        ("max_shortage_ratio", {checkpoint.fairness_var: 1.0}),
+        ("checkpoint_recovery_right_endpoint_batch_seconds", dict(checkpoint.recovery_right_expr)),
+        ("heavy_adjacencies", dict(sequence.heavy_adjacency_expr)),
+        ("sequence_setup_sec", dict(sequence.setup_expr)),
+        ("makespan_sec", {makespan: 1.0}),
+    ]
+
+    total_limit = max(0.01, float(scenario.get("solver_time_limit_sec", 120.0)))
+    requested_gap = float(scenario.get("lexicographic_mip_rel_gap", 0.0))
+    proof_gap = float(scenario.get("lexicographic_proof_gap", 1e-9))
+    fix_tolerance = max(0.0, float(scenario.get("lexicographic_fix_tolerance", 1e-7)))
+    if requested_gap > 1e-15 and not bool(scenario.get("allow_approximate_lexicographic_proof", False)):
+        raise ValueError(
+            "nonzero lexicographic_mip_rel_gap requires allow_approximate_lexicographic_proof=true"
+        )
+
+    stage_log = []
+    last_result = None
+    all_proven = True
+    for stage_index, (name, expression) in enumerate(stages, start=1):
+        if not expression or all(abs(float(value)) <= 1e-15 for value in expression.values()):
+            stage_log.append(
+                {
+                    "stage": stage_index,
+                    "name": name,
+                    "status": "TRIVIAL_ZERO",
+                    "objective_value": 0.0,
+                    "mip_gap": 0.0,
+                    "proven_optimal": True,
+                    "solve_seconds": 0.0,
+                    "fix_tolerance_abs": 0.0,
+                }
+            )
+            continue
+        remaining = total_limit - (time.time() - started)
+        if remaining <= 1e-6:
+            all_proven = False
+            stage_log.append(
+                {
+                    "stage": stage_index,
+                    "name": name,
+                    "status": "NOT_STARTED_TIME_BUDGET",
+                    "proven_optimal": False,
+                }
+            )
+            break
+        _, integrality, bounds, constraints = builder.build()
+        stage_started = time.time()
+        result = milp(
+            c=_objective_vector(len(builder.names), expression),
+            integrality=integrality,
+            bounds=bounds,
+            constraints=constraints,
+            options={
+                "time_limit": max(0.01, remaining),
+                "mip_rel_gap": max(0.0, requested_gap),
+                "presolve": True,
+                "disp": bool(scenario.get("solver_log", False)),
+            },
+        )
+        elapsed = time.time() - stage_started
+        gap_value = _gap_of(result)
+        status = _status_name(int(result.status))
+        if result.x is None:
+            return SolveResult(
+                f"V6_{status}",
+                False,
+                None,
+                gap_value,
+                time.time() - started,
+                str(result.message),
+                [],
+                [],
+                {
+                    "engine": "highs_checkpoint_joint_q_v6",
+                    "engine_revision": "v6",
+                    "objective_mode": str(scenario.get("objective_mode")),
+                    "lexicographic_stages": stage_log
+                    + [{"stage": stage_index, "name": name, "status": status, "proven_optimal": False}],
+                    "checkpoint_exact": True,
+                    "continuous_recovery_exact": False,
+                },
+            )
+        value = _expr_value(expression, result.x)
+        proven = int(result.status) == 0 and (
+            gap_value is None or gap_value <= proof_gap + 1e-15
+        )
+        stage_log.append(
+            {
+                "stage": stage_index,
+                "name": name,
+                "status": status,
+                "objective_value": value,
+                "reported_fun": float(result.fun) if result.fun is not None else None,
+                "mip_gap": gap_value,
+                "proven_optimal": proven,
+                "solve_seconds": round(elapsed, 6),
+                "fix_tolerance_abs": fix_tolerance if proven else None,
+            }
+        )
+        last_result = result
+        if not proven:
+            all_proven = False
+            break
+        builder.add(dict(expression), value - fix_tolerance, value + fix_tolerance)
+
+    if last_result is None:
+        _, integrality, bounds, constraints = builder.build()
+        last_result = milp(
+            c=np.zeros(len(builder.names), dtype=float),
+            integrality=integrality,
+            bounds=bounds,
+            constraints=constraints,
+            options={"time_limit": max(0.01, total_limit), "mip_rel_gap": 0.0, "presolve": True},
+        )
+        if last_result.x is None:
+            return SolveResult(
+                "V6_INFEASIBLE",
+                False,
+                None,
+                _gap_of(last_result),
+                time.time() - started,
+                str(last_result.message),
+                [],
+                [],
+                {"engine": "highs_checkpoint_joint_q_v6", "engine_revision": "v6"},
+            )
+
+    solution = last_result.x
+    schedule = []
+    for op_id, operation in operations.items():
+        compound_spec = plant["compounds"][operation.compound]
+        age = float(compound_spec.get("age_after_sec", 0) or 0)
+        for slot in joint.slot_ids_by_operation[op_id]:
+            if solution[joint.y_var[op_id, slot]] <= 0.5:
+                continue
+            machine = next(
+                (
+                    candidate
+                    for candidate in inputs["eligible"][op_id]
+                    if (op_id, slot, candidate) in joint.x_var
+                    and solution[joint.x_var[op_id, slot, candidate]] > 0.5
+                ),
+                None,
+            )
+            shift_index = None
+            if machine is not None:
+                shift_index = next(
+                    (
+                        index
+                        for (candidate_op, candidate_slot, candidate_machine, index), variable
+                        in joint.window_var.items()
+                        if candidate_op == op_id
+                        and candidate_slot == slot
+                        and candidate_machine == machine
+                        and solution[variable] > 0.5
+                    ),
+                    None,
+                )
+            start_value = float(solution[joint.start_var[op_id, slot]])
+            end_value = float(solution[joint.end_var[op_id, slot]])
+            quantity = int(round(float(solution[joint.q_total_var[op_id, slot]])))
+            due = horizons.service_horizon_sec if operation.stage_index == operation.stage_count - 1 else None
+            ready = end_value + age
+            schedule.append(
+                {
+                    "job_id": f"V6__{op_id}__K{slot + 1}",
+                    "product": operation.product,
+                    "stage": operation.stage_index + 1,
+                    "compound": operation.compound,
+                    "type": operation.stage_name,
+                    "qty_batches": quantity,
+                    "machine": machine,
+                    "shift_index": shift_index,
+                    "start_sec": round(start_value, 3),
+                    "end_sec": round(end_value, 3),
+                    "duration_sec": round(end_value - start_value, 3),
+                    "ready_after_age_sec": round(ready, 3),
+                    "due_sec": due,
+                    "tardiness_sec": round(max(0.0, ready - due), 3) if due is not None else 0.0,
+                    "source": "route",
+                    "fixed": False,
+                }
+            )
+    schedule.sort(key=lambda row: (row["machine"] or "Z", row["start_sec"], row["compound"]))
+
+    shortage_by_checkpoint: Dict[int, Dict[str, float]] = {}
+    for h_index, checkpoint_sec in enumerate(checkpoint.checkpoints_sec):
+        shortage_by_checkpoint[int(checkpoint_sec)] = {
+            product: round(float(solution[checkpoint.shortage[product, h_index]]), 6)
+            for product in demand
+        }
+    eod_shortage = shortage_by_checkpoint[int(checkpoint.checkpoints_sec[0])]
+    unscheduled = [
+        {
+            "job_id": f"SERVICE_SHORTAGE::{product}",
+            "product": product,
+            "compound": operations[next(op_id for op_id, op in operations.items() if op.product == product and op.stage_index == op.stage_count - 1)].compound,
+            "qty": quantity,
+            "reason": "service_horizon_shortage",
+        }
+        for product, quantity in eod_shortage.items()
+        if quantity > 1e-7
+    ]
+
+    fully_proven = all_proven and len(stage_log) == len(stages)
+    final_gap = _gap_of(last_result)
+    model_size = {
+        "variables": len(builder.names),
+        "binary_or_integer_variables": int(np.count_nonzero(np.asarray(builder.integer, dtype=np.int8))),
+        "constraints": len(builder.clb),
+        "nonzeros": len(builder.vals),
+        "route_operations": len(operations),
+        "route_arcs": len(arcs),
+        "priority_slots": sum(len(v) for v in joint.slot_ids_by_operation.values()),
+        "machine_sequence_arcs": len(sequence.arc_var),
+        "produced_material_links": len(provenance.produced_flow_var),
+        "inventory_material_links": len(provenance.inventory_flow_var),
+    }
+    ending_inventory = {
+        compound: round(float(solution[var]), 6)
+        for compound, var in material.ending_inventory_var.items()
+    }
+    status = (
+        "OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6"
+        if fully_proven
+        else "CHECKPOINT_LEXICOGRAPHIC_V6_LIMIT_REACHED"
+    )
+    message = (
+        "HiGHS joint-Q checkpoint MILP v6; exact for implemented checkpoint formulation; "
+        f"{sum(1 for row in stage_log if row.get('proven_optimal'))}/{len(stages)} stages proved optimal; "
+        "continuous event-time recovery exactness is not claimed"
+    )
+    return SolveResult(
+        status,
+        True,
+        float(last_result.fun) if last_result.fun is not None else None,
+        final_gap,
+        time.time() - started,
+        message,
+        schedule,
+        unscheduled,
+        {
+            "engine": "highs_checkpoint_joint_q_v6",
+            "engine_revision": "v6",
+            "objective_mode": str(scenario.get("objective_mode")),
+            "checkpoint_exact": True,
+            "continuous_recovery_exact": False,
+            "full_v4_hierarchy_exact": False,
+            "lexicographic_optimal": fully_proven,
+            "lexicographic_stages": stage_log,
+            "service_horizon_sec": horizons.service_horizon_sec,
+            "planning_horizon_sec": horizons.planning_horizon_sec,
+            "service_shortage_by_checkpoint": shortage_by_checkpoint,
+            "eod_shortage_by_product": eod_shortage,
+            "ending_inventory_by_compound": ending_inventory,
+            "makespan_sec": round(max((float(row["end_sec"]) for row in schedule), default=0.0), 3),
+            "model_size": model_size,
+            "implementation_boundary": {
+                "exact": [
+                    "joint_Q_quantity_assignment_timing",
+                    "availability_windows",
+                    "machine_nonoverlap_pairwise_setup",
+                    "pooled_material_conservation",
+                    "lot_material_provenance_and_aging",
+                    "service_shortage_at_checkpoints",
+                    "checkpoint_recovery_right_endpoint_objective",
+                ],
+                "not_claimed_exact": [
+                    "continuous_event_time_recovery_area",
+                    "complete_hierarchical_v4_objective_stack",
+                    "direct_and_line_rework_service",
+                    "shift_extension_choice",
+                    "baseline_stability",
+                    "full_running_WIP_resource_state",
+                    "partial_within_priority_consumption",
+                ],
+            },
+        },
+    )
