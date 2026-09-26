@@ -45,6 +45,27 @@ def _slot_from_v6_job_id(job_id: str) -> tuple[str, int] | None:
     return op_id, slot
 
 
+def _slot_from_legacy_route_job_id(job_id: str) -> tuple[str, int] | None:
+    """Map ``product__Sx__compound__Ly`` route ids to v6 operation/slot ids."""
+    if job_id.startswith("DIRECT__") or job_id.startswith("REWORK__"):
+        return None
+    if "__L" not in job_id:
+        return None
+    head, raw_lot = job_id.rsplit("__L", 1)
+    if not raw_lot.isdigit() or int(raw_lot) <= 0 or "__" not in head:
+        return None
+    route_prefix, compound = head.rsplit("__", 1)
+    if "__S" not in route_prefix or not compound:
+        return None
+    product, raw_stage = route_prefix.rsplit("__S", 1)
+    if not product or not raw_stage.isdigit() or int(raw_stage) <= 0:
+        return None
+    return (
+        f"{product}::S{int(raw_stage)}::{compound}",
+        int(raw_lot) - 1,
+    )
+
+
 def _resolve_slot(job_id: str, spec: Mapping[str, Any]) -> tuple[str, int]:
     if "operation_id" in spec or "slot_index" in spec:
         if "operation_id" not in spec or "slot_index" not in spec:
@@ -60,13 +81,16 @@ def _resolve_slot(job_id: str, spec: Mapping[str, Any]) -> tuple[str, int]:
         return op_id, int(round(raw_slot))
 
     parsed = _slot_from_v6_job_id(str(job_id))
-    if parsed is None:
-        raise ValueError(
-            "exact_v6 baseline rows must use a V6 job id such as "
-            "V6__<operation_id>__K1, or provide operation_id + slot_index explicitly; "
-            f"cannot resolve {job_id!r}"
-        )
-    return parsed
+    if parsed is not None:
+        return parsed
+    parsed = _slot_from_legacy_route_job_id(str(job_id))
+    if parsed is not None:
+        return parsed
+    raise ValueError(
+        "exact_v6 baseline rows must use a V6 job id, a legacy route id "
+        "<product>__S<n>__<compound>__L<n>, or explicit operation_id + slot_index; "
+        f"cannot resolve {job_id!r}"
+    )
 
 
 def add_joint_baseline_stability_model(
@@ -78,10 +102,9 @@ def add_joint_baseline_stability_model(
 ) -> JointStabilityMilpArtifacts:
     """Add machine-change and absolute start-deviation expressions.
 
-    Baseline identity is deliberately explicit in v6 because priority slots are now
-    endogenous.  A baseline row therefore targets either the public v6 job id
-    ``V6__<operation_id>__K<n>`` (1-based ``K``) or explicit ``operation_id`` plus
-    zero-based ``slot_index`` fields.
+    Baseline identity may use public v6 job ids, legacy generated route ids, or an
+    explicit operation/slot pair.  Direct/Rework legacy ids are still rejected until
+    those operations have an agreed exact-v6 service contract.
 
     As in the stable v5 objective, an inactive optional slot contributes zero to both
     stability metrics.  If the baseline machine is no longer eligible, activating the
@@ -141,7 +164,6 @@ def add_joint_baseline_stability_model(
             )
             deviation_var[key] = deviation
             start = joint.start_var[key]
-            # active=1 -> d >= |start-reference|; active=0 implies start=0 and d>=0.
             builder.ge(
                 {deviation: 1.0, start: -1.0, active: reference},
                 0.0,
