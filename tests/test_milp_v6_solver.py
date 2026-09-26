@@ -34,6 +34,26 @@ def _base_plant(two_stage=False):
     }
 
 
+def _shared_final_plant():
+    return {
+        "machines": {"A": {}},
+        "compounds": {
+            "F": {"type": "Final", "mix_sec": {"A": 10}, "age_after_sec": 0},
+            "ZFLAP": {"type": "Cleaner", "mix_sec": {"A": 10}, "age_after_sec": 0},
+        },
+        "routes": {"P1": ["F"], "P2": ["F"]},
+        "rules": {
+            "between_priority_sec": {"A": 0},
+            "default_inter_batch_gap_sec": 0,
+            "default_max_batches_per_priority": 20,
+            "final_default_max_batches_per_priority": 20,
+            "weighing_heavy_masters": [],
+            "avoid_consecutive_on_A": [],
+            "eligibility_overrides": {"F": ["A"]},
+        },
+    }
+
+
 def _scenario(*, service=100, planning=200, demand=3, checkpoints=None):
     return {
         "horizon_sec": service,
@@ -110,6 +130,57 @@ def test_exact_v6_records_eod_shortage_then_recovers_after_master_aging():
     # Earliest feasible path is M 0-10, 100s aging, F 110-120: 70s late vs H_service=50.
     assert final["tardiness_sec"] == pytest.approx(70.0)
     assert result.kpis["total_tardiness_sec"] == pytest.approx(70.0)
+
+
+def test_exact_v6_production_utility_uses_service_demand_separate_from_production_cap():
+    scenario = _scenario(service=100, planning=200, demand=2)
+    scenario["production_utility_policy"] = {
+        "enabled": True,
+        "max_production_by_product": {"P": 3},
+        "target_surplus_by_product": {"P": 1},
+        "surplus_to_target_value": 0.25,
+        "surplus_beyond_target_value": 0.05,
+    }
+
+    result = solve(_base_plant(), scenario)
+
+    assert result.success
+    assert result.kpis["service_demand_by_product"] == {"P": 2.0}
+    assert result.kpis["production_target_by_product"] == {"P": 3.0}
+    assert result.kpis["eod_shortage_by_product"]["P"] == pytest.approx(0.0)
+    assert result.kpis["planning_horizon_surplus_by_product"]["P"] == pytest.approx(1.0)
+    assert result.kpis["surplus_to_target_batches"] == pytest.approx(1.0)
+    assert result.kpis["surplus_beyond_target_batches"] == pytest.approx(0.0)
+    assert result.kpis["production_utility"] == pytest.approx(0.25)
+    assert sum(row["qty_batches"] for row in result.schedule if row["compound"] == "F") == 3
+
+    utility_stage = next(
+        row
+        for row in result.kpis["lexicographic_stages"]
+        if row["name"] == "negative_production_utility"
+    )
+    assert utility_stage["status"] != "TRIVIAL_ZERO"
+    assert utility_stage["objective_value"] == pytest.approx(-0.25)
+
+
+def test_exact_v6_shared_final_inventory_is_allocated_once_and_reduces_production_cap():
+    scenario = _scenario(service=100, planning=200, demand=1)
+    scenario["demand_by_product"] = {"P1": 1, "P2": 1}
+    scenario["usable_inventory"] = {"F": 1}
+
+    result = solve(_shared_final_plant(), scenario)
+
+    assert result.success
+    assert result.kpis["eod_shortage_by_product"]["P1"] == pytest.approx(0.0)
+    assert result.kpis["eod_shortage_by_product"]["P2"] == pytest.approx(0.0)
+    assert sum(
+        result.kpis["allocated_final_inventory_physical_by_product"].values()
+    ) == pytest.approx(1.0)
+    assert result.kpis["unallocated_final_inventory_physical_by_compound"]["F"] == pytest.approx(0.0)
+    # One product receives the one stock batch; the other must be produced. If the
+    # shared inventory were double-credited, the lower makespan stage would choose
+    # zero production instead.
+    assert sum(row["qty_batches"] for row in result.schedule if row["compound"] == "F") == 1
 
 
 def test_exact_v6_rejects_unimplemented_direct_service_instead_of_silently_ignoring_it():
