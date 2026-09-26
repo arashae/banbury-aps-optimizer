@@ -122,6 +122,15 @@ def service_shortage(
         if canonical:
             job = jobs_by_id.get(job_id)
             if job is None:
+                # A direct/rework unscheduled row may arrive from an external
+                # requirement stream without a generated route job. Keep its
+                # customer shortage visible in the audit.
+                product = str(row.get("product", ""))
+                qty = float(_row_qty(row))
+                if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
+                    direct_short += qty
+                elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
+                    rework_short += qty
                 continue
             source = str(getattr(job, "source", ""))
             qty = float(getattr(job, "qty", 0))
