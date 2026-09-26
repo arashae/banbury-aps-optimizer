@@ -361,6 +361,7 @@ def _shared_final_upstream_scenario(opening_c):
     scenario = _scenario(service=10, planning=20, demand=1, checkpoints=[20])
     scenario["demand_by_product"] = {"P1": 1, "P2": 1}
     scenario["usable_inventory"] = {"C": opening_c}
+    scenario["horizon_sec"] = 20
     scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 20}]}
     return scenario
 
