@@ -9,6 +9,10 @@ from scipy.optimize import milp
 
 from .core import SolveResult, eligible_machines
 from .final_inventory_milp import add_final_inventory_allocation_model
+from .final_service_split_milp import (
+    add_final_service_split_model,
+    bind_final_service_to_material_outflow,
+)
 from .joint_checkpoint_milp import add_joint_checkpoint_service_model
 from .joint_fixed_milp import add_joint_fixed_slot_model
 from .joint_policy_milp import add_joint_policy_objective_model
@@ -708,6 +712,24 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         requirements=requirements,
     )
 
+    final_service_split = add_final_service_split_model(
+        builder=builder,
+        joint=joint,
+        operations=operations,
+        material_consumed_compounds=upstream_compounds,
+        quantity_ub_by_slot=inputs["quantity_ub_by_slot"],
+    )
+    bind_final_service_to_material_outflow(
+        builder=builder,
+        split=final_service_split,
+        joint=joint,
+        provenance=provenance,
+        produced_lot_id_by_slot={
+            (op_id, int(slot)): f"{op_id}::K{slot}"
+            for op_id, slot in joint.q_total_var
+        },
+    )
+
     age_by_operation = {
         op_id: float(
             plant["compounds"][operation.compound].get("age_after_sec", 0)
@@ -730,6 +752,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         service_horizon_sec=horizons.service_horizon_sec,
         planning_horizon_sec=horizons.planning_horizon_sec,
         recovery_checkpoints_sec=horizons.recovery_checkpoints_sec,
+        service_quantity_var_by_slot=final_service_split.service_quantity_var,
     )
 
     surplus = add_joint_surplus_utility_model(
