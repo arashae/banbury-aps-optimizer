@@ -94,6 +94,42 @@ def _add(expr: Dict[int, float], variable: int, coefficient: float) -> None:
     expr[int(variable)] = expr.get(int(variable), 0.0) + coefficient
 
 
+def _validated_inventory_expr(
+    raw: Mapping[str, Mapping[int, float]] | None,
+    demand: Mapping[str, float],
+) -> Dict[str, Dict[int, float]]:
+    if raw is None:
+        return {product: {} for product in demand}
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "initial_final_inventory_equiv_expr_by_product must be a mapping"
+        )
+    unknown = {str(product) for product in raw} - set(demand)
+    if unknown:
+        raise ValueError(
+            "initial Final inventory expressions reference product(s) without "
+            "positive demand: " + ", ".join(sorted(unknown))
+        )
+    out: Dict[str, Dict[int, float]] = {product: {} for product in demand}
+    for product in demand:
+        expression = raw.get(product, {})
+        if not isinstance(expression, Mapping):
+            raise ValueError(
+                f"initial_final_inventory_equiv_expr_by_product[{product!r}] "
+                "must be a variable-coefficient mapping"
+            )
+        for variable, coefficient in expression.items():
+            parsed = float(coefficient)
+            if not math.isfinite(parsed) or parsed < 0:
+                raise ValueError(
+                    f"initial Final inventory expression for {product!r} must "
+                    "use finite non-negative coefficients"
+                )
+            if abs(parsed) > 1e-15:
+                out[product][int(variable)] = parsed
+    return out
+
+
 def add_joint_checkpoint_service_model(
     *,
     builder: Any,
@@ -106,6 +142,10 @@ def add_joint_checkpoint_service_model(
     service_horizon_sec: int,
     planning_horizon_sec: int,
     recovery_checkpoints_sec: Sequence[int],
+    initial_final_inventory_equiv_expr_by_product: Mapping[
+        str, Mapping[int, float]
+    ]
+    | None = None,
     epsilon_sec: float = 1.0,
 ) -> JointCheckpointMilpArtifacts:
     """Add service-horizon and recovery constraints directly on joint-Q slots.
@@ -119,10 +159,10 @@ def add_joint_checkpoint_service_model(
         QUSE <= U*C
         QUSE >= QTOTAL - U*(1-C)
 
-    Customer-facing quantity is then ``QUSE / gamma_r`` final-equivalent batches,
-    where ``gamma_r`` is the physical Final batches per final-equivalent product batch.
-    This is the key bridge that lets the target model optimize native priority quantity
-    and checkpoint service in the same MILP.
+    Customer-facing quantity is then ``QUSE / gamma_r`` final-equivalent batches.
+    Initial usable Final inventory may be supplied either as fixed equivalents or as
+    an endogenous linear expression (for example the shared-pool allocation variables
+    from :mod:`final_inventory_milp`). Both sources are additive.
 
     The returned recovery expressions are checkpoint lower/upper Riemann envelopes;
     they intentionally do not claim exact continuous event-time recovery area.
@@ -165,6 +205,9 @@ def add_joint_checkpoint_service_model(
         )
         for product in demand
     }
+    initial_inventory_expr = _validated_inventory_expr(
+        initial_final_inventory_equiv_expr_by_product, demand
+    )
 
     final_operations: Dict[str, RouteOperation] = {}
     for op_id, operation in operations.items():
@@ -172,7 +215,10 @@ def add_joint_checkpoint_service_model(
             raise ValueError(f"operations[{op_id!r}] has invalid identity/type")
         if operation.stage_count <= 0:
             raise ValueError(f"operations[{op_id!r}] has invalid stage_count")
-        if operation.stage_index == operation.stage_count - 1 and operation.product in demand:
+        if (
+            operation.stage_index == operation.stage_count - 1
+            and operation.product in demand
+        ):
             if operation.product in final_operations:
                 raise ValueError(
                     f"product {operation.product!r} has multiple Final route operations"
@@ -198,21 +244,31 @@ def add_joint_checkpoint_service_model(
         op_id = operation.id
         slots = joint.slot_ids_by_operation.get(op_id)
         if slots is None:
-            raise ValueError(f"joint model has no slots for Final operation {op_id!r}")
+            raise ValueError(
+                f"joint model has no slots for Final operation {op_id!r}"
+            )
         age = _finite_nonnegative(
-            age_raw.get(op_id, 0.0), f"age_after_sec_by_operation[{op_id!r}]"
+            age_raw.get(op_id, 0.0),
+            f"age_after_sec_by_operation[{op_id!r}]",
         )
         for slot in slots:
             key = (op_id, int(slot))
-            if key not in joint.y_var or key not in joint.q_total_var or key not in joint.end_var:
+            if (
+                key not in joint.y_var
+                or key not in joint.q_total_var
+                or key not in joint.end_var
+            ):
                 raise ValueError(f"joint artifacts are incomplete for slot {key}")
             if key not in quantity_ub_by_slot:
                 raise ValueError(f"missing quantity_ub_by_slot for {key}")
             quantity_ub = _finite_nonnegative(
-                quantity_ub_by_slot[key], f"quantity_ub_by_slot[{key!r}]"
+                quantity_ub_by_slot[key],
+                f"quantity_ub_by_slot[{key!r}]",
             )
             if quantity_ub <= 0:
-                raise ValueError(f"quantity_ub_by_slot[{key!r}] must be > 0")
+                raise ValueError(
+                    f"quantity_ub_by_slot[{key!r}] must be > 0"
+                )
 
             present = joint.y_var[key]
             quantity = joint.q_total_var[key]
@@ -238,17 +294,17 @@ def add_joint_checkpoint_service_model(
 
                 builder.le({complete: 1.0, present: -1.0}, 0.0)
 
-                # complete=1 => end + age <= checkpoint.
                 late_m = max(
                     1.0,
-                    float(planning_horizon_sec) + age - float(checkpoint),
+                    float(planning_horizon_sec)
+                    + age
+                    - float(checkpoint),
                 )
                 builder.le(
                     {end: 1.0, complete: late_m},
                     float(checkpoint) - age + late_m,
                 )
 
-                # present=1 and complete=0 => end + age >= checkpoint + epsilon.
                 threshold = float(checkpoint) + epsilon - age
                 early_m = max(
                     1.0,
@@ -256,25 +312,40 @@ def add_joint_checkpoint_service_model(
                     abs(threshold),
                 )
                 builder.ge(
-                    {end: 1.0, complete: early_m, present: -early_m},
+                    {
+                        end: 1.0,
+                        complete: early_m,
+                        present: -early_m,
+                    },
                     threshold - early_m,
                 )
 
-                # Exact linearization usable = quantity * complete, given 0<=quantity<=U.
                 builder.le({usable: 1.0, quantity: -1.0}, 0.0)
-                builder.le({usable: 1.0, complete: -quantity_ub}, 0.0)
+                builder.le(
+                    {usable: 1.0, complete: -quantity_ub}, 0.0
+                )
                 builder.ge(
-                    {usable: 1.0, quantity: -1.0, complete: -quantity_ub},
+                    {
+                        usable: 1.0,
+                        quantity: -1.0,
+                        complete: -quantity_ub,
+                    },
                     -quantity_ub,
                 )
 
                 if previous_completion is not None:
-                    builder.le({previous_completion: 1.0, complete: -1.0}, 0.0)
-                    builder.le({previous_usable: 1.0, usable: -1.0}, 0.0)
+                    builder.le(
+                        {previous_completion: 1.0, complete: -1.0}, 0.0
+                    )
+                    builder.le(
+                        {previous_usable: 1.0, usable: -1.0}, 0.0
+                    )
                 previous_completion = complete
                 previous_usable = usable
 
-    fairness = builder.var("joint_checkpoint_max_shortage_ratio", 0.0, 1.0)
+    fairness = builder.var(
+        "joint_checkpoint_max_shortage_ratio", 0.0, 1.0
+    )
     eod_shortage_expr: Dict[int, float] = {}
     recovery_right_expr: Dict[int, float] = {}
     recovery_left_expr: Dict[int, float] = {}
@@ -294,10 +365,14 @@ def add_joint_checkpoint_service_model(
             )
             shortage[product, h_index] = short
             expression: Dict[int, float] = {short: 1.0}
+            for variable, coefficient in initial_inventory_expr[product].items():
+                _add(expression, variable, coefficient)
             for slot in joint.slot_ids_by_operation[operation.id]:
                 _add(
                     expression,
-                    usable_quantity_by[operation.id, int(slot), h_index],
+                    usable_quantity_by[
+                        operation.id, int(slot), h_index
+                    ],
                     1.0 / gamma,
                 )
             builder.ge(expression, demand_quantity - inventory)
@@ -305,20 +380,36 @@ def add_joint_checkpoint_service_model(
             if h_index == 0:
                 _add(eod_shortage_expr, short, 1.0)
                 builder.ge(
-                    {fairness: 1.0, short: -1.0 / max(1.0, demand_quantity)},
+                    {
+                        fairness: 1.0,
+                        short: -1.0 / max(1.0, demand_quantity),
+                    },
                     0.0,
                 )
             else:
                 builder.le(
-                    {short: 1.0, shortage[product, h_index - 1]: -1.0},
+                    {
+                        short: 1.0,
+                        shortage[product, h_index - 1]: -1.0,
+                    },
                     0.0,
                 )
 
     for h_index in range(1, len(checkpoints)):
-        width = float(checkpoints[h_index] - checkpoints[h_index - 1])
+        width = float(
+            checkpoints[h_index] - checkpoints[h_index - 1]
+        )
         for product in demand:
-            _add(recovery_right_expr, shortage[product, h_index], width)
-            _add(recovery_left_expr, shortage[product, h_index - 1], width)
+            _add(
+                recovery_right_expr,
+                shortage[product, h_index],
+                width,
+            )
+            _add(
+                recovery_left_expr,
+                shortage[product, h_index - 1],
+                width,
+            )
 
     return JointCheckpointMilpArtifacts(
         checkpoints_sec=checkpoints,
