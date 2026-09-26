@@ -41,6 +41,9 @@ exact continuous proof: not claimed
 
 ## 3. Opt-in exact-v6 line
 
+صورت‌بندی مرجع دامنهٔ اجرایی کنونی: [`MODEL_V6_FORMULATION_FA.md`](MODEL_V6_FORMULATION_FA.md). دو سند `MODEL_FOUNDATION_DRAFT_FA.md` و `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` پیش‌نویس‌های تاریخی بحث‌اند؛ گزینه‌های موقت objective در آن‌ها قرارداد اجرای v6 نیستند.
+
+
 v6 دیگر فقط groundwork نیست. یک orchestration عمومی وجود دارد که بلوک‌های joint-Q را از `plant/scenario` می‌سازد و `SolveResult` استاندارد برمی‌گرداند.
 
 فعال‌سازی عمداً صریح است:
