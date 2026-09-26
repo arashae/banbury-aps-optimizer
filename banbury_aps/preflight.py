@@ -170,6 +170,22 @@ def validate_inputs(
             value=scenario.get("horizon_sec"),
         )
 
+    # The legacy horizon remains the service/default-due reference for v4 inputs.
+    # Capacity, downtime and frozen work may extend through the look-ahead plan.
+    calendar_horizon = horizon
+    if scenario.get("objective_mode") in {"hierarchical_v4", "lexicographic_v4"}:
+        planning_raw = scenario.get("planning_horizon_sec", horizon)
+        planning = _finite(planning_raw)
+        if planning is None or planning <= 0:
+            _add(
+                errors,
+                "planning_horizon",
+                "planning_horizon_sec must be a positive finite number",
+                value=planning_raw,
+            )
+        else:
+            calendar_horizon = planning
+
     for field in ("default_due_sec", "direct_due_sec"):
         if field in scenario and scenario[field] is not None:
             _nonnegative_number(
@@ -224,13 +240,15 @@ def validate_inputs(
             detail="freeze_until_sec cannot be negative",
             value=freeze,
         )
-        if freeze_value is not None and horizon > 0 and freeze_value > horizon:
+        if freeze_value is not None and calendar_horizon > 0 and freeze_value > calendar_horizon:
             _add(
                 errors,
                 "freeze_boundary",
-                "freeze_until_sec cannot exceed horizon_sec",
+                ("freeze_until_sec cannot exceed the planning horizon"
+                 if calendar_horizon != horizon else
+                 "freeze_until_sec cannot exceed horizon_sec"),
                 value=freeze,
-                horizon_sec=horizon,
+                horizon_sec=calendar_horizon,
             )
 
     if not machines:
@@ -645,7 +663,7 @@ def validate_inputs(
                     start_sec=start,
                     end_sec=end,
                 )
-            if start < 0 or (horizon > 0 and end > horizon):
+            if start < 0 or (calendar_horizon > 0 and end > calendar_horizon):
                 _add(
                     errors,
                     "shift_horizon",
@@ -654,7 +672,7 @@ def validate_inputs(
                     index=index,
                     start_sec=start,
                     end_sec=end,
-                    horizon_sec=horizon,
+                    horizon_sec=calendar_horizon,
                 )
         previous_end = None
         for start, end, index in sorted(parsed_windows):
@@ -699,7 +717,7 @@ def validate_inputs(
                     start_sec=start,
                     end_sec=end,
                 )
-            if start < 0 or (horizon > 0 and end > horizon):
+            if start < 0 or (calendar_horizon > 0 and end > calendar_horizon):
                 _add(
                     errors,
                     "downtime_horizon",
@@ -708,7 +726,7 @@ def validate_inputs(
                     index=index,
                     start_sec=start,
                     end_sec=end,
-                    horizon_sec=horizon,
+                    horizon_sec=calendar_horizon,
                 )
 
     demand_map = scenario.get("demand_by_product", {}) or {}
@@ -810,7 +828,7 @@ def validate_inputs(
                 value=value,
                 compound=compound,
             )
-            if release is not None and horizon > 0 and release > horizon:
+            if release is not None and calendar_horizon > 0 and release > calendar_horizon:
                 warnings.append(
                     {
                         "rule": "release_after_horizon",
