@@ -488,8 +488,15 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     }
 
     if res.x is None:
+        status = {
+            0: "OPTIMAL",
+            1: "LIMIT_REACHED",
+            2: "INFEASIBLE",
+            3: "UNBOUNDED",
+            4: "ERROR",
+        }.get(int(res.status), f"STATUS_{res.status}")
         return SolveResult(
-            f"STATUS_{res.status}",
+            status,
             False,
             None,
             None,
