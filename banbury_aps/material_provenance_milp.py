@@ -1,9 +1,9 @@
 """Lot-level material provenance constraints for the target joint-Q scheduler.
 
-The aggregate pool model proves total conservation. This module adds the missing
-lot-to-lot allocation and conditional timing layer: downstream quantity must be fed by
-real produced/inventory lots, no source can be consumed twice, and a downstream lot
-cannot start before every source from which it actually draws material is usable.
+The aggregate pool model proves total conservation. This module adds lot-to-lot
+allocation and conditional timing: downstream quantity must be fed by real produced or
+inventory lots, no source can be consumed twice, and a downstream lot cannot start
+before every source from which it draws material is usable.
 """
 
 from __future__ import annotations
@@ -31,9 +31,11 @@ class ProducedMaterialLot:
 class InventoryMaterialLot:
     id: str
     compound: str
-    quantity: float
+    quantity: float | None = None
     ready_sec: float = 0.0
     pool_key: str | None = None
+    quantity_var: int | None = None
+    quantity_ub: float | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,27 @@ def _normalized_pool(compound: str, pool_key: str | None) -> str:
     return str(pool_key) if pool_key is not None else str(compound)
 
 
+def _inventory_capacity(lot: InventoryMaterialLot, field: str) -> tuple[float, int | None]:
+    """Return finite source upper bound and optional endogenous capacity variable."""
+    if lot.quantity_var is None:
+        if lot.quantity is None:
+            raise ValueError(
+                f"{field} must provide quantity or quantity_var + quantity_ub"
+            )
+        return _finite_nonnegative(lot.quantity, f"{field}.quantity"), None
+
+    if lot.quantity is not None and abs(
+        _finite_nonnegative(lot.quantity, f"{field}.quantity")
+    ) > 1e-12:
+        raise ValueError(
+            f"{field} cannot provide positive constant quantity together with quantity_var"
+        )
+    if lot.quantity_ub is None:
+        raise ValueError(f"{field}.quantity_ub is required with quantity_var")
+    capacity = _finite_nonnegative(lot.quantity_ub, f"{field}.quantity_ub")
+    return capacity, int(lot.quantity_var)
+
+
 def add_material_provenance_model(
     *,
     builder: Any,
@@ -97,37 +120,26 @@ def add_material_provenance_model(
 
     A requirement is keyed by ``(sink lot, upstream compound/pool)``. All produced
     and initial-inventory lots with matching compound and ``pool_key`` are eligible.
-    Omitting ``pool_key`` makes the compound code itself the pool, appropriate only
-    when same-code material is physically fungible.
-
-    For each requirement::
-
-        sum_source F[source,sink,pool] = a * Q_sink
 
     Produced source capacity::
 
-        sum_sink,pool F[source,sink,pool] <= Q_source
+        sum F[source,*] <= Q_source
 
-    Inventory source capacity::
+    Constant inventory source capacity::
 
-        sum_sink,pool F[inventory,sink,pool] <= inventory_qty
+        sum F[inventory,*] <= inventory_qty
 
-    Link activation::
+    Endogenous inventory source capacity::
 
-        F <= U * G
+        sum F[inventory,*] <= inventory_qty_var
 
-    Conditional timing when ``G=1``::
+    The variable form is useful when an opening physical pool is split elsewhere in
+    the same MILP—for example between Final customer-service allocation and residual
+    upstream material availability.
 
-        S_sink >= E_source + age_source
-
-    or for initial inventory::
-
-        S_sink >= ready_inventory
-
-    The timing implication is tied to the actual material link, not merely route
-    adjacency. A pooled source on another product route can therefore feed the sink
-    while preserving physical availability. Zero-capacity sources are pruned and do
-    not count as eligible material supply.
+    Link activation is ``F <= U*G``. If a produced-source link is active, downstream
+    start must follow ``source_end + source_age``; for opening inventory it must follow
+    ``ready_sec``.
     """
     for name, raw in (
         ("produced_lots", produced_lots),
@@ -136,6 +148,9 @@ def add_material_provenance_model(
     ):
         if not isinstance(raw, Mapping):
             raise ValueError(f"{name} must be a mapping")
+
+    inventory_capacity: Dict[str, float] = {}
+    inventory_capacity_var: Dict[str, int | None] = {}
 
     for key, lot in produced_lots.items():
         if not isinstance(lot, ProducedMaterialLot) or str(lot.id) != str(key):
@@ -147,7 +162,11 @@ def add_material_provenance_model(
     for key, lot in inventory_lots.items():
         if not isinstance(lot, InventoryMaterialLot) or str(lot.id) != str(key):
             raise ValueError(f"inventory_lots[{key!r}] has invalid identity/type")
-        _finite_nonnegative(lot.quantity, f"inventory_lots[{key!r}].quantity")
+        capacity, capacity_var = _inventory_capacity(
+            lot, f"inventory_lots[{key!r}]"
+        )
+        inventory_capacity[key] = capacity
+        inventory_capacity_var[key] = capacity_var
         _finite_nonnegative(lot.ready_sec, f"inventory_lots[{key!r}].ready_sec")
 
     for key, lot in downstream_lots.items():
@@ -250,12 +269,7 @@ def add_material_provenance_model(
                 or source_pool != pool
             ):
                 continue
-            flow_ub = min(
-                _finite_nonnegative(
-                    source.quantity, f"inventory_lots[{source_id!r}].quantity"
-                ),
-                required_ub,
-            )
+            flow_ub = min(inventory_capacity[source_id], required_ub)
             if flow_ub <= 1e-12:
                 continue
             eligible_positive_capacity += 1
@@ -298,13 +312,15 @@ def add_material_provenance_model(
         builder.le(expression, 0.0)
 
     for source_id, source in inventory_lots.items():
-        if inventory_outgoing[source_id]:
-            builder.le(
-                dict(inventory_outgoing[source_id]),
-                _finite_nonnegative(
-                    source.quantity, f"inventory_lots[{source_id!r}].quantity"
-                ),
-            )
+        outgoing = dict(inventory_outgoing[source_id])
+        if not outgoing:
+            continue
+        capacity_var = inventory_capacity_var[source_id]
+        if capacity_var is None:
+            builder.le(outgoing, inventory_capacity[source_id])
+        else:
+            outgoing[capacity_var] = outgoing.get(capacity_var, 0.0) - 1.0
+            builder.le(outgoing, 0.0)
 
     return MaterialProvenanceArtifacts(
         produced_flow_var=produced_flow,
