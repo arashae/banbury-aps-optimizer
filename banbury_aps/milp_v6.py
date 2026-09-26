@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, Mapping, Sequence, Tuple
+from typing import Any, Dict, Mapping, Tuple
 
 import numpy as np
 from scipy.optimize import milp
 
 from .core import SolveResult, eligible_machines
+from .final_inventory_milp import add_final_inventory_allocation_model
 from .joint_checkpoint_milp import add_joint_checkpoint_service_model
 from .joint_policy_milp import add_joint_policy_objective_model
 from .joint_quantity_milp import add_joint_quantity_model
+from .joint_surplus_milp import add_joint_surplus_utility_model
 from .lot_sizing import lot_size_bounds
 from .machine_sequence_milp import add_machine_sequence_model
 from .material_flow_milp import add_material_flow_model
@@ -49,7 +51,9 @@ def _gap_of(result: Any) -> float | None:
 
 
 def _expr_value(expr: Mapping[int, float], values: np.ndarray) -> float:
-    return float(sum(float(coef) * float(values[int(idx)]) for idx, coef in expr.items()))
+    return float(
+        sum(float(coef) * float(values[int(idx)]) for idx, coef in expr.items())
+    )
 
 
 def _objective_vector(size: int, expr: Mapping[int, float]) -> np.ndarray:
@@ -79,27 +83,81 @@ def _positive_int(value: Any, field: str) -> int:
     return int(round(parsed))
 
 
-def _validate_supported_scope(plant: Mapping[str, Any], scenario: Mapping[str, Any]) -> None:
+def _positive_mapping(raw: Any, field: str) -> Dict[str, float]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{field} must be a mapping")
+    out: Dict[str, float] = {}
+    for key, value in raw.items():
+        quantity = _nonnegative_float(value, f"{field}[{key!r}]")
+        if quantity > 0:
+            out[str(key)] = quantity
+    return out
+
+
+def _service_and_production_targets(
+    scenario: Mapping[str, Any],
+) -> tuple[Dict[str, float], Dict[str, float]]:
+    """Separate customer demand from the prepared optional production cap."""
+    production = _positive_mapping(
+        scenario.get("demand_by_product", {}), "demand_by_product"
+    )
+    service = _positive_mapping(
+        scenario.get("_service_demand_by_product", production),
+        "_service_demand_by_product",
+    )
+    missing = sorted(set(service) - set(production))
+    if missing:
+        raise ValueError(
+            "service demand is missing from prepared production target for: "
+            + ", ".join(missing)
+        )
+    below = {
+        product: (service[product], production.get(product, 0.0))
+        for product in service
+        if production.get(product, 0.0) + 1e-9 < service[product]
+    }
+    if below:
+        raise ValueError(
+            "prepared production target cannot be below service demand: "
+            f"{below}"
+        )
+    return service, production
+
+
+def _validate_supported_scope(
+    plant: Mapping[str, Any], scenario: Mapping[str, Any]
+) -> None:
     mode = str(scenario.get("objective_mode", "hierarchical_v4")).lower()
     if mode not in _SUPPORTED_MODES:
-        raise ValueError(f"MILP v6 requires objective_mode in {sorted(_SUPPORTED_MODES)}")
+        raise ValueError(
+            f"MILP v6 requires objective_mode in {sorted(_SUPPORTED_MODES)}"
+        )
     engine = str(scenario.get("engine", "")).lower()
     if engine not in _SUPPORTED_ENGINES:
         raise ValueError(
-            "MILP v6 is opt-in; set engine to one of " + ", ".join(sorted(_SUPPORTED_ENGINES))
+            "MILP v6 is opt-in; set engine to one of "
+            + ", ".join(sorted(_SUPPORTED_ENGINES))
         )
 
     unsupported = []
-    if any(float(v) > 0 for v in (scenario.get("direct_requirements", {}) or {}).values()):
+    if any(
+        float(v) > 0
+        for v in (scenario.get("direct_requirements", {}) or {}).values()
+    ):
         unsupported.append("direct_requirements")
-    if any(float(v) > 0 for v in (scenario.get("line_rework_requested", {}) or {}).values()):
+    if any(
+        float(v) > 0
+        for v in (scenario.get("line_rework_requested", {}) or {}).values()
+    ):
         unsupported.append("line_rework_requested")
     if scenario.get("fixed_jobs"):
         unsupported.append("fixed_jobs")
-    if bool((scenario.get("shift_extension_policy", {}) or {}).get("enabled", False)):
+    if bool(
+        (scenario.get("shift_extension_policy", {}) or {}).get(
+            "enabled", False
+        )
+    ):
         unsupported.append("shift_extension_policy.enabled")
-    if bool((scenario.get("production_utility_policy", {}) or {}).get("enabled", False)):
-        unsupported.append("production_utility_policy.enabled")
     if scenario.get("baseline_schedule") or scenario.get("baseline_jobs"):
         unsupported.append("baseline stability objective")
     if bool(scenario.get("allow_emergency_binvx_on_c", False)):
@@ -113,27 +171,34 @@ def _validate_supported_scope(plant: Mapping[str, Any], scenario: Mapping[str, A
         )
 
     due = scenario.get("due_by_product_sec", {}) or {}
-    service = resolve_horizon_policy(scenario).service_horizon_sec
+    service_horizon = resolve_horizon_policy(scenario).service_horizon_sec
     nonservice_due = {
         str(product): value
         for product, value in due.items()
-        if int(value) != int(service)
+        if int(value) != int(service_horizon)
     }
     if nonservice_due:
         raise ValueError(
-            "exact_v6 currently requires product due dates to equal service_horizon_sec; "
+            "exact_v6 currently requires product due dates to equal "
+            "service_horizon_sec; "
             f"unsupported due_by_product_sec={nonservice_due}"
         )
 
-    if not isinstance(plant.get("machines", {}), Mapping) or not plant.get("machines"):
+    if not isinstance(plant.get("machines", {}), Mapping) or not plant.get(
+        "machines"
+    ):
         raise ValueError("plant.machines must be a non-empty mapping")
 
 
-def _rule_lot_max(compound: str, compound_type: str, plant: Mapping[str, Any]) -> int:
+def _rule_lot_max(
+    compound: str, compound_type: str, plant: Mapping[str, Any]
+) -> int:
     rules = plant.get("rules", {})
     explicit = rules.get("max_batches_per_priority", {}) or {}
     if compound in explicit:
-        return _positive_int(explicit[compound], f"max_batches_per_priority[{compound!r}]")
+        return _positive_int(
+            explicit[compound], f"max_batches_per_priority[{compound!r}]"
+        )
     if compound_type == "Final":
         return _positive_int(
             rules.get("final_default_max_batches_per_priority", 60),
@@ -167,7 +232,9 @@ def _processing_parameters(
         )
     if raw_mix is None:
         raise ValueError(f"No processing time for {compound} on {machine}")
-    processing = _nonnegative_float(raw_mix, f"mix_sec[{compound}][{machine}]")
+    processing = _nonnegative_float(
+        raw_mix, f"mix_sec[{compound}][{machine}]"
+    )
     if processing <= 0:
         raise ValueError(f"mix_sec[{compound}][{machine}] must be > 0")
     gap = _nonnegative_float(
@@ -179,7 +246,9 @@ def _processing_parameters(
     )
     fixed = 0.0
     if machine == "B" and compound in {"CCQRW", "CKUW"}:
-        fixed += float(plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240))
+        fixed += float(
+            plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240)
+        )
     if machine == "C" and compound in {"AHSUW", "AHTUW"}:
         fixed += float(rules.get("c_zflap_clean_sec", 180))
     return processing, gap, fixed
@@ -205,7 +274,9 @@ def _machine_lot_bounds(
         if width <= 0:
             continue
         if gap > 0:
-            cap = int(math.floor((width + gap + 1e-9) / (processing + gap)))
+            cap = int(
+                math.floor((width + gap + 1e-9) / (processing + gap))
+            )
         else:
             cap = int(math.floor(width / processing + 1e-9))
         if cap > 0:
@@ -226,15 +297,16 @@ def _machine_lot_bounds(
 
 def _gross_upper_by_operation(
     operations: Mapping[str, Any],
-    demand: Mapping[str, float],
+    production_target: Mapping[str, float],
 ) -> Dict[str, int]:
     own: Dict[str, int] = {}
     pool_total: Dict[str, int] = {}
     for op_id, operation in operations.items():
-        product_demand = float(demand.get(operation.product, 0.0))
+        product_target = float(production_target.get(operation.product, 0.0))
         quantity = int(
             math.ceil(
-                product_demand * float(operation.batches_per_final_equivalent)
+                product_target
+                * float(operation.batches_per_final_equivalent)
                 - 1e-9
             )
         )
@@ -242,14 +314,14 @@ def _gross_upper_by_operation(
         pool_total[operation.compound] = (
             pool_total.get(operation.compound, 0) + max(0, quantity)
         )
-    out = {}
+    out: Dict[str, int] = {}
     for op_id, operation in operations.items():
         if operation.stage_index == operation.stage_count - 1:
             out[op_id] = max(1, own[op_id])
         else:
-            # Shared same-code intermediates are fungible in the reviewed model. Give
-            # every operation carrying that code enough headroom to serve the pool;
-            # later hierarchy stages suppress gratuitous duplicate production.
+            # A same-code intermediate may serve several demanded routes. Each
+            # operation receives enough individual headroom to cover the pool; exact
+            # material balance and lower objectives suppress gratuitous production.
             out[op_id] = max(1, pool_total.get(operation.compound, own[op_id]))
     return out
 
@@ -258,16 +330,10 @@ def _build_model_inputs(
     plant: Mapping[str, Any],
     scenario: Mapping[str, Any],
     operations: Mapping[str, Any],
+    production_target: Mapping[str, float],
 ) -> Dict[str, Any]:
     machines = [str(machine) for machine in plant["machines"]]
-    demand = {
-        str(product): _nonnegative_float(
-            qty, f"demand_by_product[{product!r}]"
-        )
-        for product, qty in (scenario.get("demand_by_product", {}) or {}).items()
-        if float(qty) > 0
-    }
-    gross_upper = _gross_upper_by_operation(operations, demand)
+    gross_upper = _gross_upper_by_operation(operations, production_target)
 
     eligible: Dict[str, list[str]] = {}
     lot_bounds: Dict[Tuple[str, str], Tuple[int, int]] = {}
@@ -297,7 +363,9 @@ def _build_model_inputs(
                 operation.compound, machine, plant, scenario
             )
             lot_bounds[op_id, machine] = (minimum, maximum)
-            p, g, f = _processing_parameters(operation.compound, machine, plant)
+            p, g, f = _processing_parameters(
+                operation.compound, machine, plant
+            )
             processing[op_id, machine] = p
             gap[op_id, machine] = g
             fixed[op_id, machine] = f
@@ -333,7 +401,6 @@ def _build_model_inputs(
     }
     return {
         "machines": machines,
-        "demand": demand,
         "eligible": eligible,
         "lot_bounds": lot_bounds,
         "processing": processing,
@@ -346,37 +413,47 @@ def _build_model_inputs(
     }
 
 
+def _final_operations(
+    operations: Mapping[str, Any],
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for operation in operations.values():
+        if operation.stage_index != operation.stage_count - 1:
+            continue
+        if operation.product in out:
+            raise ValueError(
+                f"product {operation.product!r} has multiple Final operations"
+            )
+        out[operation.product] = operation
+    return out
+
+
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     """Solve the reviewed joint-Q target as a checkpoint-exact staged MILP.
 
-    This solver is exact for the implemented checkpoint formulation,
-    quantity/assignment/timing, machine sequence, pooled material conservation,
-    lot-level material provenance, Final-priority tardiness and the current sequence
-    policy stages. It does *not* claim exact continuous event-time recovery or the
-    still-unimplemented v4 objective/resource stages rejected by the public boundary.
+    Exactness applies to the implemented checkpoint formulation and active policy
+    stages. Continuous event-time recovery and still-unimplemented operational stages
+    remain explicitly outside the proof claim.
     """
     started = time.time()
     _validate_supported_scope(plant, scenario)
     horizons = resolve_horizon_policy(scenario)
+    service_demand, production_target = _service_and_production_targets(scenario)
     operations, arcs = build_route_graph(plant)
-    demand = {
-        str(product): float(qty)
-        for product, qty in (scenario.get("demand_by_product", {}) or {}).items()
-        if float(qty) > 0
-    }
-    unknown_demand = sorted(set(demand) - set(plant.get("routes", {})))
-    if unknown_demand:
+
+    unknown_products = sorted(set(production_target) - set(plant.get("routes", {})))
+    if unknown_products:
         raise ValueError(
-            "unknown demanded product route(s): " + ", ".join(unknown_demand)
+            "unknown modeled product route(s): " + ", ".join(unknown_products)
         )
-    if not demand:
+    if not service_demand:
         return SolveResult(
             "NO_JOBS",
             True,
             0.0,
             0.0,
             0.0,
-            "No positive route demand",
+            "No positive customer service demand",
             [],
             [],
             {
@@ -392,14 +469,26 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
     operations = {
-        op_id: op for op_id, op in operations.items() if op.product in demand
+        op_id: operation
+        for op_id, operation in operations.items()
+        if operation.product in production_target
     }
     arcs = tuple(
         arc
         for arc in arcs
         if arc.upstream in operations and arc.downstream in operations
     )
-    inputs = _build_model_inputs(plant, scenario, operations)
+    final_by_product = _final_operations(operations)
+    missing_final = sorted(set(service_demand) - set(final_by_product))
+    if missing_final:
+        raise ValueError(
+            "service product has no modeled Final operation: "
+            + ", ".join(missing_final)
+        )
+
+    inputs = _build_model_inputs(
+        plant, scenario, operations, production_target
+    )
     builder = Builder()
 
     joint = add_joint_quantity_model(
@@ -420,10 +509,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     operation_total_var: Dict[str, int] = {}
     operation_total_ub: Dict[str, float] = {}
     for op_id, slot_ids in joint.slot_ids_by_operation.items():
-        upper = sum(
+        slot_upper = sum(
             inputs["quantity_ub_by_slot"][op_id, slot]
             for slot in slot_ids
         )
+        upper = min(float(inputs["gross_upper"][op_id]), float(slot_upper))
         total = builder.var(f"QOP[{op_id}]", 0.0, upper, integer=True)
         expression = {total: 1.0}
         for slot in slot_ids:
@@ -442,14 +532,52 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         earliest_start_by_operation=inputs["release"],
     )
 
-    usable_inventory = {
-        str(compound): _nonnegative_float(
-            qty, f"usable_inventory[{compound!r}]"
-        )
-        for compound, qty in (scenario.get("usable_inventory", {}) or {}).items()
-        if float(qty) > 0
+    usable_inventory = _positive_mapping(
+        scenario.get("usable_inventory", {}), "usable_inventory"
+    )
+    final_compounds = {
+        operation.compound for operation in final_by_product.values()
     }
-    operation_compounds = {op.compound for op in operations.values()}
+    upstream_compounds = {
+        operations[arc.upstream].compound for arc in arcs
+    }
+    ambiguous_final_material = sorted(
+        compound
+        for compound in final_compounds & upstream_compounds
+        if usable_inventory.get(compound, 0.0) > 0
+    )
+    if ambiguous_final_material:
+        raise ValueError(
+            "usable inventory is both customer-Final stock and upstream material for "
+            + ", ".join(ambiguous_final_material)
+            + "; joint sharing between service allocation and downstream provenance "
+            "is not yet implemented"
+        )
+
+    final_inventory = add_final_inventory_allocation_model(
+        builder=builder,
+        operations=operations,
+        products=service_demand,
+        initial_inventory_by_compound=usable_inventory,
+    )
+
+    # Production targets are final-equivalent availability caps, not production-only
+    # caps. Initial Final inventory therefore reduces the maximum Final production.
+    for product, target in production_target.items():
+        operation = final_by_product[product]
+        gamma = float(operation.batches_per_final_equivalent)
+        expression: Dict[int, float] = {
+            operation_total_var[operation.id]: 1.0 / gamma
+        }
+        for variable, coefficient in final_inventory.allocation_equiv_expr_by_product.get(
+            product, {}
+        ).items():
+            expression[variable] = expression.get(variable, 0.0) + float(
+                coefficient
+            )
+        builder.le(expression, float(target))
+
+    operation_compounds = {operation.compound for operation in operations.values()}
     material = add_material_flow_model(
         builder=builder,
         operations=operations,
@@ -460,6 +588,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             compound: quantity
             for compound, quantity in usable_inventory.items()
             if compound in operation_compounds
+            and compound not in final_compounds
         },
     )
 
@@ -516,7 +645,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             ready_sec=0.0,
         )
         for compound, quantity in usable_inventory.items()
-        if quantity > 0 and compound in operation_compounds
+        if quantity > 0
+        and compound in operation_compounds
+        and compound not in final_compounds
     }
     provenance = add_material_provenance_model(
         builder=builder,
@@ -526,32 +657,47 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         requirements=requirements,
     )
 
-    final_inventory_equiv: Dict[str, float] = {}
-    age_by_operation: Dict[str, float] = {}
-    for op_id, operation in operations.items():
-        age_by_operation[op_id] = float(
+    age_by_operation = {
+        op_id: float(
             plant["compounds"][operation.compound].get("age_after_sec", 0)
             or 0
         )
-        if operation.stage_index == operation.stage_count - 1:
-            physical = float(
-                usable_inventory.get(operation.compound, 0.0)
-            )
-            final_inventory_equiv[operation.product] = (
-                physical / float(operation.batches_per_final_equivalent)
-            )
+        for op_id, operation in operations.items()
+    }
 
     checkpoint = add_joint_checkpoint_service_model(
         builder=builder,
         joint=joint,
         operations=operations,
-        demand_by_product=demand,
-        initial_final_inventory_equiv_by_product=final_inventory_equiv,
+        demand_by_product=service_demand,
+        initial_final_inventory_equiv_by_product={},
+        initial_final_inventory_equiv_expr_by_product=(
+            final_inventory.allocation_equiv_expr_by_product
+        ),
         quantity_ub_by_slot=inputs["quantity_ub_by_slot"],
         age_after_sec_by_operation=age_by_operation,
         service_horizon_sec=horizons.service_horizon_sec,
         planning_horizon_sec=horizons.planning_horizon_sec,
         recovery_checkpoints_sec=horizons.recovery_checkpoints_sec,
+    )
+
+    surplus = add_joint_surplus_utility_model(
+        builder=builder,
+        joint=joint,
+        checkpoint=checkpoint,
+        operations=operations,
+        service_demand_by_product=service_demand,
+        initial_final_inventory_equiv_by_product={},
+        initial_final_inventory_equiv_expr_by_product=(
+            final_inventory.allocation_equiv_expr_by_product
+        ),
+        initial_final_inventory_equiv_ub_by_product=(
+            final_inventory.allocation_equiv_ub_by_product
+        ),
+        quantity_ub_by_slot=inputs["quantity_ub_by_slot"],
+        production_utility_policy=scenario.get(
+            "production_utility_policy", {}
+        ),
     )
 
     policy = add_joint_policy_objective_model(
@@ -561,7 +707,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         plant=plant,
         due_sec_by_product={
             product: float(horizons.service_horizon_sec)
-            for product in demand
+            for product in production_target
         },
         age_after_sec_by_operation=age_by_operation,
         planning_horizon_sec=horizons.planning_horizon_sec,
@@ -579,6 +725,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             policy=policy,
             sequence=sequence,
             makespan_var=makespan,
+            negative_production_utility_expr=surplus.negative_utility_expr,
         )
     )
 
@@ -604,8 +751,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     all_proven = True
     for stage_index, (name, expression) in enumerate(stages, start=1):
         if not expression or all(
-            abs(float(value)) <= 1e-15
-            for value in expression.values()
+            abs(float(value)) <= 1e-15 for value in expression.values()
         ):
             stage_log.append(
                 {
@@ -620,6 +766,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 }
             )
             continue
+
         remaining = total_limit - (time.time() - started)
         if remaining <= 1e-6:
             all_proven = False
@@ -702,9 +849,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             all_proven = False
             break
         builder.add(
-            dict(expression),
-            value - fix_tolerance,
-            value + fix_tolerance,
+            dict(expression), value - fix_tolerance, value + fix_tolerance
         )
 
     if last_result is None:
@@ -739,8 +884,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     solution = last_result.x
     schedule = []
     for op_id, operation in operations.items():
-        compound_spec = plant["compounds"][operation.compound]
-        age = float(compound_spec.get("age_after_sec", 0) or 0)
+        age = float(
+            plant["compounds"][operation.compound].get("age_after_sec", 0)
+            or 0
+        )
         for slot in joint.slot_ids_by_operation[op_id]:
             if solution[joint.y_var[op_id, slot]] <= 0.5:
                 continue
@@ -749,10 +896,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     candidate
                     for candidate in inputs["eligible"][op_id]
                     if (op_id, slot, candidate) in joint.x_var
-                    and solution[
-                        joint.x_var[op_id, slot, candidate]
-                    ]
-                    > 0.5
+                    and solution[joint.x_var[op_id, slot, candidate]] > 0.5
                 ),
                 None,
             )
@@ -824,20 +968,14 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             product: round(
                 float(solution[checkpoint.shortage[product, h_index]]), 6
             )
-            for product in demand
+            for product in service_demand
         }
     eod_shortage = shortage_by_checkpoint[int(checkpoint.checkpoints_sec[0])]
-
-    final_operation_by_product = {
-        operation.product: operation
-        for operation in operations.values()
-        if operation.stage_index == operation.stage_count - 1
-    }
     unscheduled = [
         {
             "job_id": f"SERVICE_SHORTAGE::{product}",
             "product": product,
-            "compound": final_operation_by_product[product].compound,
+            "compound": final_by_product[product].compound,
             "qty": quantity,
             "reason": "service_horizon_shortage",
         }
@@ -862,16 +1000,46 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         "machine_sequence_arcs": len(sequence.arc_var),
         "produced_material_links": len(provenance.produced_flow_var),
         "inventory_material_links": len(provenance.inventory_flow_var),
+        "final_inventory_allocations": len(
+            final_inventory.allocation_physical_var
+        ),
     }
-    ending_inventory = {
+    material_ending_nonfinal = {
         compound: round(float(solution[var]), 6)
         for compound, var in material.ending_inventory_var.items()
+        if compound not in final_compounds
     }
+    final_inventory_allocation_physical = {
+        product: round(float(solution[var]), 6)
+        for product, var in final_inventory.allocation_physical_var.items()
+    }
+    final_inventory_allocation_equiv = {
+        product: round(_expr_value(expression, solution), 6)
+        for product, expression in (
+            final_inventory.allocation_equiv_expr_by_product.items()
+        )
+    }
+    planning_surplus = {
+        product: round(float(solution[var]), 6)
+        for product, var in surplus.surplus_var.items()
+    }
+    surplus_to_target = sum(
+        float(solution[var]) for var in surplus.first_band_var.values()
+    )
+    surplus_beyond_target = sum(
+        float(solution[var]) for var in surplus.beyond_band_var.values()
+    )
+    production_utility = (
+        surplus.alpha * surplus_to_target
+        + surplus.beta * surplus_beyond_target
+    )
     total_tardiness = _expr_value(policy.tardiness_expr, solution)
     emergency_batches = _expr_value(policy.emergency_expr, solution)
     contamination_batches = _expr_value(policy.contamination_expr, solution)
     weighing_relief = _expr_value(sequence.weighing_relief_expr, solution)
-    heavy_adjacencies = _expr_value(sequence.heavy_adjacency_expr, solution)
+    heavy_adjacencies = _expr_value(
+        sequence.heavy_adjacency_expr, solution
+    )
     sequence_setup = _expr_value(sequence.setup_expr, solution)
 
     status = (
@@ -889,11 +1057,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     return SolveResult(
         status,
         True,
-        (
-            float(last_result.fun)
-            if last_result.fun is not None
-            else None
-        ),
+        float(last_result.fun) if last_result.fun is not None else None,
         final_gap,
         time.time() - started,
         message,
@@ -910,9 +1074,29 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "lexicographic_stages": stage_log,
             "service_horizon_sec": horizons.service_horizon_sec,
             "planning_horizon_sec": horizons.planning_horizon_sec,
+            "service_demand_by_product": service_demand,
+            "production_target_by_product": production_target,
             "service_shortage_by_checkpoint": shortage_by_checkpoint,
             "eod_shortage_by_product": eod_shortage,
-            "ending_inventory_by_compound": ending_inventory,
+            "planning_horizon_surplus_by_product": planning_surplus,
+            "surplus_to_target_batches": round(surplus_to_target, 6),
+            "surplus_beyond_target_batches": round(
+                surplus_beyond_target, 6
+            ),
+            "production_utility": round(production_utility, 6),
+            "allocated_final_inventory_physical_by_product": (
+                final_inventory_allocation_physical
+            ),
+            "allocated_final_inventory_equiv_by_product": (
+                final_inventory_allocation_equiv
+            ),
+            "unallocated_final_inventory_physical_by_compound": {
+                compound: round(float(solution[var]), 6)
+                for compound, var in (
+                    final_inventory.unallocated_physical_var.items()
+                )
+            },
+            "ending_nonfinal_inventory_by_compound": material_ending_nonfinal,
             "total_tardiness_sec": round(total_tardiness, 6),
             "emergency_batches": round(emergency_batches, 6),
             "c_contamination_batches": round(contamination_batches, 6),
@@ -934,8 +1118,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "machine_nonoverlap_pairwise_setup",
                     "pooled_material_conservation",
                     "lot_material_provenance_and_aging",
+                    "endogenous_shared_final_inventory_allocation",
                     "service_shortage_at_checkpoints",
                     "checkpoint_recovery_right_endpoint_objective",
+                    "planning_horizon_surplus_utility",
                     "final_priority_tardiness",
                     "quantity_weighted_emergency_and_contamination_expressions",
                     "weighing_relief_state_objective",
@@ -945,7 +1131,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 ],
                 "not_claimed_exact": [
                     "continuous_event_time_recovery_area",
-                    "production_surplus_utility",
                     "shift_extension_choice",
                     "baseline_stability",
                     "direct_and_line_rework_service",
