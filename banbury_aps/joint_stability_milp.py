@@ -8,6 +8,7 @@ from typing import Any, Dict, Mapping, Tuple
 
 from .joint_quantity_milp import JointQuantityArtifacts
 from .preprocess import baseline_job_map
+from .v6_slot_identity import resolve_v6_slot_identity
 
 
 @dataclass(frozen=True)
@@ -30,69 +31,6 @@ def _finite(value: Any, field: str) -> float:
     return parsed
 
 
-def _slot_from_v6_job_id(job_id: str) -> tuple[str, int] | None:
-    prefix = "V6__"
-    marker = "__K"
-    if not job_id.startswith(prefix) or marker not in job_id:
-        return None
-    body = job_id[len(prefix):]
-    op_id, raw_slot = body.rsplit(marker, 1)
-    if not op_id or not raw_slot.isdigit():
-        return None
-    slot = int(raw_slot) - 1
-    if slot < 0:
-        return None
-    return op_id, slot
-
-
-def _slot_from_legacy_route_job_id(job_id: str) -> tuple[str, int] | None:
-    """Map ``product__Sx__compound__Ly`` route ids to v6 operation/slot ids."""
-    if job_id.startswith("DIRECT__") or job_id.startswith("REWORK__"):
-        return None
-    if "__L" not in job_id:
-        return None
-    head, raw_lot = job_id.rsplit("__L", 1)
-    if not raw_lot.isdigit() or int(raw_lot) <= 0 or "__" not in head:
-        return None
-    route_prefix, compound = head.rsplit("__", 1)
-    if "__S" not in route_prefix or not compound:
-        return None
-    product, raw_stage = route_prefix.rsplit("__S", 1)
-    if not product or not raw_stage.isdigit() or int(raw_stage) <= 0:
-        return None
-    return (
-        f"{product}::S{int(raw_stage)}::{compound}",
-        int(raw_lot) - 1,
-    )
-
-
-def _resolve_slot(job_id: str, spec: Mapping[str, Any]) -> tuple[str, int]:
-    if "operation_id" in spec or "slot_index" in spec:
-        if "operation_id" not in spec or "slot_index" not in spec:
-            raise ValueError(
-                f"baseline row {job_id!r} must provide operation_id and slot_index together"
-            )
-        op_id = str(spec["operation_id"])
-        raw_slot = _finite(spec["slot_index"], f"baseline[{job_id!r}].slot_index")
-        if raw_slot < 0 or abs(raw_slot - round(raw_slot)) > 1e-9:
-            raise ValueError(
-                f"baseline[{job_id!r}].slot_index must be a non-negative integer"
-            )
-        return op_id, int(round(raw_slot))
-
-    parsed = _slot_from_v6_job_id(str(job_id))
-    if parsed is not None:
-        return parsed
-    parsed = _slot_from_legacy_route_job_id(str(job_id))
-    if parsed is not None:
-        return parsed
-    raise ValueError(
-        "exact_v6 baseline rows must use a V6 job id, a legacy route id "
-        "<product>__S<n>__<compound>__L<n>, or explicit operation_id + slot_index; "
-        f"cannot resolve {job_id!r}"
-    )
-
-
 def add_joint_baseline_stability_model(
     *,
     builder: Any,
@@ -102,12 +40,13 @@ def add_joint_baseline_stability_model(
 ) -> JointStabilityMilpArtifacts:
     """Add machine-change and absolute start-deviation expressions.
 
-    Baseline identity may use public v6 job ids, legacy generated route ids, or an
-    explicit operation/slot pair.  Direct/Rework legacy ids are still rejected until
-    those operations have an agreed exact-v6 service contract.
+    Baseline identity is resolved by the shared v6 contract: public v6 ids, legacy
+    generated route ids, or explicit ``operation_id`` + zero-based ``slot_index``.
+    Direct/Rework legacy ids are still rejected until those operation classes have an
+    agreed exact-v6 service/checkpoint contract.
 
     As in the stable v5 objective, an inactive optional slot contributes zero to both
-    stability metrics.  If the baseline machine is no longer eligible, activating the
+    stability metrics. If the baseline machine is no longer eligible, activating the
     slot counts as one machine change rather than making the model infeasible.
     """
     if not isinstance(joint, JointQuantityArtifacts):
@@ -127,7 +66,9 @@ def add_joint_baseline_stability_model(
     known_slots = set(joint.y_var)
     for job_id, raw_spec in baseline.items():
         spec = dict(raw_spec)
-        key = _resolve_slot(str(job_id), spec)
+        key = resolve_v6_slot_identity(
+            str(job_id), spec, field_prefix="baseline_schedule"
+        )
         if key not in known_slots:
             raise ValueError(
                 f"baseline row {job_id!r} resolves to unknown exact_v6 slot {key!r}"
