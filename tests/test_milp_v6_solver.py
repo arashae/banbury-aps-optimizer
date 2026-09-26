@@ -54,6 +54,32 @@ def _shared_final_plant():
     }
 
 
+def _emergency_plant():
+    return {
+        "machines": {"A": {}, "B": {}, "C": {}},
+        "compounds": {
+            "BINVX": {
+                "type": "Master 1",
+                "mix_sec": {"A": 10, "C": 10},
+                "age_after_sec": 0,
+            },
+            "F": {"type": "Final", "mix_sec": {"B": 10}, "age_after_sec": 0},
+            "ZFLAP": {"type": "Cleaner", "mix_sec": {"C": 10}, "age_after_sec": 0},
+        },
+        "routes": {"P": ["BINVX", "F"]},
+        "rules": {
+            "between_priority_sec": {"A": 0, "B": 0, "C": 0},
+            "default_inter_batch_gap_sec": 0,
+            "default_max_batches_per_priority": 20,
+            "final_default_max_batches_per_priority": 20,
+            "weighing_heavy_masters": [],
+            "avoid_consecutive_on_A": [],
+            "eligibility_overrides": {"F": ["B"]},
+            "c_contamination_penalty_compounds": ["BINVX"],
+        },
+    }
+
+
 def _scenario(*, service=100, planning=200, demand=3, checkpoints=None):
     return {
         "horizon_sec": service,
@@ -227,6 +253,70 @@ def test_exact_v6_applies_machine_downtime_before_extension_tier_choice():
     final = next(row for row in result.schedule if row["compound"] == "F")
     assert final["start_sec"] >= 8 - 1e-7
     assert result.kpis["extension_cost"] == pytest.approx(5.0)
+
+
+def test_exact_v6_baseline_stability_uses_public_v6_slot_identity():
+    scenario = _scenario(service=100, planning=200, demand=1)
+    scenario["baseline_schedule"] = {
+        "V6__P::F__K1": {"machine": "A", "start_sec": 40}
+    }
+
+    result = solve(_base_plant(), scenario)
+
+    assert result.success
+    final = next(row for row in result.schedule if row["compound"] == "F")
+    assert final["start_sec"] == pytest.approx(40.0)
+    assert result.kpis["baseline_machine_changes"] == pytest.approx(0.0)
+    assert result.kpis["baseline_start_deviation_sec"] == pytest.approx(0.0)
+    stability_stage = next(
+        row
+        for row in result.kpis["lexicographic_stages"]
+        if row["name"] == "baseline_start_deviation_sec"
+    )
+    assert stability_stage["status"] != "TRIVIAL_ZERO"
+
+
+def test_exact_v6_fixed_slot_is_hard_and_reported_fixed():
+    scenario = _scenario(service=100, planning=200, demand=2)
+    scenario["fixed_jobs"] = {
+        "V6__P::F__K1": {
+            "machine": "A",
+            "start_sec": 30,
+            "qty_batches": 2,
+        }
+    }
+
+    result = solve(_base_plant(), scenario)
+
+    assert result.success
+    final = next(row for row in result.schedule if row["compound"] == "F")
+    assert final["fixed"] is True
+    assert final["start_sec"] == pytest.approx(30.0)
+    assert final["qty_batches"] == 2
+    assert result.kpis["fixed_priority_slots"] == 1
+
+
+def test_exact_v6_emergency_binvx_on_c_is_allowed_and_penalized():
+    scenario = _scenario(service=100, planning=200, demand=1)
+    scenario["shifts"] = {
+        "B": [{"start_sec": 0, "end_sec": 200}],
+        "C": [{"start_sec": 0, "end_sec": 200}],
+    }
+    scenario["allow_emergency_binvx_on_c"] = True
+
+    result = solve(_emergency_plant(), scenario)
+
+    assert result.success
+    binvx = next(row for row in result.schedule if row["compound"] == "BINVX")
+    assert binvx["machine"] == "C"
+    assert result.kpis["emergency_batches"] == pytest.approx(1.0)
+    assert result.kpis["c_contamination_batches"] == pytest.approx(1.0)
+    emergency_stage = next(
+        row
+        for row in result.kpis["lexicographic_stages"]
+        if row["name"] == "emergency_batches"
+    )
+    assert emergency_stage["objective_value"] == pytest.approx(1.0)
 
 
 def test_exact_v6_rejects_unimplemented_direct_service_instead_of_silently_ignoring_it():
