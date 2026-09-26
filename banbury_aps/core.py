@@ -62,16 +62,16 @@ def split_qty(total: int, max_lot: int) -> List[int]:
 
 
 def type_is_master(t: str) -> bool:
-    t = (t or "").lower()
+    t = str(t or "").lower()
     return "master" in t
 
 
 def type_is_final(t: str) -> bool:
-    return (t or "").lower() == "final"
+    return str(t or "").lower() == "final"
 
 
 def type_is_rework(t: str) -> bool:
-    return "rework" in (t or "").lower()
+    return "rework" in str(t or "").lower()
 
 
 def interval_overlaps(
@@ -93,7 +93,7 @@ def eligible_machines(
         return []
     comp = plant["compounds"][compound]
     rules = plant["rules"]
-    t = comp["type"]
+    t = str(comp["type"])
 
     override = rules.get("eligibility_overrides", {}).get(compound)
     if override is not None:
