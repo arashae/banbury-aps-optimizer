@@ -25,6 +25,7 @@ from .material_provenance_milp import (
 )
 from .milp_v4 import Builder
 from .model_vnext import build_route_graph, resolve_horizon_policy
+from .shift_extension_milp import add_shift_extension_model
 from .v6_stage_policy import exact_v6_stages
 
 
@@ -152,12 +153,6 @@ def _validate_supported_scope(
         unsupported.append("line_rework_requested")
     if scenario.get("fixed_jobs"):
         unsupported.append("fixed_jobs")
-    if bool(
-        (scenario.get("shift_extension_policy", {}) or {}).get(
-            "enabled", False
-        )
-    ):
-        unsupported.append("shift_extension_policy.enabled")
     if scenario.get("baseline_schedule") or scenario.get("baseline_jobs"):
         unsupported.append("baseline stability objective")
     if bool(scenario.get("allow_emergency_binvx_on_c", False)):
@@ -319,9 +314,6 @@ def _gross_upper_by_operation(
         if operation.stage_index == operation.stage_count - 1:
             out[op_id] = max(1, own[op_id])
         else:
-            # A same-code intermediate may serve several demanded routes. Each
-            # operation receives enough individual headroom to cover the pool; exact
-            # material balance and lower objectives suppress gratuitous production.
             out[op_id] = max(1, pool_total.get(operation.compound, own[op_id]))
     return out
 
@@ -413,9 +405,7 @@ def _build_model_inputs(
     }
 
 
-def _final_operations(
-    operations: Mapping[str, Any],
-) -> Dict[str, Any]:
+def _final_operations(operations: Mapping[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for operation in operations.values():
         if operation.stage_index != operation.stage_count - 1:
@@ -429,12 +419,7 @@ def _final_operations(
 
 
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
-    """Solve the reviewed joint-Q target as a checkpoint-exact staged MILP.
-
-    Exactness applies to the implemented checkpoint formulation and active policy
-    stages. Continuous event-time recovery and still-unimplemented operational stages
-    remain explicitly outside the proof claim.
-    """
+    """Solve the reviewed joint-Q target as a checkpoint-exact staged MILP."""
     started = time.time()
     _validate_supported_scope(plant, scenario)
     horizons = resolve_horizon_policy(scenario)
@@ -505,6 +490,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         release_sec_by_operation=inputs["release"],
         horizon_sec=horizons.planning_horizon_sec,
     )
+    extension = add_shift_extension_model(
+        builder=builder,
+        joint=joint,
+        scenario=scenario,
+        machines=inputs["machines"],
+    )
 
     operation_total_var: Dict[str, int] = {}
     operation_total_ub: Dict[str, float] = {}
@@ -538,9 +529,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     final_compounds = {
         operation.compound for operation in final_by_product.values()
     }
-    upstream_compounds = {
-        operations[arc.upstream].compound for arc in arcs
-    }
+    upstream_compounds = {operations[arc.upstream].compound for arc in arcs}
     ambiguous_final_material = sorted(
         compound
         for compound in final_compounds & upstream_compounds
@@ -561,8 +550,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         initial_inventory_by_compound=usable_inventory,
     )
 
-    # Production targets are final-equivalent availability caps, not production-only
-    # caps. Initial Final inventory therefore reduces the maximum Final production.
     for product, target in production_target.items():
         operation = final_by_product[product]
         gamma = float(operation.batches_per_final_equivalent)
@@ -726,6 +713,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             sequence=sequence,
             makespan_var=makespan,
             negative_production_utility_expr=surplus.negative_utility_expr,
+            extension_cost_expr=extension.cost_expr,
         )
     )
 
@@ -1003,6 +991,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         "final_inventory_allocations": len(
             final_inventory.allocation_physical_var
         ),
+        "shift_extension_tier_variables": len(extension.tier_var),
     }
     material_ending_nonfinal = {
         compound: round(float(solution[var]), 6)
@@ -1034,6 +1023,27 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         + surplus.beta * surplus_beyond_target
     )
     total_tardiness = _expr_value(policy.tardiness_expr, solution)
+    extension_cost = _expr_value(extension.cost_expr, solution)
+    used_nominal_shifts = set()
+    for (op_id, slot, machine, effective_index), z in joint.window_var.items():
+        if solution[z] <= 0.5 or not extension.enabled:
+            continue
+        nominal = extension.nominal_by_effective_window[
+            (str(machine), int(effective_index))
+        ]
+        used_nominal_shifts.add((str(machine), int(nominal)))
+    selected_extension_tiers = []
+    if extension.enabled:
+        for key, variable in extension.tier_var.items():
+            if solution[variable] <= 0.5:
+                continue
+            machine, nominal_index, _ = key
+            if (machine, nominal_index) not in used_nominal_shifts:
+                continue
+            selected_extension_tiers.append(dict(extension.tier_metadata[key]))
+        selected_extension_tiers.sort(
+            key=lambda row: (row["machine"], row["nominal_shift_index"])
+        )
     emergency_batches = _expr_value(policy.emergency_expr, solution)
     contamination_batches = _expr_value(policy.contamination_expr, solution)
     weighing_relief = _expr_value(sequence.weighing_relief_expr, solution)
@@ -1098,6 +1108,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             },
             "ending_nonfinal_inventory_by_compound": material_ending_nonfinal,
             "total_tardiness_sec": round(total_tardiness, 6),
+            "extension_cost": round(extension_cost, 6),
+            "shift_extension": {
+                "enabled": extension.enabled,
+                "selected_used_tiers": selected_extension_tiers,
+            },
             "emergency_batches": round(emergency_batches, 6),
             "c_contamination_batches": round(contamination_batches, 6),
             "weighing_relief_violations": round(weighing_relief, 6),
@@ -1114,7 +1129,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "implementation_boundary": {
                 "exact": [
                     "joint_Q_quantity_assignment_timing",
-                    "availability_windows",
+                    "availability_windows_with_machine_downtime",
+                    "endogenous_shift_extension_tier_choice_and_cost",
                     "machine_nonoverlap_pairwise_setup",
                     "pooled_material_conservation",
                     "lot_material_provenance_and_aging",
@@ -1131,7 +1147,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 ],
                 "not_claimed_exact": [
                     "continuous_event_time_recovery_area",
-                    "shift_extension_choice",
                     "baseline_stability",
                     "direct_and_line_rework_service",
                     "fixed_job_replanning",
