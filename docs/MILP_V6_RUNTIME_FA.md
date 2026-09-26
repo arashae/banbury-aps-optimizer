@@ -28,24 +28,36 @@ planning_horizon_sec: 115200
 7. allocation endogenous موجودی Final مشترک بین محصولات؛
 8. service در `H_service` و recovery checkpointها از همان quantityهای endogenous؛
 9. surplus/production utility فقط برای Final قابل‌استفاده تا `H_plan`؛
-10. tardiness هر Final priority بر پایه‌ی `end + age - due`؛
+10. tardiness هر Final priority بر پایه‌ی `end + age - due[p]`؛
 11. انتخاب endogenous tier تمدید شیفت و cost آن؛
 12. emergency/contamination quantity penalties؛
 13. heavy-weighing state، Master2 reset و heavy adjacency؛
 14. baseline machine/start stability؛
 15. hard fixed-slot constraints برای replanning؛
-16. خروجی استاندارد `SolveResult` و KPIهای model/service/recovery/replanning.
+16. بزرگ‌کردن candidate-slot universe بر اساس baseline/fixed state؛
+17. خروجی استاندارد `SolveResult` و KPIهای model/service/recovery/replanning.
 
-## service demand و production target
+## service demand، production target و due date
 
 `prepare_operational_scenario` تقاضای واقعی مشتری را در `_service_demand_by_product` نگه می‌دارد. وقتی `production_utility_policy` روشن باشد، `demand_by_product` سقف تولید اختیاری را نگه می‌دارد.
 
-exact-v6 این دو را جدا مصرف می‌کند:
+exact-v6 این مفاهیم را جدا مصرف می‌کند:
 
 - `service_demand_by_product`: shortage/fairness/recovery؛
-- `production_target_by_product`: سقف تولید + موجودی Final تخصیص‌یافته.
+- `production_target_by_product`: سقف تولید + موجودی Final تخصیص‌یافته؛
+- `due_by_product_sec`: فقط tardiness هر Final priority.
 
-پس surplus policy تقاضای مشتری یا deadline را تغییر نمی‌دهد.
+در نتیجه due date محصول می‌تواند با `H_service` فرق داشته باشد بدون اینکه service commitment تغییر کند. مثال:
+
+```yaml
+service_horizon_sec: 86400
+due_by_product_sec:
+  P1: 72000
+```
+
+در این حالت shortage اصلی هنوز در 86400 ثانیه سنجیده می‌شود، اما tardiness مربوط به P1 از 72000 ثانیه محاسبه می‌شود.
+
+اگر برای محصول due صریح داده نشود، exact-v6 فعلاً از `H_service` به‌عنوان fallback استفاده می‌کند.
 
 ## موجودی Final مشترک
 
@@ -110,15 +122,7 @@ alpha >= beta >= 0
 
 برای هر nominal shift یک one-hot tier داریم. اگر priority از یک effective window استفاده کند، end آن فقط تا endpoint tier انتخاب‌شده مجاز است. stage ششم مجموع cost tierهای انتخابی را minimize می‌کند.
 
-Downtime-split windowها به nominal shift اصلی map می‌شوند؛ در نتیجه شکستن یک شیفت به چند segment باعث charge اشتباه 420/440/460/480 نمی‌شود.
-
-KPIهای مرتبط:
-
-```text
-extension_cost
-shift_extension.enabled
-shift_extension.selected_used_tiers
-```
+Downtime-split windowها به nominal shift اصلی map می‌شوند؛ در نتیجه شکستن یک شیفت به چند segment باعث charge اشتباه tier نمی‌شود.
 
 ## emergency و contamination
 
@@ -129,20 +133,13 @@ allow_emergency_binvx_on_c
 allow_emergency_line_rework_on_b
 ```
 
-exact-v6 دیگر این flagها را fail-fast نمی‌کند. اگر emergency assignment واقعاً انتخاب شود، `joint_policy_milp.py` مقدار `Q[r,k,m]` را quantity-weighted وارد stageهای emergency و contamination می‌کند.
+exact-v6 این flagها را می‌پذیرد. اگر emergency assignment انتخاب شود، `joint_policy_milp.py` مقدار `Q[r,k,m]` را quantity-weighted وارد stageهای emergency و contamination می‌کند.
 
-برای نمونه BINVX روی C هم emergency و هم C-contamination ثبت می‌شود.
+## baseline stability و identity مشترک slot
 
-## baseline stability
+`v6_slot_identity.py` identity mapping مشترک fixed/stability را نگه می‌دارد تا دو مسیر از هم drift نکنند.
 
-`joint_stability_milp.py` دو objective پایین‌اولویت را native ساخته است:
-
-```text
-baseline_machine_changes
-baseline_start_deviation_sec
-```
-
-Baseline می‌تواند با یکی از سه identity زیر داده شود:
+Baseline/fixed می‌تواند با یکی از سه identity زیر داده شود:
 
 1. ID خروجی v6:
 
@@ -156,8 +153,6 @@ V6__P::S1::F__K1
 P__S1__F__L1
 ```
 
-که به‌طور deterministic به `P::S1::F / K1` map می‌شود؛
-
 3. identity صریح:
 
 ```yaml
@@ -166,6 +161,18 @@ slot_index: 0
 ```
 
 Legacy `DIRECT__...` و `REWORK__...` عمداً map نمی‌شوند، چون exact-v6 هنوز service contract آن عملیات را نهایی نکرده است.
+
+## candidate-slot floor در replanning
+
+تعداد slotهای joint-Q در حالت عادی از production upper bound و lot capacity مشتق می‌شود. اما baseline/fixed ممکن است مثلاً به `L2` یا `K3` اشاره کند؛ در این حالت ساخت فقط یک slot و سپس اعلام `unknown slot` اشتباه است.
+
+`v6_slot_requirements.py` قبل از ساخت model، بالاترین slot referenced برای هر operation را استخراج می‌کند و candidate universe را حداقل تا همان اندازه بزرگ می‌کند:
+
+```text
+slots[r] >= 1 + max(referenced_slot_index[r])
+```
+
+همچنان `v6_max_slots_per_operation` سقف دفاعی مدل است. اگر state به operation خارج از production target اشاره کند، exact-v6 صریحاً error می‌دهد.
 
 ## fixed / freeze replanning
 
@@ -178,7 +185,7 @@ Legacy `DIRECT__...` و `REWORK__...` عمداً map نمی‌شوند، چون 
 
 `end` جداگانه freeze نمی‌شود؛ از duration equation native joint-Q نتیجه می‌شود تا دو تعریف متناقض duration ایجاد نشود.
 
-مسیر public exact-v6 قبل از solve از همان `normalized_scenario` مشترک عبور می‌کند. بنابراین اگر `freeze_until_sec` baseline rowها را به `fixed_jobs` تبدیل کند، route job IDهای legacy نیز اکنون به slot متناظر v6 map می‌شوند.
+مسیر public exact-v6 قبل از solve از همان `normalized_scenario` مشترک عبور می‌کند. بنابراین اگر `freeze_until_sec` baseline rowها را به `fixed_jobs` تبدیل کند، route job IDهای legacy نیز به slot متناظر v6 map می‌شوند.
 
 ## weighing relief
 
@@ -204,13 +211,7 @@ runtime heuristic v4 همچنان continuous event-time audit را دارد:
 RECOVERY_AREA = integral_[H_service,H_plan] SHORT(t) dt
 ```
 
-پس:
-
-```text
-OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6
-```
-
-به معنی optimality برای continuous event-time recovery نیست.
+پس `OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6` به معنی optimality برای continuous event-time recovery نیست.
 
 ## scopeهای هنوز باز
 
@@ -218,7 +219,6 @@ OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6
 
 - `direct_requirements`؛
 - `line_rework_requested` به‌عنوان customer-facing service؛
-- due date محصول متفاوت از `H_service`؛
 - sharing یک initial compound pool بین Final service stock و upstream material؛
 - running WIP/QC/pallet/operator/raw-material resource state کامل؛
 - partial consumption داخل یک priority قبل از completion/aging کامل؛
@@ -236,8 +236,8 @@ continuous_recovery_exact = false
 full_v4_hierarchy_exact = false
 ```
 
-`full_v4_hierarchy_exact=false` به‌خاطر continuous recovery و scopeهای باز بالا باقی می‌ماند، نه به‌خاطر utility/extension/stability؛ این stageها اکنون native هستند.
+`full_v4_hierarchy_exact=false` به‌خاطر continuous recovery و scopeهای باز بالا باقی می‌ماند، نه به‌خاطر utility/extension/stability/due/replanning slot identity؛ این بخش‌ها اکنون native هستند.
 
 ## CI
 
-در آخرین head بررسی‌شده، GitHub Actions job در حدود دو ثانیه با `steps=[]` تمام شده است؛ checkout/setup/pytest اصلاً اجرا نشده‌اند. بنابراین conclusion فعلی CI evidence شکست تست‌ها نیست و evidence pass هم نیست. PR تا اجرای regression قابل‌اعتماد Draft می‌ماند.
+GitHub Actions در headهای اخیر job را با `steps=[]` و بدون runner واقعی تمام کرده است؛ checkout/setup/pytest اجرا نشده‌اند. بنابراین conclusion فعلی CI نه evidence شکست تست‌هاست و نه evidence pass شدن regression کامل. PR تا اجرای regression قابل‌اعتماد Draft می‌ماند.
