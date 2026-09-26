@@ -212,10 +212,11 @@ def add_machine_sequence_model(
                 builder.le({arc: 1.0, left_x: -1.0}, 0.0)
                 builder.le({arc: 1.0, right_x: -1.0}, 0.0)
 
-                earliest_right = float(earliest.get(right_op, 0.0))
+                # An inactive successor has start=0 even if its active release
+                # is positive. The relaxation must cover that zero state.
                 big_m = tight_sequence_big_m(
                     predecessor_latest_end=horizon,
-                    successor_earliest_start=earliest_right,
+                    successor_earliest_start=0.0,
                     setup_sec=setup,
                 )
                 builder.ge(
