@@ -65,3 +65,24 @@ def test_freeze_preprocessing_materializes_legacy_baseline_as_hard_v6_fixed_slot
     assert result.kpis["fixed_priority_slots"] == 1
     assert result.kpis["baseline_machine_changes"] == pytest.approx(0.0)
     assert result.kpis["baseline_start_deviation_sec"] == pytest.approx(0.0)
+
+
+def test_second_priority_baseline_slot_is_preserved_through_public_solve():
+    scenario = _scenario()
+    scenario["horizon_sec"] = 100
+    scenario["demand_by_product"] = {"P": 3}
+    scenario["baseline_schedule"] = {
+        "V6__P::S1::F__K2": {
+            "machine": "A", "start_sec": 50, "qty_batches": 1,
+        }
+    }
+
+    result = solve(_plant(), scenario)
+
+    assert result.success
+    row = next(item for item in result.schedule if item["job_id"] == "V6__P::S1::F__K2")
+    assert row["fixed"] is True
+    assert row["machine"] == "A"
+    assert row["start_sec"] == pytest.approx(50.0)
+    assert row["qty_batches"] == 1
+    assert result.kpis["fixed_priority_slots"] == 1
