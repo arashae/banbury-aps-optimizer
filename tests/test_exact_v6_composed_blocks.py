@@ -146,7 +146,7 @@ def test_joint_q_sequence_material_and_checkpoint_service_solve_together():
         initial_final_inventory_equiv_by_product={},
         quantity_ub_by_slot={(master.id, 0): 3, (final.id, 0): 3},
         age_after_sec_by_operation={final.id: 0.0},
-        service_horizon_sec=90,
+        service_horizon_sec=70,
         planning_horizon_sec=180,
         recovery_checkpoints_sec=[120],
     )
@@ -174,7 +174,7 @@ def test_joint_q_sequence_material_and_checkpoint_service_solve_together():
     assert result.x[joint.start_var[final.id, 0]] == pytest.approx(80.0)
     assert result.x[joint.end_var[final.id, 0]] == pytest.approx(100.0)
 
-    # The product misses H_service=90 but is recovered by checkpoint 120.
+    # Both feasible lot sizes miss H_service=70; recovery by 120 rewards two.
     assert result.x[service.shortage["P", 0]] == pytest.approx(2.0)
     assert result.x[service.shortage["P", 1]] == pytest.approx(0.0)
 
