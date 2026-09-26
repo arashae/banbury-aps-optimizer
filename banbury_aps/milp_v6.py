@@ -581,19 +581,6 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         operation.compound for operation in final_by_product.values()
     }
     upstream_compounds = {operations[arc.upstream].compound for arc in arcs}
-    ambiguous_final_material = sorted(
-        compound
-        for compound in final_compounds & upstream_compounds
-        if usable_inventory.get(compound, 0.0) > 0
-    )
-    if ambiguous_final_material:
-        raise ValueError(
-            "usable inventory is both customer-Final stock and upstream material for "
-            + ", ".join(ambiguous_final_material)
-            + "; joint sharing between service allocation and downstream provenance "
-            "is not yet implemented"
-        )
-
     final_inventory = add_final_inventory_allocation_model(
         builder=builder,
         operations=operations,
@@ -616,6 +603,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         builder.le(expression, float(target))
 
     operation_compounds = {operation.compound for operation in operations.values()}
+    shared_initial_final_material = (
+        final_compounds & upstream_compounds & set(usable_inventory)
+    )
     material = add_material_flow_model(
         builder=builder,
         operations=operations,
@@ -627,6 +617,14 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             for compound, quantity in usable_inventory.items()
             if compound in operation_compounds
             and compound not in final_compounds
+        },
+        initial_inventory_var_by_compound={
+            compound: final_inventory.unallocated_physical_var[compound]
+            for compound in shared_initial_final_material
+        },
+        initial_inventory_ub_by_compound={
+            compound: usable_inventory[compound]
+            for compound in shared_initial_final_material
         },
     )
 
@@ -679,13 +677,28 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         f"INV::{compound}": InventoryMaterialLot(
             id=f"INV::{compound}",
             compound=compound,
-            quantity=quantity,
+            quantity=(
+                quantity
+                if compound not in shared_initial_final_material
+                else None
+            ),
             ready_sec=0.0,
+            quantity_var=(
+                final_inventory.unallocated_physical_var[compound]
+                if compound in shared_initial_final_material
+                else None
+            ),
+            quantity_ub=(
+                quantity if compound in shared_initial_final_material else None
+            ),
         )
         for compound, quantity in usable_inventory.items()
         if quantity > 0
         and compound in operation_compounds
-        and compound not in final_compounds
+        and (
+            compound not in final_compounds
+            or compound in upstream_compounds
+        )
     }
     provenance = add_material_provenance_model(
         builder=builder,
