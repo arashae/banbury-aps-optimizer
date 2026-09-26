@@ -9,6 +9,7 @@ def _base_plant(two_stage=False):
         "ZFLAP": {"type": "Cleaner", "mix_sec": {"A": 10}, "age_after_sec": 0},
     }
     routes = {"P": ["F"]}
+    eligibility_overrides = {"F": ["A"]}
     if two_stage:
         compounds["M"] = {
             "type": "Master 1",
@@ -16,6 +17,7 @@ def _base_plant(two_stage=False):
             "age_after_sec": 100,
         }
         routes = {"P": ["M", "F"]}
+        eligibility_overrides["M"] = ["A"]
     return {
         "machines": {"A": {}},
         "compounds": compounds,
@@ -27,10 +29,7 @@ def _base_plant(two_stage=False):
             "final_default_max_batches_per_priority": 20,
             "weighing_heavy_masters": [],
             "avoid_consecutive_on_A": [],
-            "eligibility_overrides": {
-                "M": ["A"] if two_stage else [],
-                "F": ["A"],
-            },
+            "eligibility_overrides": eligibility_overrides,
         },
     }
 
