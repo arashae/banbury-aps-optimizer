@@ -28,6 +28,7 @@ from .material_provenance_milp import (
 from .milp_v4 import Builder
 from .model_vnext import build_route_graph, resolve_horizon_policy
 from .shift_extension_milp import add_shift_extension_model
+from .v6_slot_requirements import minimum_v6_slots_by_operation
 from .v6_stage_policy import exact_v6_stages
 
 
@@ -127,6 +128,23 @@ def _service_and_production_targets(
     return service, production
 
 
+def _due_by_product(
+    scenario: Mapping[str, Any],
+    products: Mapping[str, float],
+    default_due_sec: float,
+) -> Dict[str, float]:
+    raw = scenario.get("due_by_product_sec", {}) or {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("due_by_product_sec must be a mapping")
+    due: Dict[str, float] = {}
+    for product in products:
+        due[product] = _nonnegative_float(
+            raw.get(product, default_due_sec),
+            f"due_by_product_sec[{product!r}]",
+        )
+    return due
+
+
 def _validate_supported_scope(
     plant: Mapping[str, Any], scenario: Mapping[str, Any]
 ) -> None:
@@ -157,20 +175,6 @@ def _validate_supported_scope(
         raise ValueError(
             "exact_v6 checkpoint solver does not yet implement: "
             + ", ".join(unsupported)
-        )
-
-    due = scenario.get("due_by_product_sec", {}) or {}
-    service_horizon = resolve_horizon_policy(scenario).service_horizon_sec
-    nonservice_due = {
-        str(product): value
-        for product, value in due.items()
-        if int(value) != int(service_horizon)
-    }
-    if nonservice_due:
-        raise ValueError(
-            "exact_v6 currently requires product due dates to equal "
-            "service_horizon_sec; "
-            f"unsupported due_by_product_sec={nonservice_due}"
         )
 
     if not isinstance(plant.get("machines", {}), Mapping) or not plant.get(
@@ -317,9 +321,13 @@ def _build_model_inputs(
     scenario: Mapping[str, Any],
     operations: Mapping[str, Any],
     production_target: Mapping[str, float],
+    minimum_slots_by_operation: Mapping[str, int] | None = None,
 ) -> Dict[str, Any]:
     machines = [str(machine) for machine in plant["machines"]]
     gross_upper = _gross_upper_by_operation(operations, production_target)
+    minimum_slots_raw = minimum_slots_by_operation or {}
+    if not isinstance(minimum_slots_raw, Mapping):
+        raise ValueError("minimum_slots_by_operation must be a mapping")
 
     eligible: Dict[str, list[str]] = {}
     lot_bounds: Dict[Tuple[str, str], Tuple[int, int]] = {}
@@ -366,6 +374,27 @@ def _build_model_inputs(
                 )
             ),
         )
+        raw_floor = minimum_slots_raw.get(op_id, 0)
+        if isinstance(raw_floor, bool):
+            raise ValueError(
+                f"minimum_slots_by_operation[{op_id!r}] must be a non-negative integer"
+            )
+        try:
+            parsed_floor = float(raw_floor)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"minimum_slots_by_operation[{op_id!r}] must be numeric"
+            ) from exc
+        if (
+            not math.isfinite(parsed_floor)
+            or parsed_floor < 0
+            or abs(parsed_floor - round(parsed_floor)) > 1e-9
+        ):
+            raise ValueError(
+                f"minimum_slots_by_operation[{op_id!r}] must be a non-negative integer"
+            )
+        slot_count = max(slot_count, int(round(parsed_floor)))
+
         configured_cap = int(scenario.get("v6_max_slots_per_operation", 80))
         if slot_count > configured_cap:
             raise ValueError(
@@ -418,6 +447,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     _validate_supported_scope(plant, scenario)
     horizons = resolve_horizon_policy(scenario)
     service_demand, production_target = _service_and_production_targets(scenario)
+    due_by_product = _due_by_product(
+        scenario,
+        production_target,
+        float(horizons.service_horizon_sec),
+    )
     operations, arcs = build_route_graph(plant)
 
     unknown_products = sorted(set(production_target) - set(plant.get("routes", {})))
@@ -465,8 +499,20 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             + ", ".join(missing_final)
         )
 
+    slot_floor = minimum_v6_slots_by_operation(scenario)
+    unknown_slot_operations = sorted(set(slot_floor) - set(operations))
+    if unknown_slot_operations:
+        raise ValueError(
+            "baseline/fixed state references operation(s) outside the modeled "
+            "exact_v6 production target: " + ", ".join(unknown_slot_operations)
+        )
+
     inputs = _build_model_inputs(
-        plant, scenario, operations, production_target
+        plant,
+        scenario,
+        operations,
+        production_target,
+        minimum_slots_by_operation=slot_floor,
     )
     builder = Builder()
 
@@ -697,10 +743,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         joint=joint,
         operations=operations,
         plant=plant,
-        due_sec_by_product={
-            product: float(horizons.service_horizon_sec)
-            for product in production_target
-        },
+        due_sec_by_product=due_by_product,
         age_after_sec_by_operation=age_by_operation,
         planning_horizon_sec=horizons.planning_horizon_sec,
     )
@@ -919,7 +962,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 round(float(solution[joint.q_total_var[op_id, slot]]))
             )
             due = (
-                horizons.service_horizon_sec
+                due_by_product.get(operation.product)
                 if operation.stage_index == operation.stage_count - 1
                 else None
             )
@@ -1102,6 +1145,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "lexicographic_stages": stage_log,
             "service_horizon_sec": horizons.service_horizon_sec,
             "planning_horizon_sec": horizons.planning_horizon_sec,
+            "due_by_product_sec": due_by_product,
             "service_demand_by_product": service_demand,
             "production_target_by_product": production_target,
             "service_shortage_by_checkpoint": shortage_by_checkpoint,
@@ -1163,20 +1207,20 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "service_shortage_at_checkpoints",
                     "checkpoint_recovery_right_endpoint_objective",
                     "planning_horizon_surplus_utility",
-                    "final_priority_tardiness",
+                    "product_specific_final_priority_tardiness_due_dates",
                     "emergency_machine_eligibility_and_quantity_penalties",
                     "c_contamination_quantity_penalty",
                     "weighing_relief_state_objective",
                     "heavy_adjacency_objective",
-                    "explicit_v6_slot_baseline_machine_start_stability",
-                    "explicit_v6_slot_fixed_presence_machine_start_quantity",
+                    "explicit_v6_and_legacy_route_slot_baseline_stability",
+                    "explicit_v6_and_legacy_route_slot_fixed_replanning",
+                    "replanning_referenced_slot_universe_floor",
                     "sequence_setup_objective",
                     "makespan_objective",
                 ],
                 "not_claimed_exact": [
                     "continuous_event_time_recovery_area",
                     "direct_and_line_rework_customer_service",
-                    "legacy_generated_job_id_to_v6_slot_replanning_mapping",
                     "full_running_WIP_resource_state",
                     "partial_within_priority_consumption",
                 ],
