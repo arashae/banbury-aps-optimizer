@@ -127,7 +127,6 @@ def test_exact_v6_records_eod_shortage_then_recovers_after_master_aging():
     final = next(row for row in result.schedule if row["compound"] == "F")
     assert final["start_sec"] >= master["end_sec"] + 100 - 1e-7
     assert final["ready_after_age_sec"] <= 150 + 1e-7
-    # Earliest feasible path is M 0-10, 100s aging, F 110-120: 70s late vs H_service=50.
     assert final["tardiness_sec"] == pytest.approx(70.0)
     assert result.kpis["total_tardiness_sec"] == pytest.approx(70.0)
 
@@ -177,10 +176,57 @@ def test_exact_v6_shared_final_inventory_is_allocated_once_and_reduces_productio
         result.kpis["allocated_final_inventory_physical_by_product"].values()
     ) == pytest.approx(1.0)
     assert result.kpis["unallocated_final_inventory_physical_by_compound"]["F"] == pytest.approx(0.0)
-    # One product receives the one stock batch; the other must be produced. If the
-    # shared inventory were double-credited, the lower makespan stage would choose
-    # zero production instead.
     assert sum(row["qty_batches"] for row in result.schedule if row["compound"] == "F") == 1
+
+
+def test_exact_v6_extension_tier_is_chosen_and_charged_end_to_end():
+    plant = _base_plant()
+    plant["compounds"]["F"]["mix_sec"]["A"] = 15
+    scenario = _scenario(service=20, planning=20, demand=1, checkpoints=[])
+    scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 10}]}
+    scenario["shift_extension_policy"] = {
+        "enabled": True,
+        "tiers": [
+            {"extra_sec": 0, "cost": 0.0, "label": "regular"},
+            {"extra_sec": 10, "cost": 5.0, "label": "extended"},
+        ],
+    }
+
+    result = solve(plant, scenario)
+
+    assert result.success
+    assert result.kpis["eod_shortage_by_product"]["P"] == pytest.approx(0.0)
+    assert result.kpis["shift_extension_cost"] == pytest.approx(5.0)
+    used = result.kpis["shift_extension_used_tiers"]
+    assert len(used) == 1
+    assert used[0]["tier_label"] == "extended"
+    extension_stage = next(
+        row for row in result.kpis["lexicographic_stages"] if row["name"] == "extension_cost"
+    )
+    assert extension_stage["status"] != "TRIVIAL_ZERO"
+    assert extension_stage["objective_value"] == pytest.approx(5.0)
+
+
+def test_exact_v6_applies_machine_downtime_before_extension_tier_choice():
+    plant = _base_plant()
+    plant["compounds"]["F"]["mix_sec"]["A"] = 6
+    scenario = _scenario(service=20, planning=20, demand=1, checkpoints=[])
+    scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 10}]}
+    scenario["machine_downtime"] = {"A": [{"start_sec": 5, "end_sec": 8}]}
+    scenario["shift_extension_policy"] = {
+        "enabled": True,
+        "tiers": [
+            {"extra_sec": 0, "cost": 0.0, "label": "regular"},
+            {"extra_sec": 10, "cost": 5.0, "label": "extended"},
+        ],
+    }
+
+    result = solve(plant, scenario)
+
+    assert result.success
+    final = next(row for row in result.schedule if row["compound"] == "F")
+    assert final["start_sec"] >= 8 - 1e-7
+    assert result.kpis["shift_extension_cost"] == pytest.approx(5.0)
 
 
 def test_exact_v6_rejects_unimplemented_direct_service_instead_of_silently_ignoring_it():
