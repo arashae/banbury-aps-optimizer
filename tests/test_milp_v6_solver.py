@@ -258,7 +258,7 @@ def test_exact_v6_applies_machine_downtime_before_extension_tier_choice():
 def test_exact_v6_baseline_stability_uses_public_v6_slot_identity():
     scenario = _scenario(service=100, planning=200, demand=1)
     scenario["baseline_schedule"] = {
-        "V6__P::F__K1": {"machine": "A", "start_sec": 40}
+        "V6__P::S1::F__K1": {"machine": "A", "start_sec": 40}
     }
 
     result = solve(_base_plant(), scenario)
@@ -279,7 +279,7 @@ def test_exact_v6_baseline_stability_uses_public_v6_slot_identity():
 def test_exact_v6_fixed_slot_is_hard_and_reported_fixed():
     scenario = _scenario(service=100, planning=200, demand=2)
     scenario["fixed_jobs"] = {
-        "V6__P::F__K1": {
+        "V6__P::S1::F__K1": {
             "machine": "A",
             "start_sec": 30,
             "qty_batches": 2,
