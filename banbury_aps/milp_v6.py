@@ -10,8 +10,10 @@ from scipy.optimize import milp
 from .core import SolveResult, eligible_machines
 from .final_inventory_milp import add_final_inventory_allocation_model
 from .joint_checkpoint_milp import add_joint_checkpoint_service_model
+from .joint_fixed_milp import add_joint_fixed_slot_model
 from .joint_policy_milp import add_joint_policy_objective_model
 from .joint_quantity_milp import add_joint_quantity_model
+from .joint_stability_milp import add_joint_baseline_stability_model
 from .joint_surplus_milp import add_joint_surplus_utility_model
 from .lot_sizing import lot_size_bounds
 from .machine_sequence_milp import add_machine_sequence_model
@@ -151,14 +153,6 @@ def _validate_supported_scope(
         for v in (scenario.get("line_rework_requested", {}) or {}).values()
     ):
         unsupported.append("line_rework_requested")
-    if scenario.get("fixed_jobs"):
-        unsupported.append("fixed_jobs")
-    if scenario.get("baseline_schedule") or scenario.get("baseline_jobs"):
-        unsupported.append("baseline stability objective")
-    if bool(scenario.get("allow_emergency_binvx_on_c", False)):
-        unsupported.append("allow_emergency_binvx_on_c")
-    if bool(scenario.get("allow_emergency_line_rework_on_b", False)):
-        unsupported.append("allow_emergency_line_rework_on_b")
     if unsupported:
         raise ValueError(
             "exact_v6 checkpoint solver does not yet implement: "
@@ -490,6 +484,17 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         release_sec_by_operation=inputs["release"],
         horizon_sec=horizons.planning_horizon_sec,
     )
+    fixed_slots = add_joint_fixed_slot_model(
+        builder=builder,
+        joint=joint,
+        fixed_jobs=scenario.get("fixed_jobs", {}),
+    )
+    stability = add_joint_baseline_stability_model(
+        builder=builder,
+        joint=joint,
+        scenario=scenario,
+        horizon_sec=horizons.planning_horizon_sec,
+    )
     extension = add_shift_extension_model(
         builder=builder,
         joint=joint,
@@ -714,6 +719,8 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             makespan_var=makespan,
             negative_production_utility_expr=surplus.negative_utility_expr,
             extension_cost_expr=extension.cost_expr,
+            machine_change_expr=stability.machine_change_expr,
+            start_deviation_expr=stability.start_deviation_expr,
         )
     )
 
@@ -939,7 +946,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "due_sec": due,
                     "tardiness_sec": round(tardiness, 3),
                     "source": "route",
-                    "fixed": False,
+                    "fixed": (op_id, slot) in fixed_slots.fixed_by_slot,
                 }
             )
     schedule.sort(
@@ -992,6 +999,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             final_inventory.allocation_physical_var
         ),
         "shift_extension_tier_variables": len(extension.tier_var),
+        "fixed_priority_slots": len(fixed_slots.fixed_by_slot),
+        "baseline_priority_slots": len(stability.baseline_by_slot),
+        "baseline_start_deviation_variables": len(
+            stability.start_deviation_var
+        ),
     }
     material_ending_nonfinal = {
         compound: round(float(solution[var]), 6)
@@ -1024,6 +1036,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     )
     total_tardiness = _expr_value(policy.tardiness_expr, solution)
     extension_cost = _expr_value(extension.cost_expr, solution)
+    baseline_machine_changes = _expr_value(
+        stability.machine_change_expr, solution
+    )
+    baseline_start_deviation = _expr_value(
+        stability.start_deviation_expr, solution
+    )
     used_nominal_shifts = set()
     for (op_id, slot, machine, effective_index), z in joint.window_var.items():
         if solution[z] <= 0.5 or not extension.enabled:
@@ -1113,6 +1131,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 "enabled": extension.enabled,
                 "selected_used_tiers": selected_extension_tiers,
             },
+            "baseline_machine_changes": round(
+                baseline_machine_changes, 6
+            ),
+            "baseline_start_deviation_sec": round(
+                baseline_start_deviation, 6
+            ),
+            "fixed_priority_slots": len(fixed_slots.fixed_by_slot),
             "emergency_batches": round(emergency_batches, 6),
             "c_contamination_batches": round(contamination_batches, 6),
             "weighing_relief_violations": round(weighing_relief, 6),
@@ -1139,17 +1164,19 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "checkpoint_recovery_right_endpoint_objective",
                     "planning_horizon_surplus_utility",
                     "final_priority_tardiness",
-                    "quantity_weighted_emergency_and_contamination_expressions",
+                    "emergency_machine_eligibility_and_quantity_penalties",
+                    "c_contamination_quantity_penalty",
                     "weighing_relief_state_objective",
                     "heavy_adjacency_objective",
+                    "explicit_v6_slot_baseline_machine_start_stability",
+                    "explicit_v6_slot_fixed_presence_machine_start_quantity",
                     "sequence_setup_objective",
                     "makespan_objective",
                 ],
                 "not_claimed_exact": [
                     "continuous_event_time_recovery_area",
-                    "baseline_stability",
-                    "direct_and_line_rework_service",
-                    "fixed_job_replanning",
+                    "direct_and_line_rework_customer_service",
+                    "legacy_generated_job_id_to_v6_slot_replanning_mapping",
                     "full_running_WIP_resource_state",
                     "partial_within_priority_consumption",
                 ],
