@@ -101,5 +101,5 @@ def test_legacy_generated_route_baseline_maps_to_same_v6_slot():
 
 
 def test_unresolvable_legacy_baseline_id_fails_instead_of_silently_dropping_stability():
-    with pytest.raises(ValueError, match="must use a V6 job id"):
+    with pytest.raises(ValueError, match="must use V6__"):
         _build({"OLD_GENERATED_JOB": {"machine": "A", "start_sec": 2}})
