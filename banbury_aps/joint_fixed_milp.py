@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Tuple
 
 from .joint_quantity_milp import JointQuantityArtifacts
+from .v6_slot_identity import resolve_v6_slot_identity
 
 
 @dataclass(frozen=True)
@@ -31,59 +32,6 @@ def _finite(value: Any, field: str) -> float:
     return parsed
 
 
-def _legacy_route_slot(job_id: str) -> tuple[str, int] | None:
-    """Map legacy ``product__Sx__compound__Ly`` ids to one v6 route slot.
-
-    This intentionally accepts route jobs only. ``DIRECT__`` and ``REWORK__`` remain
-    outside exact-v6 until their service semantics are reviewed and implemented.
-    """
-    if job_id.startswith("DIRECT__") or job_id.startswith("REWORK__"):
-        return None
-    if "__L" not in job_id:
-        return None
-    head, raw_lot = job_id.rsplit("__L", 1)
-    if not raw_lot.isdigit() or int(raw_lot) <= 0 or "__" not in head:
-        return None
-    route_prefix, compound = head.rsplit("__", 1)
-    if "__S" not in route_prefix or not compound:
-        return None
-    product, raw_stage = route_prefix.rsplit("__S", 1)
-    if not product or not raw_stage.isdigit() or int(raw_stage) <= 0:
-        return None
-    operation_id = f"{product}::S{int(raw_stage)}::{compound}"
-    return operation_id, int(raw_lot) - 1
-
-
-def _parse_slot(job_id: str, spec: Mapping[str, Any]) -> tuple[str, int]:
-    if "operation_id" in spec or "slot_index" in spec:
-        if "operation_id" not in spec or "slot_index" not in spec:
-            raise ValueError(
-                f"fixed row {job_id!r} must provide operation_id and slot_index together"
-            )
-        op_id = str(spec["operation_id"])
-        slot_value = _finite(spec["slot_index"], f"fixed_jobs[{job_id!r}].slot_index")
-        if slot_value < 0 or abs(slot_value - round(slot_value)) > 1e-9:
-            raise ValueError("slot_index must be a non-negative integer")
-        return op_id, int(round(slot_value))
-
-    if job_id.startswith("V6__") and "__K" in job_id:
-        body = job_id[len("V6__"):]
-        op_id, raw_slot = body.rsplit("__K", 1)
-        if not op_id or not raw_slot.isdigit() or int(raw_slot) <= 0:
-            raise ValueError(f"invalid exact_v6 fixed job id {job_id!r}")
-        return op_id, int(raw_slot) - 1
-
-    legacy = _legacy_route_slot(job_id)
-    if legacy is not None:
-        return legacy
-
-    raise ValueError(
-        "exact_v6 fixed_jobs must use V6__<operation_id>__K<n>, a legacy route id "
-        "<product>__S<n>__<compound>__L<n>, or explicit operation_id + slot_index; "
-        f"cannot resolve {job_id!r}"
-    )
-
-
 def add_joint_fixed_slot_model(
     *,
     builder: Any,
@@ -98,6 +46,9 @@ def add_joint_fixed_slot_model(
     - ``machine``,
     - ``start_sec``,
     - ``qty_batches`` (``qty`` is accepted as an alias).
+
+    Slot identity is resolved by the shared v6 contract: public v6 ids, legacy route
+    ids, or explicit ``operation_id`` + zero-based ``slot_index``.
 
     End time remains implied by the native joint-Q duration equation, so fixed
     quantity/machine/start cannot create an inconsistent second duration definition.
@@ -114,7 +65,9 @@ def add_joint_fixed_slot_model(
         if not isinstance(raw_spec, Mapping):
             raise ValueError(f"fixed_jobs[{job_id!r}] must be a mapping")
         spec = dict(raw_spec)
-        key = _parse_slot(str(job_id), spec)
+        key = resolve_v6_slot_identity(
+            str(job_id), spec, field_prefix="fixed_jobs"
+        )
         if key not in known_slots:
             raise ValueError(
                 f"fixed row {job_id!r} resolves to unknown exact_v6 slot {key!r}"
