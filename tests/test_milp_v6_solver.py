@@ -331,3 +331,60 @@ def test_v4_without_exact_v6_opt_in_still_preserves_old_exact_boundary():
     scenario.pop("engine")
     with pytest.raises(ValueError, match="intentionally not routed"):
         solve(_base_plant(), scenario)
+
+
+def _shared_final_upstream_inventory_plant():
+    return {
+        "machines": {"A": {}},
+        "compounds": {
+            # Production is intentionally beyond H_plan; opening stock is the only
+            # feasible source of C for either customer service or P2's material flow.
+            "C": {
+                "type": "Master 1",
+                "mix_sec": {"A": 1000},
+                "age_after_sec": 0,
+            },
+            "F": {"type": "Final", "mix_sec": {"A": 10}, "age_after_sec": 0},
+            "ZFLAP": {"type": "Cleaner", "mix_sec": {"A": 10}, "age_after_sec": 0},
+        },
+        "routes": {"P1": ["C"], "P2": ["C", "F"]},
+        "rules": {
+            "between_priority_sec": {"A": 0},
+            "default_inter_batch_gap_sec": 0,
+            "default_max_batches_per_priority": 20,
+            "final_default_max_batches_per_priority": 20,
+            "weighing_heavy_masters": [],
+            "avoid_consecutive_on_A": [],
+            "eligibility_overrides": {"C": ["A"], "F": ["A"]},
+        },
+    }
+
+
+def _shared_final_upstream_scenario(opening_c):
+    scenario = _scenario(service=100, planning=200, demand=1)
+    scenario["demand_by_product"] = {"P1": 1, "P2": 1}
+    scenario["usable_inventory"] = {"C": opening_c}
+    return scenario
+
+
+def test_public_v6_does_not_double_use_one_initial_final_batch_as_material():
+    result = solve(
+        _shared_final_upstream_inventory_plant(),
+        _shared_final_upstream_scenario(opening_c=1),
+    )
+
+    assert result.success
+    shortages = result.kpis["eod_shortage_by_product"]
+    assert sum(shortages.values()) == pytest.approx(1.0)
+    assert sorted(shortages.values()) == pytest.approx([0.0, 1.0])
+
+
+def test_public_v6_splits_two_initial_batches_between_service_and_material():
+    result = solve(
+        _shared_final_upstream_inventory_plant(),
+        _shared_final_upstream_scenario(opening_c=2),
+    )
+
+    assert result.success
+    assert sum(result.kpis["eod_shortage_by_product"].values()) == pytest.approx(0.0)
+    assert any(row["product"] == "P2" and row["compound"] == "F" for row in result.schedule)
