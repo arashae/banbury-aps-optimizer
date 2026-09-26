@@ -1,6 +1,6 @@
 # Runtime دقیق v6 برای مدل Joint-Q
 
-این سند وضعیت اجرایی `exact_v6` را ثبت می‌کند. هدف این مسیر این است که مدل بازطراحی‌شده‌ی جلسه‌ی 2026-09-25 فقط مجموعه‌ای از بلوک‌های جدا نباشد و از ورودی استاندارد `plant/scenario` ساخته، حل و به `SolveResult` تبدیل شود.
+این سند وضعیت اجرایی `exact_v6` را ثبت می‌کند. صورت‌بندی تثبیت‌شدهٔ دامنهٔ کنونی در `MODEL_V6_FORMULATION_FA.md` آمده است. هدف این مسیر این است که مدل بازطراحی‌شده‌ی جلسه‌ی 2026-09-25 فقط مجموعه‌ای از بلوک‌های جدا نباشد و از ورودی استاندارد `plant/scenario` ساخته، حل و به `SolveResult` تبدیل شود.
 
 ## فعال‌سازی
 
@@ -36,6 +36,8 @@ planning_horizon_sec: 115200
 15. hard fixed-slot constraints برای replanning؛
 16. بزرگ‌کردن candidate-slot universe بر اساس baseline/fixed state؛
 17. خروجی استاندارد `SolveResult` و KPIهای model/service/recovery/replanning.
+
+اعتبارسنجی عمومی v4/v6 شیفت، downtime، freeze و release را تا `planning_horizon_sec` می‌سنجد؛ `horizon_sec` می‌تواند افق خدمت کوتاه‌تر باشد.
 
 ## service demand، production target و due date
 
@@ -236,7 +238,6 @@ RECOVERY_AREA = integral_[H_service,H_plan] SHORT(t) dt
 
 - `direct_requirements`؛
 - `line_rework_requested` به‌عنوان customer-facing service؛
-- sharing یک initial compound pool بین Final service stock و upstream material؛
 - running WIP/QC/pallet/operator/raw-material resource state کامل؛
 - partial consumption داخل یک priority قبل از completion/aging کامل؛
 - continuous event-time recovery objective داخل MILP.
