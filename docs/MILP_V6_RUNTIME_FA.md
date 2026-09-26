@@ -257,4 +257,4 @@ full_v4_hierarchy_exact = false
 
 ## CI
 
-در آخرین اجرای متصل به head فعلی، CI run #503 با failure تمام شد، اما job آزمون `steps=null` و `logs_url=null` برگرداند؛ بنابراین checkout/setup/pytest اجرا نشده و این run نتیجه‌ای دربارهٔ pass یا fail تست‌های کد نمی‌دهد. PR تا اجرای regression کامل روی runner قابل‌اعتماد Draft می‌ماند.
+در اجراهای اخیر، job آزمون با `steps=null` و `logs_url=null` شکست خورده است؛ بنابراین checkout/setup/pytest اجرا نشده و این وضعیت نتیجه‌ای دربارهٔ pass یا fail تست‌های کد نمی‌دهد. PR تا اجرای regression کامل روی runner قابل‌اعتماد Draft می‌ماند.
