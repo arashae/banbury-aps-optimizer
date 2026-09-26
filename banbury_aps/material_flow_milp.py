@@ -1,9 +1,9 @@
 """Reusable endogenous material-flow block for the target joint-Q formulation.
 
-This module does not schedule jobs. It links route-operation production quantities to
-physical predecessor requirements and one fungible inventory pool per compound, so a
-future scheduling MILP can optimize shared intermediate inventory endogenously instead
-of allocating it in preprocessing.
+This module links route-operation production quantities to physical predecessor
+requirements and one fungible inventory pool per compound. Initial supply may be a
+constant or an externally-owned decision variable, which lets Final-service allocation
+and upstream material consumption share one physical opening inventory pool.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ class MaterialFlowArtifacts:
     consumption_expr_by_compound: Dict[str, Dict[int, float]]
     production_expr_by_compound: Dict[str, Dict[int, float]]
     pool_initial_inventory: Dict[str, float]
+    pool_initial_inventory_var: Dict[str, int]
+    pool_initial_inventory_ub: Dict[str, float]
     pool_external_supply: Dict[str, float]
     pool_min_ending_inventory: Dict[str, float]
 
@@ -59,53 +61,37 @@ def add_material_flow_model(
     production_var: Mapping[str, int],
     production_ub: Mapping[str, float],
     initial_inventory_by_compound: Mapping[str, float] | None = None,
+    initial_inventory_var_by_compound: Mapping[str, int] | None = None,
+    initial_inventory_ub_by_compound: Mapping[str, float] | None = None,
     minimum_ending_inventory_by_compound: Mapping[str, float] | None = None,
     external_supply_by_compound: Mapping[str, float] | None = None,
 ) -> MaterialFlowArtifacts:
     """Link route quantities to predecessor requirements and exact shared pools.
 
-    Definitions
-    -----------
-    ``Q_r``
-        Physical batches produced for route-operation ``r``. The variable itself is
-        supplied by the caller because the future joint scheduler owns assignment,
-        lot/priority and timing decisions.
-
-    ``F_uv``
-        Physical batches of the *upstream compound type* required by downstream
-        operation ``v`` on route arc ``u -> v``. With fungible same-code material,
-        this is a requirement against the shared compound pool; it is not a claim
-        that the material must physically originate from route-operation ``u``.
-
-    ``I_end[c]``
-        Physical ending inventory of compound ``c`` after all modeled consumption.
-
-    For every arc::
+    For each arc ``u -> v``::
 
         F_uv = a_uv * Q_v
 
-    where ``a_uv`` is upstream physical batches per downstream physical batch.
+    For each compound pool with constant opening stock::
 
-    For every fungible compound pool ``c`` exact conservation is enforced::
+        I_end + consumption - production = I_initial + external_supply
 
-        I_end[c]
-        + sum_{arcs requiring c} F_uv
-        - sum_{operations producing c} Q_r
-        = I_initial[c] + external_supply[c]
+    A compound can instead receive opening stock from an externally-owned decision
+    variable ``I_initial_var[c]`` with an explicit finite upper bound::
 
-    and::
+        I_end + consumption - production - I_initial_var = external_supply
 
-        I_end[c] >= minimum_ending_inventory[c]
+    The variable mode is intended for coupled allocation problems. For example, if
+    opening stock ``c`` may either satisfy Final customer service or feed another
+    route, a separate allocation block can enforce::
 
-    Production from any route-operation carrying the same physically fungible
-    compound can therefore serve any downstream route that consumes that compound.
-    Inventory is credited exactly once at the compound pool, so it cannot be copied
-    independently into multiple product routes.
+        service_allocation[c] + I_initial_var[c] = physical_opening_stock[c]
 
-    This block deliberately does not constrain Final demand/service and does not
-    establish lot-level temporal provenance. A future scheduler must additionally
-    ensure material is available before downstream consumption (for example through
-    lot flow/provenance variables or cumulative time-indexed pool constraints).
+    and this material block then consumes only the residual decision quantity.
+
+    A compound may use either constant initial inventory or variable initial inventory,
+    not both. This block still does not establish lot-level temporal provenance; that
+    remains the responsibility of :mod:`material_provenance_milp`.
     """
     if not isinstance(operations, Mapping):
         raise ValueError("operations must be a mapping")
@@ -115,15 +101,35 @@ def add_material_flow_model(
         raise ValueError("production_ub must be a mapping")
 
     initial_raw = initial_inventory_by_compound or {}
+    initial_var_raw = initial_inventory_var_by_compound or {}
+    initial_var_ub_raw = initial_inventory_ub_by_compound or {}
     ending_raw = minimum_ending_inventory_by_compound or {}
     external_raw = external_supply_by_compound or {}
     for name, raw in (
         ("initial_inventory_by_compound", initial_raw),
+        ("initial_inventory_var_by_compound", initial_var_raw),
+        ("initial_inventory_ub_by_compound", initial_var_ub_raw),
         ("minimum_ending_inventory_by_compound", ending_raw),
         ("external_supply_by_compound", external_raw),
     ):
         if not isinstance(raw, Mapping):
             raise ValueError(f"{name} must be a mapping")
+
+    variable_without_ub = set(map(str, initial_var_raw)) - set(
+        map(str, initial_var_ub_raw)
+    )
+    if variable_without_ub:
+        raise ValueError(
+            "initial_inventory_var_by_compound requires a finite upper bound for: "
+            + ", ".join(sorted(variable_without_ub))
+        )
+
+    overlap = set(map(str, initial_raw)) & set(map(str, initial_var_raw))
+    if overlap:
+        raise ValueError(
+            "a compound cannot use both constant and variable initial inventory: "
+            + ", ".join(sorted(overlap))
+        )
 
     operation_ids = set(operations)
     for key, operation in operations.items():
@@ -150,6 +156,8 @@ def add_material_flow_model(
     compounds = {str(op.compound) for op in operations.values()}
     supplied_compounds = (
         {str(key) for key in initial_raw}
+        | {str(key) for key in initial_var_raw}
+        | {str(key) for key in initial_var_ub_raw}
         | {str(key) for key in ending_raw}
         | {str(key) for key in external_raw}
     )
@@ -172,6 +180,17 @@ def add_material_flow_model(
             f"initial_inventory_by_compound[{compound!r}]",
         )
         for compound in compounds
+    }
+    initial_var: Dict[str, int] = {
+        str(compound): int(variable)
+        for compound, variable in initial_var_raw.items()
+    }
+    initial_var_ub = {
+        compound: _finite_nonnegative(
+            initial_var_ub_raw.get(compound, 0.0),
+            f"initial_inventory_ub_by_compound[{compound!r}]",
+        )
+        for compound in initial_var
     }
     minimum_ending = {
         compound: _finite_nonnegative(
@@ -234,8 +253,13 @@ def add_material_flow_model(
 
     ending_inventory_var: Dict[str, int] = {}
     for compound in sorted(compounds):
+        opening_capacity = (
+            initial_var_ub[compound]
+            if compound in initial_var
+            else initial[compound]
+        )
         maximum_ending = (
-            initial[compound]
+            opening_capacity
             + external[compound]
             + production_capacity_by_compound[compound]
         )
@@ -255,7 +279,12 @@ def add_material_flow_model(
             _add(expression, variable, coefficient)
         for variable, coefficient in production_expr[compound].items():
             _add(expression, variable, -coefficient)
-        builder.eq(expression, initial[compound] + external[compound])
+
+        if compound in initial_var:
+            _add(expression, initial_var[compound], -1.0)
+            builder.eq(expression, external[compound])
+        else:
+            builder.eq(expression, initial[compound] + external[compound])
 
     return MaterialFlowArtifacts(
         flow_var=flow_var,
@@ -263,6 +292,8 @@ def add_material_flow_model(
         consumption_expr_by_compound=consumption_expr,
         production_expr_by_compound=production_expr,
         pool_initial_inventory=initial,
+        pool_initial_inventory_var=initial_var,
+        pool_initial_inventory_ub=initial_var_ub,
         pool_external_supply=external,
         pool_min_ending_inventory=minimum_ending,
     )
