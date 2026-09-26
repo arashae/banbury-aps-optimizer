@@ -9,6 +9,7 @@ from scipy.optimize import milp
 
 from .core import SolveResult, eligible_machines
 from .joint_checkpoint_milp import add_joint_checkpoint_service_model
+from .joint_policy_milp import add_joint_policy_objective_model
 from .joint_quantity_milp import add_joint_quantity_model
 from .lot_sizing import lot_size_bounds
 from .machine_sequence_milp import add_machine_sequence_model
@@ -22,6 +23,7 @@ from .material_provenance_milp import (
 )
 from .milp_v4 import Builder
 from .model_vnext import build_route_graph, resolve_horizon_policy
+from .v6_stage_policy import exact_v6_stages
 
 
 _SUPPORTED_MODES = {"hierarchical_v4", "lexicographic_v4"}
@@ -133,10 +135,19 @@ def _rule_lot_max(compound: str, compound_type: str, plant: Mapping[str, Any]) -
     if compound in explicit:
         return _positive_int(explicit[compound], f"max_batches_per_priority[{compound!r}]")
     if compound_type == "Final":
-        return _positive_int(rules.get("final_default_max_batches_per_priority", 60), "final_default_max_batches_per_priority")
+        return _positive_int(
+            rules.get("final_default_max_batches_per_priority", 60),
+            "final_default_max_batches_per_priority",
+        )
     if compound_type == "Line Rework":
-        return _positive_int(rules.get("line_rework_max_batches_per_priority", 30), "line_rework_max_batches_per_priority")
-    return _positive_int(rules.get("default_max_batches_per_priority", 999999), "default_max_batches_per_priority")
+        return _positive_int(
+            rules.get("line_rework_max_batches_per_priority", 30),
+            "line_rework_max_batches_per_priority",
+        )
+    return _positive_int(
+        rules.get("default_max_batches_per_priority", 999999),
+        "default_max_batches_per_priority",
+    )
 
 
 def _processing_parameters(
@@ -160,7 +171,10 @@ def _processing_parameters(
     if processing <= 0:
         raise ValueError(f"mix_sec[{compound}][{machine}] must be > 0")
     gap = _nonnegative_float(
-        spec.get("inter_batch_gap_sec", rules.get("default_inter_batch_gap_sec", 0)),
+        spec.get(
+            "inter_batch_gap_sec",
+            rules.get("default_inter_batch_gap_sec", 0),
+        ),
         f"inter_batch_gap_sec[{compound}]",
     )
     fixed = 0.0
@@ -182,7 +196,12 @@ def _machine_lot_bounds(
     windows = list((scenario.get("shifts", {}) or {}).get(machine, []))
     fit_caps = []
     for window in windows:
-        width = max(0.0, float(window["end_sec"]) - float(window["start_sec"]) - fixed)
+        width = max(
+            0.0,
+            float(window["end_sec"])
+            - float(window["start_sec"])
+            - fixed,
+        )
         if width <= 0:
             continue
         if gap > 0:
@@ -192,12 +211,16 @@ def _machine_lot_bounds(
         if cap > 0:
             fit_caps.append(cap)
     if not fit_caps:
-        raise ValueError(f"{compound} has no positive lot that fits a {machine} capacity window")
+        raise ValueError(
+            f"{compound} has no positive lot that fits a {machine} capacity window"
+        )
     hard_max = min(
         _rule_lot_max(compound, str(spec.get("type", "")), plant),
         max(fit_caps),
     )
-    minimum, maximum, _ = lot_size_bounds(compound, dict(plant), dict(scenario), hard_max)
+    minimum, maximum, _ = lot_size_bounds(
+        compound, dict(plant), dict(scenario), hard_max
+    )
     return int(minimum), int(maximum)
 
 
@@ -209,9 +232,16 @@ def _gross_upper_by_operation(
     pool_total: Dict[str, int] = {}
     for op_id, operation in operations.items():
         product_demand = float(demand.get(operation.product, 0.0))
-        quantity = int(math.ceil(product_demand * float(operation.batches_per_final_equivalent) - 1e-9))
+        quantity = int(
+            math.ceil(
+                product_demand * float(operation.batches_per_final_equivalent)
+                - 1e-9
+            )
+        )
         own[op_id] = max(0, quantity)
-        pool_total[operation.compound] = pool_total.get(operation.compound, 0) + max(0, quantity)
+        pool_total[operation.compound] = (
+            pool_total.get(operation.compound, 0) + max(0, quantity)
+        )
     out = {}
     for op_id, operation in operations.items():
         if operation.stage_index == operation.stage_count - 1:
@@ -219,7 +249,7 @@ def _gross_upper_by_operation(
         else:
             # Shared same-code intermediates are fungible in the reviewed model. Give
             # every operation carrying that code enough headroom to serve the pool;
-            # makespan/setup objectives suppress gratuitous duplicate production.
+            # later hierarchy stages suppress gratuitous duplicate production.
             out[op_id] = max(1, pool_total.get(operation.compound, own[op_id]))
     return out
 
@@ -231,7 +261,9 @@ def _build_model_inputs(
 ) -> Dict[str, Any]:
     machines = [str(machine) for machine in plant["machines"]]
     demand = {
-        str(product): _nonnegative_float(qty, f"demand_by_product[{product!r}]")
+        str(product): _nonnegative_float(
+            qty, f"demand_by_product[{product!r}]"
+        )
         for product, qty in (scenario.get("demand_by_product", {}) or {}).items()
         if float(qty) > 0
     }
@@ -248,15 +280,22 @@ def _build_model_inputs(
     for op_id, operation in operations.items():
         candidates = [
             str(machine)
-            for machine in eligible_machines(operation.compound, dict(plant), dict(scenario))
-            if str(machine) in machines and (scenario.get("shifts", {}) or {}).get(str(machine))
+            for machine in eligible_machines(
+                operation.compound, dict(plant), dict(scenario)
+            )
+            if str(machine) in machines
+            and (scenario.get("shifts", {}) or {}).get(str(machine))
         ]
         if not candidates:
-            raise ValueError(f"operation {op_id!r}/{operation.compound} has no eligible machine")
+            raise ValueError(
+                f"operation {op_id!r}/{operation.compound} has no eligible machine"
+            )
         eligible[op_id] = candidates
         machine_maxima = []
         for machine in candidates:
-            minimum, maximum = _machine_lot_bounds(operation.compound, machine, plant, scenario)
+            minimum, maximum = _machine_lot_bounds(
+                operation.compound, machine, plant, scenario
+            )
             lot_bounds[op_id, machine] = (minimum, maximum)
             p, g, f = _processing_parameters(operation.compound, machine, plant)
             processing[op_id, machine] = p
@@ -265,7 +304,14 @@ def _build_model_inputs(
             machine_maxima.append(maximum)
 
         conservative_slot_capacity = max(1, min(machine_maxima))
-        slot_count = max(1, int(math.ceil(gross_upper[op_id] / conservative_slot_capacity)))
+        slot_count = max(
+            1,
+            int(
+                math.ceil(
+                    gross_upper[op_id] / conservative_slot_capacity
+                )
+            ),
+        )
         configured_cap = int(scenario.get("v6_max_slots_per_operation", 80))
         if slot_count > configured_cap:
             raise ValueError(
@@ -303,11 +349,11 @@ def _build_model_inputs(
 def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     """Solve the reviewed joint-Q target as a checkpoint-exact staged MILP.
 
-    This is intentionally narrower than the full v4 policy. It is exact for the
-    implemented checkpoint formulation, quantity/assignment/timing, machine sequence,
-    pooled material conservation and lot-level material provenance. It does *not*
-    claim exact continuous event-time recovery or the still-unimplemented v4 stages
-    rejected by :func:`_validate_supported_scope`.
+    This solver is exact for the implemented checkpoint formulation,
+    quantity/assignment/timing, machine sequence, pooled material conservation,
+    lot-level material provenance, Final-priority tardiness and the current sequence
+    policy stages. It does *not* claim exact continuous event-time recovery or the
+    still-unimplemented v4 objective/resource stages rejected by the public boundary.
     """
     started = time.time()
     _validate_supported_scope(plant, scenario)
@@ -320,7 +366,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     }
     unknown_demand = sorted(set(demand) - set(plant.get("routes", {})))
     if unknown_demand:
-        raise ValueError("unknown demanded product route(s): " + ", ".join(unknown_demand))
+        raise ValueError(
+            "unknown demanded product route(s): " + ", ".join(unknown_demand)
+        )
     if not demand:
         return SolveResult(
             "NO_JOBS",
@@ -334,20 +382,22 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             {
                 "engine": "highs_checkpoint_joint_q_v6",
                 "engine_revision": "v6",
-                "objective_mode": str(scenario.get("objective_mode", "hierarchical_v4")),
+                "objective_mode": str(
+                    scenario.get("objective_mode", "hierarchical_v4")
+                ),
                 "lexicographic_stages": [],
                 "checkpoint_exact": True,
                 "continuous_recovery_exact": False,
             },
         )
 
-    # Ignore operations belonging only to products with zero demand. This keeps the
-    # target MILP sparse while retaining cross-product sharing among demanded routes.
     operations = {
         op_id: op for op_id, op in operations.items() if op.product in demand
     }
     arcs = tuple(
-        arc for arc in arcs if arc.upstream in operations and arc.downstream in operations
+        arc
+        for arc in arcs
+        if arc.upstream in operations and arc.downstream in operations
     )
     inputs = _build_model_inputs(plant, scenario, operations)
     builder = Builder()
@@ -367,12 +417,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         horizon_sec=horizons.planning_horizon_sec,
     )
 
-    # Operation totals are explicit variables so aggregate material conservation can
-    # be composed with slot-level quantity/timing/provenance.
     operation_total_var: Dict[str, int] = {}
     operation_total_ub: Dict[str, float] = {}
     for op_id, slot_ids in joint.slot_ids_by_operation.items():
-        upper = sum(inputs["quantity_ub_by_slot"][op_id, slot] for slot in slot_ids)
+        upper = sum(
+            inputs["quantity_ub_by_slot"][op_id, slot]
+            for slot in slot_ids
+        )
         total = builder.var(f"QOP[{op_id}]", 0.0, upper, integer=True)
         expression = {total: 1.0}
         for slot in slot_ids:
@@ -392,10 +443,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     )
 
     usable_inventory = {
-        str(compound): _nonnegative_float(qty, f"usable_inventory[{compound!r}]")
+        str(compound): _nonnegative_float(
+            qty, f"usable_inventory[{compound!r}]"
+        )
         for compound, qty in (scenario.get("usable_inventory", {}) or {}).items()
         if float(qty) > 0
     }
+    operation_compounds = {op.compound for op in operations.values()}
     material = add_material_flow_model(
         builder=builder,
         operations=operations,
@@ -405,7 +459,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         initial_inventory_by_compound={
             compound: quantity
             for compound, quantity in usable_inventory.items()
-            if compound in {op.compound for op in operations.values()}
+            if compound in operation_compounds
         },
     )
 
@@ -438,7 +492,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     quantity_var=joint.q_total_var[op_id, slot],
                     quantity_ub=inputs["quantity_ub_by_slot"][op_id, slot],
                     start_var=joint.start_var[op_id, slot],
-                    earliest_start_sec=float(inputs["release"].get(op_id, 0.0)),
+                    earliest_start_sec=float(
+                        inputs["release"].get(op_id, 0.0)
+                    ),
                 )
                 for arc in incoming_by_downstream[op_id]:
                     upstream = operations[arc.upstream]
@@ -460,7 +516,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             ready_sec=0.0,
         )
         for compound, quantity in usable_inventory.items()
-        if quantity > 0 and compound in {op.compound for op in operations.values()}
+        if quantity > 0 and compound in operation_compounds
     }
     provenance = add_material_provenance_model(
         builder=builder,
@@ -474,10 +530,13 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     age_by_operation: Dict[str, float] = {}
     for op_id, operation in operations.items():
         age_by_operation[op_id] = float(
-            plant["compounds"][operation.compound].get("age_after_sec", 0) or 0
+            plant["compounds"][operation.compound].get("age_after_sec", 0)
+            or 0
         )
         if operation.stage_index == operation.stage_count - 1:
-            physical = float(usable_inventory.get(operation.compound, 0.0))
+            physical = float(
+                usable_inventory.get(operation.compound, 0.0)
+            )
             final_inventory_equiv[operation.product] = (
                 physical / float(operation.batches_per_final_equivalent)
             )
@@ -495,33 +554,59 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         recovery_checkpoints_sec=horizons.recovery_checkpoints_sec,
     )
 
-    makespan = builder.var("V6_CMAX", 0.0, float(horizons.planning_horizon_sec))
+    policy = add_joint_policy_objective_model(
+        builder=builder,
+        joint=joint,
+        operations=operations,
+        plant=plant,
+        due_sec_by_product={
+            product: float(horizons.service_horizon_sec)
+            for product in demand
+        },
+        age_after_sec_by_operation=age_by_operation,
+        planning_horizon_sec=horizons.planning_horizon_sec,
+    )
+
+    makespan = builder.var(
+        "V6_CMAX", 0.0, float(horizons.planning_horizon_sec)
+    )
     for end_var in joint.end_var.values():
         builder.ge({makespan: 1.0, end_var: -1.0}, 0.0)
 
-    stages = [
-        ("total_service_shortage_batches", dict(checkpoint.eod_shortage_expr)),
-        ("max_shortage_ratio", {checkpoint.fairness_var: 1.0}),
-        ("checkpoint_recovery_right_endpoint_batch_seconds", dict(checkpoint.recovery_right_expr)),
-        ("heavy_adjacencies", dict(sequence.heavy_adjacency_expr)),
-        ("sequence_setup_sec", dict(sequence.setup_expr)),
-        ("makespan_sec", {makespan: 1.0}),
-    ]
+    stages = list(
+        exact_v6_stages(
+            checkpoint=checkpoint,
+            policy=policy,
+            sequence=sequence,
+            makespan_var=makespan,
+        )
+    )
 
-    total_limit = max(0.01, float(scenario.get("solver_time_limit_sec", 120.0)))
+    total_limit = max(
+        0.01, float(scenario.get("solver_time_limit_sec", 120.0))
+    )
     requested_gap = float(scenario.get("lexicographic_mip_rel_gap", 0.0))
     proof_gap = float(scenario.get("lexicographic_proof_gap", 1e-9))
-    fix_tolerance = max(0.0, float(scenario.get("lexicographic_fix_tolerance", 1e-7)))
-    if requested_gap > 1e-15 and not bool(scenario.get("allow_approximate_lexicographic_proof", False)):
+    fix_tolerance = max(
+        0.0,
+        float(scenario.get("lexicographic_fix_tolerance", 1e-7)),
+    )
+    if requested_gap > 1e-15 and not bool(
+        scenario.get("allow_approximate_lexicographic_proof", False)
+    ):
         raise ValueError(
-            "nonzero lexicographic_mip_rel_gap requires allow_approximate_lexicographic_proof=true"
+            "nonzero lexicographic_mip_rel_gap requires "
+            "allow_approximate_lexicographic_proof=true"
         )
 
     stage_log = []
     last_result = None
     all_proven = True
     for stage_index, (name, expression) in enumerate(stages, start=1):
-        if not expression or all(abs(float(value)) <= 1e-15 for value in expression.values()):
+        if not expression or all(
+            abs(float(value)) <= 1e-15
+            for value in expression.values()
+        ):
             stage_log.append(
                 {
                     "stage": stage_index,
@@ -547,6 +632,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 }
             )
             break
+
         _, integrality, bounds, constraints = builder.build()
         stage_started = time.time()
         result = milp(
@@ -579,11 +665,19 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "engine_revision": "v6",
                     "objective_mode": str(scenario.get("objective_mode")),
                     "lexicographic_stages": stage_log
-                    + [{"stage": stage_index, "name": name, "status": status, "proven_optimal": False}],
+                    + [
+                        {
+                            "stage": stage_index,
+                            "name": name,
+                            "status": status,
+                            "proven_optimal": False,
+                        }
+                    ],
                     "checkpoint_exact": True,
                     "continuous_recovery_exact": False,
                 },
             )
+
         value = _expr_value(expression, result.x)
         proven = int(result.status) == 0 and (
             gap_value is None or gap_value <= proof_gap + 1e-15
@@ -594,7 +688,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 "name": name,
                 "status": status,
                 "objective_value": value,
-                "reported_fun": float(result.fun) if result.fun is not None else None,
+                "reported_fun": (
+                    float(result.fun) if result.fun is not None else None
+                ),
                 "mip_gap": gap_value,
                 "proven_optimal": proven,
                 "solve_seconds": round(elapsed, 6),
@@ -605,7 +701,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         if not proven:
             all_proven = False
             break
-        builder.add(dict(expression), value - fix_tolerance, value + fix_tolerance)
+        builder.add(
+            dict(expression),
+            value - fix_tolerance,
+            value + fix_tolerance,
+        )
 
     if last_result is None:
         _, integrality, bounds, constraints = builder.build()
@@ -614,7 +714,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             integrality=integrality,
             bounds=bounds,
             constraints=constraints,
-            options={"time_limit": max(0.01, total_limit), "mip_rel_gap": 0.0, "presolve": True},
+            options={
+                "time_limit": max(0.01, total_limit),
+                "mip_rel_gap": 0.0,
+                "presolve": True,
+            },
         )
         if last_result.x is None:
             return SolveResult(
@@ -626,7 +730,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 str(last_result.message),
                 [],
                 [],
-                {"engine": "highs_checkpoint_joint_q_v6", "engine_revision": "v6"},
+                {
+                    "engine": "highs_checkpoint_joint_q_v6",
+                    "engine_revision": "v6",
+                },
             )
 
     solution = last_result.x
@@ -642,7 +749,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     candidate
                     for candidate in inputs["eligible"][op_id]
                     if (op_id, slot, candidate) in joint.x_var
-                    and solution[joint.x_var[op_id, slot, candidate]] > 0.5
+                    and solution[
+                        joint.x_var[op_id, slot, candidate]
+                    ]
+                    > 0.5
                 ),
                 None,
             )
@@ -651,8 +761,12 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 shift_index = next(
                     (
                         index
-                        for (candidate_op, candidate_slot, candidate_machine, index), variable
-                        in joint.window_var.items()
+                        for (
+                            candidate_op,
+                            candidate_slot,
+                            candidate_machine,
+                            index,
+                        ), variable in joint.window_var.items()
                         if candidate_op == op_id
                         and candidate_slot == slot
                         and candidate_machine == machine
@@ -662,9 +776,20 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 )
             start_value = float(solution[joint.start_var[op_id, slot]])
             end_value = float(solution[joint.end_var[op_id, slot]])
-            quantity = int(round(float(solution[joint.q_total_var[op_id, slot]])))
-            due = horizons.service_horizon_sec if operation.stage_index == operation.stage_count - 1 else None
+            quantity = int(
+                round(float(solution[joint.q_total_var[op_id, slot]]))
+            )
+            due = (
+                horizons.service_horizon_sec
+                if operation.stage_index == operation.stage_count - 1
+                else None
+            )
             ready = end_value + age
+            tardiness = (
+                float(solution[policy.tardiness_var[op_id, slot]])
+                if (op_id, slot) in policy.tardiness_var
+                else 0.0
+            )
             schedule.append(
                 {
                     "job_id": f"V6__{op_id}__K{slot + 1}",
@@ -680,25 +805,39 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "duration_sec": round(end_value - start_value, 3),
                     "ready_after_age_sec": round(ready, 3),
                     "due_sec": due,
-                    "tardiness_sec": round(max(0.0, ready - due), 3) if due is not None else 0.0,
+                    "tardiness_sec": round(tardiness, 3),
                     "source": "route",
                     "fixed": False,
                 }
             )
-    schedule.sort(key=lambda row: (row["machine"] or "Z", row["start_sec"], row["compound"]))
+    schedule.sort(
+        key=lambda row: (
+            row["machine"] or "Z",
+            row["start_sec"],
+            row["compound"],
+        )
+    )
 
     shortage_by_checkpoint: Dict[int, Dict[str, float]] = {}
     for h_index, checkpoint_sec in enumerate(checkpoint.checkpoints_sec):
         shortage_by_checkpoint[int(checkpoint_sec)] = {
-            product: round(float(solution[checkpoint.shortage[product, h_index]]), 6)
+            product: round(
+                float(solution[checkpoint.shortage[product, h_index]]), 6
+            )
             for product in demand
         }
     eod_shortage = shortage_by_checkpoint[int(checkpoint.checkpoints_sec[0])]
+
+    final_operation_by_product = {
+        operation.product: operation
+        for operation in operations.values()
+        if operation.stage_index == operation.stage_count - 1
+    }
     unscheduled = [
         {
             "job_id": f"SERVICE_SHORTAGE::{product}",
             "product": product,
-            "compound": operations[next(op_id for op_id, op in operations.items() if op.product == product and op.stage_index == op.stage_count - 1)].compound,
+            "compound": final_operation_by_product[product].compound,
             "qty": quantity,
             "reason": "service_horizon_shortage",
         }
@@ -710,12 +849,16 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     final_gap = _gap_of(last_result)
     model_size = {
         "variables": len(builder.names),
-        "binary_or_integer_variables": int(np.count_nonzero(np.asarray(builder.integer, dtype=np.int8))),
+        "binary_or_integer_variables": int(
+            np.count_nonzero(np.asarray(builder.integer, dtype=np.int8))
+        ),
         "constraints": len(builder.clb),
         "nonzeros": len(builder.vals),
         "route_operations": len(operations),
         "route_arcs": len(arcs),
-        "priority_slots": sum(len(v) for v in joint.slot_ids_by_operation.values()),
+        "priority_slots": sum(
+            len(v) for v in joint.slot_ids_by_operation.values()
+        ),
         "machine_sequence_arcs": len(sequence.arc_var),
         "produced_material_links": len(provenance.produced_flow_var),
         "inventory_material_links": len(provenance.inventory_flow_var),
@@ -724,20 +867,33 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         compound: round(float(solution[var]), 6)
         for compound, var in material.ending_inventory_var.items()
     }
+    total_tardiness = _expr_value(policy.tardiness_expr, solution)
+    emergency_batches = _expr_value(policy.emergency_expr, solution)
+    contamination_batches = _expr_value(policy.contamination_expr, solution)
+    weighing_relief = _expr_value(sequence.weighing_relief_expr, solution)
+    heavy_adjacencies = _expr_value(sequence.heavy_adjacency_expr, solution)
+    sequence_setup = _expr_value(sequence.setup_expr, solution)
+
     status = (
         "OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6"
         if fully_proven
         else "CHECKPOINT_LEXICOGRAPHIC_V6_LIMIT_REACHED"
     )
     message = (
-        "HiGHS joint-Q checkpoint MILP v6; exact for implemented checkpoint formulation; "
-        f"{sum(1 for row in stage_log if row.get('proven_optimal'))}/{len(stages)} stages proved optimal; "
-        "continuous event-time recovery exactness is not claimed"
+        "HiGHS joint-Q checkpoint MILP v6; exact for implemented checkpoint "
+        "formulation/policy stages; "
+        f"{sum(1 for row in stage_log if row.get('proven_optimal'))}/"
+        f"{len(stages)} stages proved optimal; continuous event-time recovery "
+        "exactness is not claimed"
     )
     return SolveResult(
         status,
         True,
-        float(last_result.fun) if last_result.fun is not None else None,
+        (
+            float(last_result.fun)
+            if last_result.fun is not None
+            else None
+        ),
         final_gap,
         time.time() - started,
         message,
@@ -757,7 +913,19 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "service_shortage_by_checkpoint": shortage_by_checkpoint,
             "eod_shortage_by_product": eod_shortage,
             "ending_inventory_by_compound": ending_inventory,
-            "makespan_sec": round(max((float(row["end_sec"]) for row in schedule), default=0.0), 3),
+            "total_tardiness_sec": round(total_tardiness, 6),
+            "emergency_batches": round(emergency_batches, 6),
+            "c_contamination_batches": round(contamination_batches, 6),
+            "weighing_relief_violations": round(weighing_relief, 6),
+            "heavy_adjacencies": round(heavy_adjacencies, 6),
+            "sequence_setup_sec": round(sequence_setup, 6),
+            "makespan_sec": round(
+                max(
+                    (float(row["end_sec"]) for row in schedule),
+                    default=0.0,
+                ),
+                3,
+            ),
             "model_size": model_size,
             "implementation_boundary": {
                 "exact": [
@@ -768,13 +936,20 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                     "lot_material_provenance_and_aging",
                     "service_shortage_at_checkpoints",
                     "checkpoint_recovery_right_endpoint_objective",
+                    "final_priority_tardiness",
+                    "quantity_weighted_emergency_and_contamination_expressions",
+                    "weighing_relief_state_objective",
+                    "heavy_adjacency_objective",
+                    "sequence_setup_objective",
+                    "makespan_objective",
                 ],
                 "not_claimed_exact": [
                     "continuous_event_time_recovery_area",
-                    "complete_hierarchical_v4_objective_stack",
-                    "direct_and_line_rework_service",
+                    "production_surplus_utility",
                     "shift_extension_choice",
                     "baseline_stability",
+                    "direct_and_line_rework_service",
+                    "fixed_job_replanning",
                     "full_running_WIP_resource_state",
                     "partial_within_priority_consumption",
                 ],
