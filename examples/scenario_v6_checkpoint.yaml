@@ -53,3 +53,15 @@ production_utility_policy:
   enabled: false
 shift_extension_policy:
   enabled: false
+
+# Versioned plant-policy contract. Keep current values until a matching
+# constraint, audit and regression test are implemented for a new value.
+v6_contract_policy:
+  material_availability_mode: after_priority_completion
+  aging_reference: priority_end
+  direct_rework_service_mode: reject
+  running_wip_mode: reject
+  auxiliary_resource_mode: not_modeled
+  shift_mode_selection: fixed_calendar
+  recovery_objective: checkpoint_right_endpoint
+  objective_policy_version: reviewed_2026_09_25
