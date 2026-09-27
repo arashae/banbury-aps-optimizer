@@ -94,6 +94,24 @@ recovery_checkpoints_sec: [93600, 100800, 108000, 115200]
 
 `OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6` فقط بهینگی مدل checkpoint را ثابت می‌کند. Direct/Rework، running WIP کامل، مصرف جزئی درون priority و recovery پیوسته event-time در این claim نیستند.
 
+### Contract-policy parameters
+
+تمام تصمیم های باز در یک block نسخه دار ثبت می شوند تا با داده کارخانه بعداً فقط در یک محل ویرایش شوند:
+
+~~~yaml
+v6_contract_policy:
+  material_availability_mode: after_priority_completion
+  aging_reference: priority_end
+  direct_rework_service_mode: reject
+  running_wip_mode: reject
+  auxiliary_resource_mode: not_modeled
+  shift_mode_selection: fixed_calendar
+  recovery_objective: checkpoint_right_endpoint
+  objective_policy_version: reviewed_2026_09_25
+~~~
+
+مقدارهای پیش فرض، semantics فعلی v6 هستند و در KPI خروجی نیز ثبت می شوند. مقدار جدید تا زمانی که constraint، audit و regression متناظر در کد وجود نداشته باشد با خطای صریح رد می شود.
+
 ## 3. Exact/auto routing
 
 ```yaml
