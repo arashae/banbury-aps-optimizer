@@ -386,3 +386,47 @@ def test_public_v6_splits_two_initial_batches_between_service_and_material():
     assert result.success
     assert sum(result.kpis["eod_shortage_by_product"].values()) == pytest.approx(0.0)
     assert any(row["product"] == "P2" and row["compound"] == "F" for row in result.schedule)
+
+
+def test_exact_v6_preserves_eod_shortage_and_recovers_three_stage_route_after_eod():
+    """Manual acceptance case C01: no opening Master1 must not drop the route."""
+    plant = {
+        "machines": {"A": {}},
+        "compounds": {
+            "M1": {"type": "Master 1", "mix_sec": {"A": 235}, "age_after_sec": 28800},
+            "M2": {"type": "Master 2", "mix_sec": {"A": 165}, "age_after_sec": 28800},
+            "F": {"type": "Final", "mix_sec": {"A": 188}, "age_after_sec": 28800},
+        },
+        "routes": {"P": ["M1", "M2", "F"]},
+        "rules": {
+            "between_priority_sec": {"A": 0},
+            "default_inter_batch_gap_sec": 0,
+            "default_max_batches_per_priority": 20,
+            "final_default_max_batches_per_priority": 20,
+            "weighing_heavy_masters": [],
+            "avoid_consecutive_on_A": [],
+            "eligibility_overrides": {"M1": ["A"], "M2": ["A"], "F": ["A"]},
+        },
+    }
+    scenario = _scenario(
+        service=86400,
+        planning=115200,
+        demand=1,
+        checkpoints=[93600, 115200],
+    )
+    scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 115200}]}
+
+    result = solve(plant, scenario)
+
+    assert result.success
+    shortages = result.kpis["service_shortage_by_checkpoint"]
+    assert shortages[86400]["P"] == pytest.approx(1.0)
+    assert shortages[93600]["P"] == pytest.approx(0.0)
+
+    m1 = next(row for row in result.schedule if row["compound"] == "M1")
+    m2 = next(row for row in result.schedule if row["compound"] == "M2")
+    final = next(row for row in result.schedule if row["compound"] == "F")
+    assert m2["start_sec"] >= m1["ready_after_age_sec"] - 1e-7
+    assert final["start_sec"] >= m2["ready_after_age_sec"] - 1e-7
+    assert final["ready_after_age_sec"] == pytest.approx(86988.0)
+    assert final["tardiness_sec"] == pytest.approx(588.0)
