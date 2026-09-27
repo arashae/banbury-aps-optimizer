@@ -108,6 +108,7 @@ def test_public_solve_routes_explicit_exact_v6_and_optimizes_joint_quantity():
     assert result.success
     assert result.status == "OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6"
     assert result.kpis["engine"] == "highs_checkpoint_joint_q_v6"
+    assert result.kpis["contract_policy"]["aging_reference"] == "priority_end"
     assert result.kpis["checkpoint_exact"] is True
     assert result.kpis["continuous_recovery_exact"] is False
     assert result.kpis["eod_shortage_by_product"]["P"] == pytest.approx(0.0)
