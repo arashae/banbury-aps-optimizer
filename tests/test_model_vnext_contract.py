@@ -3,6 +3,7 @@ import pytest
 from banbury_aps.model_vnext import (
     RouteArc,
     build_route_graph,
+    is_final_operation,
     cumulative_shortage_by_checkpoint,
     recovery_area,
     required_upstream_batches,
@@ -76,6 +77,20 @@ def test_route_arcs_are_explicit_and_ratio_is_unambiguous():
     assert arcs[1].upstream_batches_per_downstream_batch == pytest.approx(1.0)
 
 
+def test_compound_type_identifies_stage_independently_of_route_position():
+    plant = _plant()
+    plant["routes"] = {"P": ["C1", "C2"]}
+    plant["route_stage_coefficients"]["P"].pop("F")
+    operations, _ = build_route_graph(plant)
+    last = operations["P::S2::C2"]
+    assert last.stage_name == "Master 2"
+    assert not is_final_operation(last)
+
+    plant["compounds"]["C2"].pop("type")
+    with pytest.raises(ValueError, match="type is required"):
+        build_route_graph(plant)
+
+
 def test_empty_and_repeated_routes_fail_before_joint_model_build():
     empty = _plant()
     empty["routes"] = {"P": []}
@@ -120,7 +135,7 @@ def test_two_hour_weighing_lead_only_heavy_master1():
         )
         == 8200
     )
-    assert (
+    with pytest.raises(ValueError, match="conflicts with plant.compounds type"):
         stage_specific_release_sec(
             compound="C1",
             stage_name="Master 2",
@@ -129,12 +144,10 @@ def test_two_hour_weighing_lead_only_heavy_master1():
             weighing_not_done=True,
             plant=plant,
         )
-        == 100
-    )
     assert (
         stage_specific_release_sec(
             compound="C2",
-            stage_name="Master 1",
+            stage_name="Master 2",
             base_release_sec=100,
             replan_time_sec=1000,
             weighing_not_done=True,

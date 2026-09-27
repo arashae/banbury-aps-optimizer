@@ -22,7 +22,7 @@ def _job(job_id, product, qty, stage, count, compound="X", compound_type="Final"
 
 def test_service_shortage_does_not_double_count_upstream_stages():
     jobs = {
-        "P__S1": _job("P__S1", "P", 10, 0, 2),
+        "P__S1": _job("P__S1", "P", 10, 0, 2, compound="M1", compound_type="Master 1"),
         "P__S2": _job("P__S2", "P", 10, 1, 2),
         "Q__S2": _job("Q__S2", "Q", 5, 1, 2),
     }

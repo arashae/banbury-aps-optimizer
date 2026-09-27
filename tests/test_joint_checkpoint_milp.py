@@ -147,7 +147,7 @@ def test_positive_demand_without_final_route_operation_fails_fast():
         id="P::S1::M1",
         product="P",
         stage_index=0,
-        stage_count=2,
+        stage_count=1,  # Last route position still does not make Master1 a Final.
         stage_name="Master1",
         compound="M1",
         batches_per_final_equivalent=1.0,

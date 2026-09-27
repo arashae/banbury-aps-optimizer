@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Sequence, Tuple
 
 from .joint_quantity_milp import JointQuantityArtifacts
-from .model_vnext import RouteOperation
+from .model_vnext import RouteOperation, is_final_operation
 
 
 @dataclass(frozen=True)
@@ -217,7 +217,7 @@ def add_joint_checkpoint_service_model(
         if operation.stage_count <= 0:
             raise ValueError(f"operations[{op_id!r}] has invalid stage_count")
         if (
-            operation.stage_index == operation.stage_count - 1
+            is_final_operation(operation)
             and operation.product in demand
         ):
             if operation.product in final_operations:

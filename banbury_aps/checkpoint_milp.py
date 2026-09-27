@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Sequence, Tuple
 
+from .core import is_route_final_job
 from .service_accounting import allocated_final_inventory_equivalents, final_stage_coefficient
 
 
@@ -131,8 +132,7 @@ def add_checkpoint_service_model(
             service_facing_nonfinal.append(i)
         if (
             source == "route"
-            and int(getattr(job, "stage_index", 0))
-            == int(getattr(job, "stage_count", 1)) - 1
+            and is_route_final_job(job)
             and str(getattr(job, "product", "")) in final_jobs
         ):
             final_jobs[str(job.product)].append(i)

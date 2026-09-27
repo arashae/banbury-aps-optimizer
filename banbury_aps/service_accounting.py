@@ -4,6 +4,8 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict
 
+from .core import is_route_final_job
+
 
 def service_demand(scenario: Mapping[str, Any]) -> Dict[str, int]:
     """Return positive customer demand before optional production expansion."""
@@ -28,6 +30,14 @@ def final_stage_coefficient(
     if not route:
         return 1.0
     final_compound = str(route[-1])
+    compounds = plant.get("compounds", {})
+    if isinstance(compounds, Mapping) and final_compound in compounds:
+        spec = compounds[final_compound]
+        if not isinstance(spec, Mapping) or str(spec.get("type", "")).strip().lower() != "final":
+            raise ValueError(
+                f"route {product!r} ends with {final_compound!r}, "
+                "which is not typed as Final"
+            )
     coefficient_map = plant.get("route_stage_coefficients", {})
     value = 1.0
     if isinstance(coefficient_map, Mapping):
@@ -42,11 +52,7 @@ def final_stage_coefficient(
 
 
 def _is_route_final(job: Any) -> bool:
-    return (
-        str(getattr(job, "source", "")) == "route"
-        and int(getattr(job, "stage_index", 0))
-        == int(getattr(job, "stage_count", 1)) - 1
-    )
+    return is_route_final_job(job)
 
 
 def generated_final_compound_batches_by_product(

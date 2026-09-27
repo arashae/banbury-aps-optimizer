@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping
 
-from .model_vnext import RouteOperation
+from .model_vnext import RouteOperation, is_final_operation
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ def add_final_inventory_allocation_model(
             raise ValueError(f"operations[{op_id!r}] has invalid identity/type")
         if (
             operation.product in active_products
-            and operation.stage_index == operation.stage_count - 1
+            and is_final_operation(operation)
         ):
             if operation.product in final_operation:
                 raise ValueError(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, Mapping, Sequence
 
+from .core import is_route_final_job
 from .model_vnext import resolve_horizon_policy
 from .objective_policy import (
     ObjectiveAudit,
@@ -134,11 +135,7 @@ def _exact_recovery_area(
         job = jobs_by_id.get(job_id)
         if job is None:
             continue
-        if not (
-            str(getattr(job, "source", "")) == "route"
-            and int(getattr(job, "stage_index", 0))
-            == int(getattr(job, "stage_count", 1)) - 1
-        ):
+        if not is_route_final_job(job):
             continue
         product = str(getattr(job, "product", ""))
         if product not in events:

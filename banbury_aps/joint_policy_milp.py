@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Tuple
 
 from .joint_quantity_milp import JointQuantityArtifacts
-from .model_vnext import RouteOperation
+from .model_vnext import RouteOperation, is_final_operation
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,7 @@ def add_joint_policy_objective_model(
         if slots is None:
             raise ValueError(f"joint model has no slots for operation {op_id!r}")
 
-        is_final = operation.stage_index == operation.stage_count - 1
+        is_final = is_final_operation(operation)
         if is_final:
             if operation.product not in due_sec_by_product:
                 raise ValueError(

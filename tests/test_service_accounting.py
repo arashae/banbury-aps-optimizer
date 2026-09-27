@@ -6,10 +6,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from banbury_aps.core import Job
+from banbury_aps.core import Job, is_route_final_job
 from banbury_aps.objective_policy import service_shortage
 from banbury_aps.service_accounting import (
     allocated_final_inventory_equivalents,
+    final_stage_coefficient,
+    generated_final_compound_batches_by_product,
     scheduled_final_equivalents,
     scheduled_final_equivalents_by_checkpoint,
 )
@@ -27,6 +29,19 @@ def _final_job(job_id, product, compound, qty):
         source="route",
         mandatory=False,
     )
+
+
+def test_route_position_does_not_turn_master_into_customer_final():
+    master = Job(
+        id="P__S2__M2__L1", compound="M2", qty=4, product="P",
+        stage_index=1, stage_count=2, compound_type="Master 2", source="route",
+    )
+    assert not is_route_final_job(master)
+    assert not generated_final_compound_batches_by_product({master.id: master})
+    with pytest.raises(ValueError, match="not typed as Final"):
+        final_stage_coefficient(
+            "P", {"routes": {"P": ["M2"]}, "compounds": {"M2": {"type": "Master 2"}}}
+        )
 
 
 def test_shared_final_inventory_is_not_credited_twice():

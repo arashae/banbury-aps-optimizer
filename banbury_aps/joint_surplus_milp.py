@@ -13,7 +13,7 @@ from typing import Any, Dict, Mapping, Tuple
 
 from .joint_checkpoint_milp import JointCheckpointMilpArtifacts
 from .joint_quantity_milp import JointQuantityArtifacts
-from .model_vnext import RouteOperation
+from .model_vnext import RouteOperation, is_final_operation
 
 
 @dataclass(frozen=True)
@@ -217,7 +217,7 @@ def add_joint_surplus_utility_model(
         if not isinstance(operation, RouteOperation) or str(operation.id) != str(op_id):
             raise ValueError(f"operations[{op_id!r}] has invalid identity/type")
         if (
-            operation.stage_index == operation.stage_count - 1
+            is_final_operation(operation)
             and operation.product in demand
         ):
             if operation.product in final_operation_by_product:

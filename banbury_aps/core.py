@@ -67,7 +67,12 @@ def type_is_master(t: str) -> bool:
 
 
 def type_is_final(t: str) -> bool:
-    return str(t or "").lower() == "final"
+    return str(t or "").strip().lower() == "final"
+
+
+def is_route_final_job(job: Job) -> bool:
+    """Route ordinal is a lot identity; the compound type identifies Final."""
+    return job.source == "route" and type_is_final(job.compound_type)
 
 
 def type_is_rework(t: str) -> bool:
@@ -261,6 +266,13 @@ def generate_jobs(
         route = plant["routes"][product]
         if not route:
             continue
+        final_compound = str(route[-1])
+        final_spec = plant["compounds"].get(final_compound, {})
+        if not type_is_final(final_spec.get("type", "")):
+            raise ValueError(
+                f"demand for {product!r} requires a Final compound; "
+                f"route ends with {final_compound!r} of type {final_spec.get('type')!r}"
+            )
 
         downstream_final_equiv = float(gross_final_demand)
         stage_required: Dict[str, int] = {}
@@ -308,7 +320,7 @@ def generate_jobs(
                     ),
                     due_sec=(
                         product_due.get(product, default_due)
-                        if stage_index == len(route) - 1
+                        if type_is_final(plant["compounds"][compound]["type"])
                         else None
                     ),
                     release_sec=int(

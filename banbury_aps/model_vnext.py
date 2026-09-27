@@ -23,6 +23,11 @@ class RouteOperation:
     batches_per_final_equivalent: float
 
 
+def is_final_operation(operation: RouteOperation) -> bool:
+    """The compound's registered type, not its route position, identifies Final."""
+    return str(operation.stage_name).strip().lower() == "final"
+
+
 @dataclass(frozen=True)
 class RouteArc:
     upstream: str
@@ -95,10 +100,11 @@ def build_route_graph(
     physical batches of compound ``c`` per one final-equivalent product batch.
     Therefore an adjacent material coefficient is ``gamma_upstream/gamma_downstream``.
 
-    The current coefficient schema is compound-keyed, not stage-indexed. A route that
-    repeats the same compound would therefore be ambiguous if the two occurrences
-    needed different coefficients, so vNext rejects repeated compounds until a
-    stage-indexed coefficient source is introduced.
+    Compound type identifies the physical stage. ``stage_index`` is only the
+    position in this product's material route and is never used to infer type.
+    The current coefficient schema is compound-keyed, not stage-indexed. A route
+    that repeats the same compound would therefore be ambiguous if the two
+    occurrences needed different coefficients, so vNext rejects repeats.
     """
     routes = plant.get("routes", {})
     compounds = plant.get("compounds", {})
@@ -153,7 +159,12 @@ def build_route_graph(
                 raise ValueError(
                     f"plant.compounds[{compound!r}] must be a mapping"
                 )
-            stage_name = str(comp_spec.get("type", f"stage_{idx + 1}"))
+            stage_name = str(comp_spec.get("type", "")).strip()
+            if not stage_name:
+                raise ValueError(
+                    f"plant.compounds[{compound!r}].type is required to identify "
+                    "the compound stage; route position is not a stage type"
+                )
             op_id = f"{product}::S{idx + 1}::{compound}"
             op = RouteOperation(
                 id=op_id,
@@ -308,7 +319,14 @@ def stage_specific_release_sec(
     if not isinstance(raw_heavy, Sequence) or isinstance(raw_heavy, (str, bytes)):
         raise ValueError("rules.weighing_heavy_masters must be a sequence")
     heavy = {str(value) for value in raw_heavy}
-    normalized_stage = stage_name.strip().lower().replace("_", " ")
+    compound_stage = _compound_type(compound, plant).strip()
+    if not compound_stage:
+        raise ValueError(f"plant.compounds[{compound!r}].type is required")
+    if stage_name.strip().lower().replace("_", " ") != compound_stage.lower().replace("_", " "):
+        raise ValueError(
+            f"stage_name for {compound!r} conflicts with plant.compounds type"
+        )
+    normalized_stage = compound_stage.lower().replace("_", " ")
     is_master1 = normalized_stage in {"master 1", "master1", "m1"}
     if weighing_not_done and is_master1 and compound in heavy:
         return max(base, now + lead)

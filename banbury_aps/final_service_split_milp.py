@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping, Sequence, Tuple
 
 from .joint_quantity_milp import JointQuantityArtifacts
 from .material_provenance_milp import MaterialProvenanceArtifacts
-from .model_vnext import RouteOperation
+from .model_vnext import RouteOperation, is_final_operation
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ def add_final_service_split_model(
     for op_id, operation in operations.items():
         if not isinstance(operation, RouteOperation) or str(operation.id) != str(op_id):
             raise ValueError(f"operations[{op_id!r}] has invalid identity/type")
-        if operation.stage_index != operation.stage_count - 1:
+        if not is_final_operation(operation):
             continue
         slots = joint.slot_ids_by_operation.get(op_id)
         if slots is None:

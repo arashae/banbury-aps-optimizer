@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from .core import is_route_final_job
 from .service_accounting import (
     allocated_final_inventory_equivalents,
     scheduled_final_equivalents,
@@ -212,9 +213,7 @@ def mark_service_jobs(
         if job is not None:
             source = str(getattr(job, "source", ""))
             if source == "route":
-                is_service = int(getattr(job, "stage_index", 0)) == int(
-                    getattr(job, "stage_count", 1)
-                ) - 1
+                is_service = is_route_final_job(job)
             elif source in {"direct", "line_rework"}:
                 is_service = True
         row["is_service_job"] = is_service

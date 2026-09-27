@@ -7,7 +7,7 @@ import numpy as np
 from scipy.optimize import milp
 
 from .capacity_policy import normalized_extension_tiers
-from .core import SolveResult, generate_jobs, transition_setup
+from .core import SolveResult, generate_jobs, is_route_final_job, transition_setup
 from .milp_v4 import Builder, _reach, _windows_v4
 from .preprocess import baseline_job_map
 from .service_accounting import (
@@ -613,11 +613,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     }
 
     for i, job in enumerate(jobs):
-        if (
-            job.source == "route"
-            and int(job.stage_index) == int(job.stage_count) - 1
-            and str(job.product) in final_jobs
-        ):
+        if is_route_final_job(job) and str(job.product) in final_jobs:
             final_jobs[str(job.product)].append(i)
 
     total_shortage_expr: Dict[int, float] = {}
