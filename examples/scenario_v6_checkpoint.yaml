@@ -1,0 +1,55 @@
+# Exact-v6 checkpoint example.
+# Service is measured at 24 hours; the solver may schedule through 32 hours.
+horizon_sec: 86400
+service_horizon_sec: 86400
+planning_horizon_sec: 115200
+recovery_checkpoints_sec: [93600, 100800, 108000, 115200]
+
+objective_mode: hierarchical_v4
+engine: exact_v6
+allow_unmet: true
+solver_time_limit_sec: 120
+lexicographic_mip_rel_gap: 0.0
+lexicographic_proof_gap: 1.0e-9
+lexicographic_fix_tolerance: 1.0e-7
+allow_approximate_lexicographic_proof: false
+
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+    - {start_sec: 86400, end_sec: 111600}
+
+machine_downtime: {A: [], B: [], C: []}
+continuous_capacity_windows: true
+allow_emergency_binvx_on_c: false
+allow_emergency_line_rework_on_b: false
+
+demand_by_product:
+  HRU: 20
+  HSU: 20
+  JKU: 20
+
+usable_inventory: {}
+due_by_product_sec: {}
+direct_requirements: {}
+line_rework_requested: {}
+fixed_jobs: {}
+baseline_schedule: {}
+freeze_until_sec: null
+
+production_utility_policy:
+  enabled: false
+shift_extension_policy:
+  enabled: false
