@@ -208,20 +208,16 @@ shift: reporting/calendar entity unless mode choice is explicitly delegated
 - `banbury_aps/joint_checkpoint_milp.py` — endogenous quantity -> checkpoint service؛
 - `banbury_aps/checkpoint_milp.py` — transitional generated-job checkpoint builder.
 
-## Current exact-v6 fail-fast scope
+## Current exact-v6 scope and fail-fast boundary
 
-فعلاً silently ignore نمی‌شوند و error می‌دهند:
+exact-v6 اکنون joint quantity/timing، fixed-slot replanning، baseline stability، production utility، endogenous shift-extension tier، emergency eligibility و product-specific Final due dates را پوشش می‌دهد.
+
+ورودی مثبت موارد زیر عمداً error می‌دهد، چون قرارداد کامل customer-service/checkpoint آن‌ها هنوز freeze نشده است:
 
 - direct service requirements؛
-- requested line rework service؛
-- fixed jobs؛
-- endogenous shift-extension tier؛
-- enabled production/surplus utility؛
-- baseline stability objective؛
-- emergency BINVX-on-C / rework-on-B؛
-- product due dates متفاوت از `H_service`.
+- requested line rework service.
 
-همچنین partial consumption درون priority تا زمانی که کارخانه semantics قطعی ندهد فعال نمی‌شود.
+همچنین partial consumption درون priority، running WIP کامل و continuous event-time recovery در claim exact-v6 نیستند. مرجع قطعی دامنه `MODEL_V6_FORMULATION_FA.md` و برنامه تکمیل `MODEL_FINALIZATION_WORKPLAN_FA.md` است.
 
 ## Test map — review/v4/v6
 
@@ -257,7 +253,8 @@ shift: reporting/calendar entity unless mode choice is explicitly delegated
 7. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
 8. `MEETING_FOLLOWUP_2026_09_25_FA.md`
 9. `SOURCE_TRACEABILITY.md`
-10. `DATA_ISSUES.md`
+10. `MODEL_FINALIZATION_WORKPLAN_FA.md`
+11. `DATA_ISSUES.md`
 
 ## Recommended reading order — production reviewer
 
