@@ -334,18 +334,20 @@ def test_v4_without_exact_v6_opt_in_still_preserves_old_exact_boundary():
         solve(_base_plant(), scenario)
 
 
-def _shared_final_upstream_inventory_plant():
+def _shared_final_inventory_plant():
     return {
         "machines": {"A": {}},
         "compounds": {
             "B": {"type": "Master 1", "mix_sec": {"A": 10}, "age_after_sec": 0},
-            "C": {"type": "Master 1", "mix_sec": {"A": 10}, "age_after_sec": 0},
+            "C": {"type": "Final", "mix_sec": {"A": 10}, "age_after_sec": 0},
             "F": {"type": "Final", "mix_sec": {"A": 10}, "age_after_sec": 0},
             "ZFLAP": {"type": "Cleaner", "mix_sec": {"A": 10}, "age_after_sec": 0},
         },
-        # P1's Final stock and P2's intermediate requirement both use physical C.
-        # The B predecessor prevents either route from creating C for free.
-        "routes": {"P1": ["B", "C"], "P2": ["B", "C", "F"]},
+        # P1 and P2 both sell the same physical Final compound C, so they compete
+        # for one opening inventory pool. The B predecessor prevents either route
+        # from creating C for free when the pool runs out.
+        "routes": {"P1": ["B", "C"], "P2": ["B", "C"]},
+        "route_stage_coefficients": {"P1": {"B": 1, "C": 1}, "P2": {"B": 1, "C": 1}},
         "rules": {
             "between_priority_sec": {"A": 0},
             "default_inter_batch_gap_sec": 0,
@@ -358,7 +360,7 @@ def _shared_final_upstream_inventory_plant():
     }
 
 
-def _shared_final_upstream_scenario(opening_c):
+def _shared_final_inventory_scenario(opening_c):
     scenario = _scenario(service=10, planning=20, demand=1, checkpoints=[20])
     scenario["demand_by_product"] = {"P1": 1, "P2": 1}
     scenario["usable_inventory"] = {"C": opening_c}
@@ -366,10 +368,11 @@ def _shared_final_upstream_scenario(opening_c):
     scenario["shifts"] = {"A": [{"start_sec": 0, "end_sec": 20}]}
     return scenario
 
-def test_public_v6_does_not_double_use_one_initial_final_batch_as_material():
+def test_public_v6_does_not_double_use_one_initial_final_batch():
+    """One opening Final batch may satisfy only one product's service demand."""
     result = solve(
-        _shared_final_upstream_inventory_plant(),
-        _shared_final_upstream_scenario(opening_c=1),
+        _shared_final_inventory_plant(),
+        _shared_final_inventory_scenario(opening_c=1),
     )
 
     assert result.success
@@ -378,15 +381,32 @@ def test_public_v6_does_not_double_use_one_initial_final_batch_as_material():
     assert sorted(shortages.values()) == pytest.approx([0.0, 1.0])
 
 
-def test_public_v6_splits_two_initial_batches_between_service_and_material():
+def test_public_v6_splits_two_initial_batches_between_two_products():
     result = solve(
-        _shared_final_upstream_inventory_plant(),
-        _shared_final_upstream_scenario(opening_c=2),
+        _shared_final_inventory_plant(),
+        _shared_final_inventory_scenario(opening_c=2),
     )
 
     assert result.success
     assert sum(result.kpis["eod_shortage_by_product"].values()) == pytest.approx(0.0)
-    assert any(row["product"] == "P2" and row["compound"] == "F" for row in result.schedule)
+    assert result.schedule == []
+
+
+def test_public_v6_rejects_a_compound_that_is_final_typed_but_used_as_intermediate():
+    """A Final-typed compound may not sit at a non-terminal route position.
+
+    Stage identity comes from the registered compound type, not the route
+    position, so this model would otherwise give P2 two Final operations.
+    """
+    plant = _shared_final_inventory_plant()
+    plant["routes"] = {"P1": ["B", "C"], "P2": ["B", "C", "F"]}
+    plant["route_stage_coefficients"] = {
+        "P1": {"B": 1, "C": 1},
+        "P2": {"B": 1, "C": 1, "F": 1},
+    }
+
+    with pytest.raises(ValueError, match="multiple Final operations"):
+        solve(plant, _shared_final_inventory_scenario(opening_c=1))
 
 
 def test_exact_v6_preserves_eod_shortage_and_recovers_three_stage_route_after_eod():
