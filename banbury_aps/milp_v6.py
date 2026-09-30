@@ -8,6 +8,7 @@ import numpy as np
 from scipy.optimize import milp
 
 from .core import SolveResult, eligible_machines
+from .plant_rules import resolved_plant_rules
 from .final_inventory_milp import add_final_inventory_allocation_model
 from .final_service_split_milp import (
     add_final_service_split_model,
@@ -186,6 +187,69 @@ def _validate_supported_scope(
         "machines"
     ):
         raise ValueError("plant.machines must be a non-empty mapping")
+
+    # tau_sep, the minimum separation between two lots of the same special final
+    # compound, has no constraint in this model. Every other engine enforces it
+    # through precedence lag (see time_bounds.precedence_lag); the joint-Q
+    # formulation would need a chain constraint between consecutive slots of one
+    # compound, which is not built.
+    #
+    # The rule only binds once a compound needs more than one lot, so that is the
+    # only case worth refusing. Honouring the 8-batch cap while silently packing
+    # two lots back to back would return a schedule that breaks a plant rule.
+    splitting = _special_finals_needing_multiple_lots(plant, scenario)
+    if splitting:
+        rules = resolved_plant_rules(plant, scenario)
+        detail = ", ".join(
+            f"{compound} needs {lots} lots at a cap of {cap}"
+            for compound, lots, cap in splitting
+        )
+        raise ValueError(
+            "exact_v6 does not yet implement the special-final minimum separation "
+            f"(rules.special_final_min_separation_sec="
+            f"{rules.special_final_separation_sec}s). The batch cap is enforced, "
+            "but the separation between consecutive lots of the same compound is "
+            f"not. Refusing rather than returning a schedule that breaks the rule: "
+            f"{detail}. Use another engine, or clear demand on those compounds."
+        )
+
+
+def _special_finals_needing_multiple_lots(
+    plant: Mapping[str, Any], scenario: Mapping[str, Any]
+) -> List[Tuple[str, int, int]]:
+    """Special finals whose demand would split into more than one lot."""
+    rules = resolved_plant_rules(plant, scenario)
+    routes = plant.get("routes", {})
+    demand = scenario.get("demand_by_product", {}) or {}
+    opening = scenario.get("usable_inventory", {}) or {}
+
+    needed: Dict[str, int] = {}
+    for product, raw in demand.items():
+        try:
+            quantity = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if quantity <= 0:
+            continue
+        route = routes.get(product) or []
+        if not route:
+            continue
+        final = str(route[-1])
+        if final not in rules.special_final_compounds:
+            continue
+        try:
+            already = float(opening.get(final, 0) or 0)
+        except (TypeError, ValueError):
+            already = 0.0
+        needed[final] = needed.get(final, 0) + max(0.0, quantity - already)
+
+    out: List[Tuple[str, int, int]] = []
+    for compound, remaining in needed.items():
+        cap = rules.caps.cap(compound, "Final", "B")
+        lots = int(math.ceil(remaining - 1e-9))
+        if lots > max(1, cap):
+            out.append((compound, lots, cap))
+    return sorted(out)
 
 
 def _rule_lot_max(

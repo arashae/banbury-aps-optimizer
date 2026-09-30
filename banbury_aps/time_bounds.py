@@ -4,15 +4,19 @@ from collections import deque
 from typing import Any, Dict, Iterable, List, Tuple
 
 from .core import Job
+from .plant_rules import resolved_plant_rules
 
 
 def precedence_lag(up: Job, down: Job, plant: Dict[str, Any]) -> int:
-    rules = plant["rules"]
-    special = set(
-        rules.get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"])
-    )
-    if up.compound == down.compound and up.compound in special:
-        return int(rules.get("special_final_min_separation_sec", 7200))
+    """Minimum lag between two consecutive priorities.
+
+    For a special final compound the separation rule tau_sep overrides ordinary
+    ageing; every other pair waits for the upstream ageing time.
+    """
+    if up.compound == down.compound:
+        rules = resolved_plant_rules(plant)
+        if up.compound in rules.special_final_compounds:
+            return rules.special_final_separation_sec
     return int(up.age_after_sec)
 
 

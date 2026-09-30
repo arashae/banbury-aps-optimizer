@@ -19,13 +19,9 @@ from .search_budget import budget_snapshot, deadline_reached, resolve_search_dea
 
 
 def _edge_lag_sec(up: Job, dn: Job, plant: Dict[str, Any]) -> int:
-    rules = plant["rules"]
-    special = set(
-        rules.get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"])
-    )
-    if up.compound == dn.compound and up.compound in special:
-        return int(rules.get("special_final_min_separation_sec", 7200))
-    return int(up.age_after_sec)
+    from .time_bounds import precedence_lag
+
+    return precedence_lag(up, dn, plant)
 
 
 def _rows_in_shift(

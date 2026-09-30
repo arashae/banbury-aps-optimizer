@@ -8,6 +8,7 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
 from .core import Job, SolveResult, generate_jobs, machine_duration, transition_setup
+from .plant_rules import resolved_plant_rules
 from .preprocess import feasible_machines
 
 
@@ -137,7 +138,7 @@ def solve(plant:Dict[str,Any],scenario:Dict[str,Any])->SolveResult:
                 b.le({a:1,x[i,m]:-1},0); b.le({a:1,x[j,m]:-1},0); M=max(1.0,eub[i]+setup); b.ge({s[j]:1,e[i]:-1,a:-M},setup-M)
         for i in cand: b.eq(inc[i],0); b.eq(out[i],0)
 
-    special=set(rules.get('special_final_120min_compounds',['GIKUW','GILUW','GJKVW'])); sep=int(rules.get('special_final_min_separation_sec',7200)); seen=set()
+    resolved_rules = resolved_plant_rules(plant); special=set(resolved_rules.special_final_compounds); sep=resolved_rules.special_final_separation_sec; seen=set()
     for uid,did in precedence:
         if uid not in jid or did not in jid: continue
         u,d=jid[uid],jid[did]
