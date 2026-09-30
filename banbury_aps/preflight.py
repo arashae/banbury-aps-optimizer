@@ -4,6 +4,13 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Tuple
 
+from .model_parameters import (
+    validate_parameter_contract as _validate_parameter_contract,
+)
+from .model_parameters import (
+    provisional_report as _provisional_report,
+)
+
 
 def _add(
     errors: List[Dict[str, Any]],
@@ -159,6 +166,11 @@ def validate_inputs(
 
     machines = set(map(str, machine_map))
     compounds = set(map(str, compound_map))
+
+    # The declared parameter contract is validated first so a malformed registry
+    # value is reported under its own key instead of surfacing later as a
+    # confusing failure inside a solver loop.
+    errors.extend(_validate_parameter_contract(plant, scenario))
 
     horizon_value = _finite(scenario.get("horizon_sec", 0))
     horizon = horizon_value if horizon_value is not None else 0.0
@@ -1035,7 +1047,23 @@ def validate_inputs(
         "errors": errors,
         "warning_count": len(warnings),
         "warnings": warnings,
+        "parameter_provenance": parameter_provenance_summary(plant, scenario),
     }
+
+
+def parameter_provenance_summary(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Count declared parameters by provenance so a run can report its own gaps."""
+    rows = _provisional_report(plant, scenario)
+    summary: Dict[str, Any] = {"unset": 0, "provisional": 0, "configured": 0}
+    for row in rows:
+        state = str(row.get("state", ""))
+        if state in summary:
+            summary[state] += 1
+        if row.get("configured"):
+            summary["configured"] += 1
+    return summary
 
 
 def assert_valid_inputs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> None:
