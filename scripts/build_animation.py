@@ -89,8 +89,8 @@ def git(*args: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--scenario", default="examples/scenario_real_two_day.yaml",
-                    help="scenario to solve (default: the balanced two-day one)")
+    ap.add_argument("--scenario", default="examples/scenario_real_32h.yaml",
+                    help="scenario to solve (default: the balanced 32h one)")
     args = ap.parse_args()
 
     plant = yaml.safe_load((ROOT / "plant.yaml").read_text(encoding="utf-8"))
@@ -115,6 +115,13 @@ def main() -> int:
     demand = {k: int(v) for k, v in scenario["demand_by_product"].items()
               if int(v) > 0}
     inventory = scenario.get("usable_inventory") or {}
+
+    # The axis has to reach past the last delivery-ready moment, otherwise the
+    # ageing lane clips the slowest product. Round up to a whole 4 h tick.
+    latest = max((float(r["ready_after_age_sec"]) for r in result.schedule),
+                 default=float(horizon))
+    display_end = max(horizon,
+                      int(-(-latest // (4 * 3600))) * 4 * 3600)
 
     requirements = {
         p: [{"code": c, "gross": q, "used": int(inventory.get(c, 0)),
@@ -144,15 +151,9 @@ def main() -> int:
             "scenario": rel,
             "run_due_sec": due,
             "run_horizon_sec": horizon,
-            "display_end_sec": horizon,
+            "display_end_sec": display_end,
         },
     })
-    # The original build recorded the PDF's own 24 h rule; keep it only when the
-    # run is actually a single day, otherwise it would contradict the plan shown.
-    if horizon > 86400:
-        data["source"].pop("pdf_deadline_sec", None)
-    else:
-        data["source"]["pdf_deadline_sec"] = 86400
 
     for key, value in previous_static.items():
         data.setdefault(key, value)
