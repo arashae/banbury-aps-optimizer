@@ -89,8 +89,8 @@ def git(*args: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--scenario", default="examples/scenario_real_32h.yaml",
-                    help="scenario to solve (default: the balanced 32h one)")
+    ap.add_argument("--scenario", default="examples/scenario_real_day.yaml",
+                    help="scenario to solve (default: the real one-day scenario)")
     args = ap.parse_args()
 
     plant = yaml.safe_load((ROOT / "plant.yaml").read_text(encoding="utf-8"))
@@ -162,15 +162,26 @@ def main() -> int:
 
     finals = [r for r in result.schedule if r["type"] == "Final"]
     per_product = {}
+    mixed_by_due = {}
     for r in finals:
         per_product[r["product"]] = per_product.get(r["product"], 0) + r["qty_batches"]
+        if float(r["end_sec"]) <= due:
+            mixed_by_due[r["product"]] = mixed_by_due.get(r["product"], 0) + r["qty_batches"]
     starved = [p for p in demand if per_product.get(p, 0) == 0]
-    mixed = sum(per_product.values())
+    windows = len(scenario["shifts"].get("A", []))
+
     print(f"\nscenario  : {rel}")
-    print(f"coverage  : " + "  ".join(
+    print(f"horizon   : {horizon} s, due {due} s, {windows} production windows")
+    print(f"mixed     : " + "  ".join(
         f"{p} {per_product.get(p, 0)}/{demand[p]}" for p in demand))
-    print(f"total     : {mixed}/{sum(demand.values())} final batches, "
-          f"starved={starved or 'none'}")
+    print(f"by due    : " + "  ".join(
+        f"{p} {mixed_by_due.get(p, 0)}/{demand[p]}" for p in demand))
+    for p in starved:
+        stages = len(plant["routes"].get(p, []))
+        print(f"  ! {p} not produced: {stages} stages but only "
+              f"{windows} mixing windows")
+    print(f"total     : {sum(per_product.values())}/{sum(demand.values())} "
+          f"final batches mixed, {sum(mixed_by_due.values())} by the due date")
     print(f"wrote     : {TARGET.relative_to(ROOT)} ({TARGET.stat().st_size} bytes)")
     return 0
 
