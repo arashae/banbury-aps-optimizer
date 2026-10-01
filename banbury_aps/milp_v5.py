@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Tuple
 
 import numpy as np
 from scipy.optimize import milp
 
 from .capacity_policy import normalized_extension_tiers
-from .core import SolveResult, generate_jobs, is_route_final_job, transition_setup
+from .core import (
+    SolveResult,
+    generate_jobs,
+    is_route_final_job,
+    machine_duration,
+    transition_setup,
+)
 from .milp_v4 import Builder, _reach, _windows_v4
 from .preprocess import baseline_job_map
 from .service_accounting import (
@@ -24,6 +31,26 @@ _HIERARCHICAL_MODES = {
     "lexicographic",
     "lexicographic_v2",
     "lexicographic_v3",
+}
+
+# Plant objective, 1405/07/09. Two things are ranked above every cost term:
+#
+#   1. cover as much demand as the window allows, judged on the absolute batch
+#      count, so nothing is traded away for a cheaper plan;
+#   2. spread whatever cannot be covered, judged per product as a fraction of
+#      that product's own demand, so a short day thins every product instead of
+#      wiping one of them out;
+#   3. deliver inside the 24 h target, with lateness allowed but penalised.
+#
+# hierarchical_v3 puts only ``max_shortage_ratio`` after the absolute count,
+# which cannot spread a shortfall: concentrating the loss in one product always
+# ties on the absolute stage, so the fairness stage only ever caps the single
+# worst product and never compares the rest. The normalised sum is what makes
+# "balanced" a real objective rather than a tie-break.
+_BALANCED_COVERAGE_MODES = {
+    "balanced_coverage",
+    "hierarchical_v5",
+    "lexicographic_v5",
 }
 
 
@@ -126,6 +153,22 @@ def _status_name(status: int) -> str:
     }.get(int(status), f"STATUS_{status}")
 
 
+def _per_batch(job, machine: str, plant: Dict[str, Any]) -> float:
+    """Seconds one extra batch adds to a priority on this machine.
+
+    ``machine_duration`` is affine in the batch count: a mixing time per batch,
+    the inter-batch gap, and a fixed part for load/unload, cleaning and the
+    priority overhead. Recovering the slope lets the duration constraint stay
+    linear once the batch count becomes a decision variable.
+    """
+    one = machine_duration(replace(job, qty=1), machine, plant)
+    zero = machine_duration(replace(job, qty=0), machine, plant)
+    slope = float(one) - float(zero)
+    # A non-positive slope means the duration does not grow with the batch count,
+    # so the whole duration is the fixed part and the per-batch share is zero.
+    return max(0.0, slope)
+
+
 def _gap_of(result) -> float | None:
     gap = getattr(result, "mip_gap", None)
     if gap is None:
@@ -166,10 +209,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     objective_mode = str(
         scenario.get("objective_mode", "hierarchical_v3")
     ).lower()
-    if objective_mode not in _HIERARCHICAL_MODES:
+    if objective_mode not in _HIERARCHICAL_MODES and objective_mode not in _BALANCED_COVERAGE_MODES:
         raise ValueError(
-            "MILP v5 requires a hierarchical objective_mode, got "
-            f"{objective_mode!r}"
+            "MILP v5 requires a hierarchical or balanced_coverage "
+            f"objective_mode, got {objective_mode!r}"
         )
 
     horizon = int(scenario["horizon_sec"])
@@ -220,6 +263,28 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     tardiness: Dict[int, int] = {}
     assign: Dict[Tuple[int, str], int] = {}
     choose_window: Dict[Tuple[int, str, int], int] = {}
+    amount: Dict[int, int] = {}
+    amount_on: Dict[Tuple[int, str], int] = {}
+
+    # Q_i, the batch count of each priority. The specification calls for it
+    # ("Q_i in Z_+"), but until now the runtime fixed every priority at its full
+    # generated quantity, so a product could only be delivered whole or not at
+    # all. That makes "spread the shortfall" impossible to express: with one
+    # atomic lot per product the only choices are 0% or 100%, and any
+    # concentration of the loss ties on the absolute shortage stage.
+    #
+    # machine_duration is affine in the batch count, so the duration constraint
+    # stays linear by separating the per-batch slope from the fixed part. The
+    # product amount[i] * assign[i, machine] is linearised with the standard
+    # McCormick envelope. Only the balanced objective enables this; v3 keeps its
+    # all-or-nothing priorities and its current solve time.
+    flexible_batches = objective_mode in _BALANCED_COVERAGE_MODES
+    min_lot = max(
+        1,
+        int(
+            plant.get("rules", {}).get("default_min_batches_per_priority", 1) or 1
+        ),
+    )
 
     for i, job in enumerate(jobs):
         forced = bool(job.mandatory or must_present[i])
@@ -232,6 +297,15 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         builder.eq({present[i]: 1, missing[i]: 1}, 1)
         start[i] = builder.var(f"start[{job.id}]", 0, start_ub[i])
         end[i] = builder.var(f"end[{job.id}]", 0, end_ub[i])
+        if flexible_batches and job.qty > min_lot:
+            amount[i] = builder.var(
+                f"qty[{job.id}]", 0, int(job.qty), integer=True
+            )
+            # An inactive priority runs nothing; an active one runs at least the
+            # plant's minimum lot, so "partly delivered" never means one stray
+            # batch.
+            builder.le({amount[i]: 1, present[i]: -float(job.qty)}, 0)
+            builder.ge({amount[i]: 1, present[i]: -float(min_lot)}, 0)
         if job.due_sec is not None:
             tardiness_ub = max(
                 0.0,
@@ -261,12 +335,40 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
 
         assignment_sum = {present[i]: -1}
         duration_eq = {end[i]: 1, start[i]: -1}
+        amount_link: Dict[int, float] = {}
         for machine in eligible[i]:
             assign[i, machine] = builder.var(
                 f"assign[{job.id},{machine}]", 0, 1
             )
             assignment_sum[assign[i, machine]] = 1
-            duration_eq[assign[i, machine]] = -duration[i, machine]
+            if i in amount:
+                # duration = fixed + per_batch * qty, held linear by giving each
+                # machine its own fixed part and its own share of the batch count.
+                per_batch = _per_batch(jobs[i], machine, plant)
+                fixed_part = duration[i, machine] - per_batch * float(jobs[i].qty)
+                duration_eq[assign[i, machine]] = -fixed_part
+                amount_on[i, machine] = builder.var(
+                    f"qty[{job.id},{machine}]", 0, int(jobs[i].qty)
+                )
+                big = float(jobs[i].qty)
+                # McCormick envelope for the product qty * assign:
+                #   0 <= amount_on <= qty_max * assign
+                #   0 <= amount_on <= qty
+                #   amount_on >= qty - qty_max * (1 - assign)
+                builder.le({amount_on[i, machine]: 1, assign[i, machine]: -big}, 0)
+                builder.le({amount_on[i, machine]: 1, amount[i]: -1}, 0)
+                builder.ge(
+                    {
+                        amount_on[i, machine]: 1,
+                        amount[i]: -1,
+                        assign[i, machine]: -big,
+                    },
+                    -big,
+                )
+                duration_eq[amount_on[i, machine]] = -per_batch
+                amount_link[amount_on[i, machine]] = 1.0
+            else:
+                duration_eq[assign[i, machine]] = -duration[i, machine]
             shift_sum = {assign[i, machine]: -1}
 
             for shift_index in shift_options[i, machine]:
@@ -290,6 +392,10 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
 
         builder.eq(assignment_sum, 0)
         builder.eq(duration_eq, 0)
+        if amount_link:
+            # Exactly one machine is assigned, so the per-machine shares must add
+            # back up to the priority's own batch count.
+            builder.eq({**amount_link, amount[i]: -1.0}, 0)
 
         if job.due_sec is not None:
             big_m = max(1.0, end_ub[i] + job.age_after_sec)
@@ -552,6 +658,26 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             },
             lag - big_m,
         )
+        if upstream in amount and downstream in amount:
+            # A downstream batch consumes an upstream batch, so the batch counts
+            # have to agree along the route. Equality, not just "<=": an
+            # inequality lets the solver mix master batches that no consumer ever
+            # takes, and because the objectives only count final shortage those
+            # orphans are free. Without this the solver answers a short day with
+            # one-batch lots of masters whose finals it never runs.
+            #
+            # Equality also rules out intermediate surplus. route_stage_
+            # coefficients is empty, so the model already assumes 1:1
+            # everywhere else, and a master batch with no consumer has no
+            # declared destination. Carrying surplus to the next period needs
+            # the plant to say where it goes.
+            builder.eq(
+                {
+                    amount[downstream]: 1,
+                    amount[upstream]: -1,
+                },
+                0,
+            )
 
     for job_id, spec in fixed.items():
         if job_id not in job_index:
@@ -617,6 +743,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             final_jobs[str(job.product)].append(i)
 
     total_shortage_expr: Dict[int, float] = {}
+    normalized_shortage_expr: Dict[int, float] = {}
     negative_utility_expr: Dict[int, float] = {}
     for product, quantity in demand.items():
         coefficient = float(final_coefficients[product])
@@ -644,10 +771,11 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             surplus_var[product]: -1.0,
         }
         for i in final_jobs.get(product, []):
-            balance[present[i]] = (
-                balance.get(present[i], 0.0)
-                + float(jobs[i].qty) / coefficient
-            )
+            # Delivery is the decided batch count when the batch count is a
+            # variable, and the full generated quantity otherwise.
+            source = amount[i] if i in amount else present[i]
+            weight = 1.0 / coefficient if i in amount else float(jobs[i].qty) / coefficient
+            balance[source] = balance.get(source, 0.0) + weight
         builder.eq(
             balance,
             float(quantity - final_inventory.get(product, 0.0)),
@@ -668,6 +796,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
 
         total_shortage_expr[short_var[product]] = 1.0
+        # Shortage as a fraction of this product's own demand. Constant
+        # coefficient, so the sum stays linear and no new variable is needed.
+        normalized_shortage_expr[short_var[product]] = 1.0 / max(1, quantity)
         builder.ge(
             {
                 fairness: 1.0,
@@ -849,21 +980,42 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     makespan_expr = {makespan: 1.0}
     fairness_expr = {fairness: 1.0}
 
-    stages: List[Tuple[str, Dict[int, float]]] = [
-        ("total_service_shortage_batches", total_shortage_expr),
-        ("max_shortage_ratio", fairness_expr),
-        ("negative_production_utility", negative_utility_expr),
-        ("total_tardiness_sec", tardiness_expr),
-        ("extension_cost", extension_cost_expr),
-        ("emergency_batches", emergency_expr),
-        ("c_contamination_batches", contamination_expr),
-        ("weighing_relief_violations", relief_expr),
-        ("heavy_adjacencies", heavy_expr),
-        ("baseline_machine_changes", machine_change_expr),
-        ("baseline_start_deviation_sec", start_deviation_expr),
-        ("sequence_setup_sec", setup_expr),
-        ("makespan_sec", makespan_expr),
-    ]
+    balanced = objective_mode in _BALANCED_COVERAGE_MODES
+    if balanced:
+        # Coverage first (absolute, then spread, then worst product), then the
+        # 24 h delivery target, then every cost term below it.
+        stages = [
+            ("total_service_shortage_batches", total_shortage_expr),
+            ("normalized_service_shortage_ratio", normalized_shortage_expr),
+            ("max_shortage_ratio", fairness_expr),
+            ("total_tardiness_sec", tardiness_expr),
+            ("negative_production_utility", negative_utility_expr),
+            ("extension_cost", extension_cost_expr),
+            ("emergency_batches", emergency_expr),
+            ("c_contamination_batches", contamination_expr),
+            ("weighing_relief_violations", relief_expr),
+            ("heavy_adjacencies", heavy_expr),
+            ("baseline_machine_changes", machine_change_expr),
+            ("baseline_start_deviation_sec", start_deviation_expr),
+            ("sequence_setup_sec", setup_expr),
+            ("makespan_sec", makespan_expr),
+        ]
+    else:
+        stages = [
+            ("total_service_shortage_batches", total_shortage_expr),
+            ("max_shortage_ratio", fairness_expr),
+            ("negative_production_utility", negative_utility_expr),
+            ("total_tardiness_sec", tardiness_expr),
+            ("extension_cost", extension_cost_expr),
+            ("emergency_batches", emergency_expr),
+            ("c_contamination_batches", contamination_expr),
+            ("weighing_relief_violations", relief_expr),
+            ("heavy_adjacencies", heavy_expr),
+            ("baseline_machine_changes", machine_change_expr),
+            ("baseline_start_deviation_sec", start_deviation_expr),
+            ("sequence_setup_sec", setup_expr),
+            ("makespan_sec", makespan_expr),
+        ]
 
     total_limit = max(
         0.01, float(scenario.get("solver_time_limit_sec", 120.0))
@@ -1038,6 +1190,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     solution = last_result.x
     schedule: List[Dict[str, Any]] = []
     unscheduled: List[Dict[str, Any]] = []
+    partial_runs: List[Dict[str, Any]] = []
     for i, job in enumerate(jobs):
         if solution[present[i]] <= 0.5:
             unscheduled.append(
@@ -1061,6 +1214,26 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         )
         start_value = float(solution[start[i]])
         end_value = float(solution[end[i]])
+        # What the priority actually ran, which is the decided batch count when
+        # the batch count is a variable and the generated quantity otherwise.
+        run_qty = (
+            int(round(float(solution[amount[i]])))
+            if i in amount
+            else int(job.qty)
+        )
+        if run_qty < int(job.qty):
+            # Activated but short of its generated quantity: record it, because
+            # a "scheduled" row that silently ran fewer batches is how a partial
+            # delivery used to disappear from the report.
+            partial_runs.append(
+                {
+                    "job_id": job.id,
+                    "compound": job.compound,
+                    "product": job.product,
+                    "planned": run_qty,
+                    "requested": int(job.qty) - run_qty,
+                }
+            )
         shift_index = None
         if machine is not None:
             shift_index = next(
@@ -1082,7 +1255,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 "stage": job.stage_index + 1,
                 "compound": job.compound,
                 "type": job.compound_type,
-                "qty_batches": job.qty,
+                "qty_batches": run_qty,
                 "machine": machine,
                 "shift_index": shift_index,
                 "start_sec": round(start_value, 3),
@@ -1130,6 +1303,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
 
     requested = sum(job.qty for job in jobs)
     missing_batches = sum(int(row["qty"]) for row in unscheduled)
+    partial_batches = sum(int(row["requested"]) for row in partial_runs)
     total_tardiness = sum(
         float(row["tardiness_sec"]) for row in schedule
     )
@@ -1165,6 +1339,32 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         f"{len(stages)} stages proved optimal"
     )
 
+    # "OPTIMAL" means the lexicographic solve was closed, not that the plant got
+    # everything it asked for. With allow_unmet the solver is free to set every
+    # activation to zero, which is a proven optimum of a hopeless objective: a
+    # 240-batch demand came back as OPTIMAL_LEXICOGRAPHIC with an empty schedule.
+    # Suffix the status so an unplaceable demand cannot read as a finished plan,
+    # and name the products so the planner knows which ones to escalate.
+    coverage_complete = not unscheduled and not partial_batches
+    uncovered_products = sorted(
+        {
+            str(row["product"])
+            for row in list(unscheduled) + list(partial_runs)
+            if str(row.get("product") or "")
+        }
+    )
+    uncovered_batches = missing_batches + partial_batches
+    if fully_proven and uncovered_batches:
+        status = "OPTIMAL_LEXICOGRAPHIC_DEMAND_NOT_COVERED"
+        message += (
+            f" | {len(unscheduled)} of {len(jobs)} priorities were not placed and "
+            f"{len(partial_runs)} ran short of their planned quantity, leaving "
+            f"{uncovered_batches} of {requested} batches uncovered; "
+            f"uncovered products: {', '.join(uncovered_products) or 'unknown'}. "
+            "The solve is proven optimal for the configured objective, but the "
+            "plan does not cover the demand."
+        )
+
     return SolveResult(
         status,
         True,
@@ -1184,13 +1384,18 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "objective_mode": objective_mode,
             "lexicographic_optimal": fully_proven,
             "lexicographic_stages": stage_log,
+            "demand_fully_covered": coverage_complete,
+            "uncovered_products": uncovered_products,
+            "uncovered_batches": uncovered_batches,
+            "partially_run_priorities": len(partial_runs),
+            "partially_run_detail": partial_runs,
             "n_jobs": len(jobs),
             "scheduled_jobs": len(schedule),
             "unscheduled_jobs": len(unscheduled),
             "requested_batches": requested,
             "unscheduled_batches": missing_batches,
             "service_level_batches": (
-                round((requested - missing_batches) / requested, 5)
+                round((requested - uncovered_batches) / requested, 5)
                 if requested
                 else 1.0
             ),

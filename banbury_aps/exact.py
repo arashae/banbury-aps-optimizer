@@ -25,6 +25,14 @@ _HIERARCHICAL_MODES = {
 _V4_MODES = {"hierarchical_v4", "lexicographic_v4"}
 _V6_ENGINES = {"exact_v6", "milp_v6", "checkpoint_milp_v6"}
 _LEGACY_MODES = {"legacy_weighted"}
+# Balanced-coverage objective, plant decision 1405/07/09: cover the window,
+# spread any shortfall, then hit the 24 h target. Served by the same staged v5
+# MILP with a different stage order.
+_BALANCED_COVERAGE_MODES = {
+    "balanced_coverage",
+    "hierarchical_v5",
+    "lexicographic_v5",
+}
 
 
 def _apply_lexicographic_proof_contract(
@@ -194,7 +202,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             "implementation boundary."
         )
 
-    if objective_mode in _HIERARCHICAL_MODES:
+    if objective_mode in _HIERARCHICAL_MODES or objective_mode in _BALANCED_COVERAGE_MODES:
         prepared = _apply_lexicographic_proof_contract(prepared)
         working = normalized_scenario(prepared)
         result = _solve_lexicographic_milp(plant, working)

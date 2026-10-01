@@ -55,7 +55,7 @@ BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP = Alignment(wrap_text=True, vertical="top")
 CENTER = Alignment(horizontal="center", vertical="center")
 
-ENGINES = ("heuristic", "v5", "v6")
+ENGINES = ("heuristic", "v5", "balanced", "v6")
 
 
 def _status_fill(text: str) -> tuple:
@@ -176,6 +176,10 @@ def run_engine(plant: Dict[str, Any], template: Dict[str, Any], engine: str) -> 
     elif engine == "v5":
         scenario["engine"] = "auto"
         scenario["objective_mode"] = "hierarchical_v3"
+        call = lambda: o.solve(plant, scenario)  # noqa: E731
+    elif engine == "balanced":
+        scenario["engine"] = "auto"
+        scenario["objective_mode"] = "balanced_coverage"
         call = lambda: o.solve(plant, scenario)  # noqa: E731
     else:
         scenario["engine"] = "exact_v6"

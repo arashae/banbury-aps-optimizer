@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Dict, List
 
 from .core import (
@@ -89,13 +90,28 @@ def _identity_errors(
 
     quantity_value = row.get("qty_batches", row.get("qty"))
     actual_quantity = _integer_like(quantity_value)
-    if actual_quantity != int(job.qty):
+    # The balanced-coverage objective decides the batch count (Q_i in the model
+    # specification), so a row may legitimately run fewer batches than the
+    # generated quantity. It may never run more, and it may never run a partial
+    # batch.
+    planned = int(job.qty)
+    upper = planned
+    if actual_quantity is None or actual_quantity < 0 or actual_quantity > upper:
         errors.append(
             {
                 "rule": f"{prefix}_quantity",
                 "job_id": job_id,
                 "actual": quantity_value,
-                "expected": int(job.qty),
+                "expected": f"an integer in [0, {upper}]",
+            }
+        )
+    elif actual_quantity < upper and actual_quantity < 1:
+        errors.append(
+            {
+                "rule": f"{prefix}_quantity",
+                "job_id": job_id,
+                "actual": quantity_value,
+                "expected": f"0 or at least 1 (plant minimum lot)",
             }
         )
 
@@ -291,7 +307,15 @@ def validate_result(
             )
             continue
 
-        expected_duration = float(machine_duration(job, machine, plant))
+        # The duration must match the batches the row actually declares, which
+        # under the balanced objective can be fewer than the generated quantity.
+        declared = _integer_like(row.get("qty_batches", row.get("qty")))
+        duration_job = (
+            replace(job, qty=declared) if declared is not None else job
+        )
+        expected_duration = float(
+            machine_duration(duration_job, machine, plant)
+        )
         actual_duration = end - start
         if abs(actual_duration - expected_duration) > _ROUND_TOL:
             errors.append(
