@@ -210,6 +210,35 @@ def _route_stage_coeff(
     )
 
 
+def _planned_batches_by_final(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, int]:
+    """Batches the day must make of each final compound, from demand minus stock.
+
+    The plant rule caps rework at 30% of "the inventory and the planned production
+    of the main compound that day". Both terms are needed: without the planned
+    production term the cap would collapse to zero for any parent with no opening
+    stock, and all line rework would be dropped without a word.
+    """
+    routes = plant.get("routes", {})
+    demand = scenario.get("demand_by_product", {}) or {}
+    opening = scenario.get("usable_inventory", {}) or {}
+    total: Dict[str, int] = {}
+    for product, raw in demand.items():
+        route = routes.get(product) or []
+        if not route:
+            continue
+        final = str(route[-1])
+        try:
+            total[final] = total.get(final, 0) + max(0, int(raw))
+        except (TypeError, ValueError):
+            continue
+    return {
+        final: max(0, required - int(opening.get(final, 0) or 0))
+        for final, required in total.items()
+    }
+
+
 def _line_rework_base_quantity(
     main_compound: str,
     plant: Dict[str, Any],
@@ -219,16 +248,27 @@ def _line_rework_base_quantity(
 ) -> int:
     """Reference quantity Q_p^base for the line-rework coverage cap.
 
-    An explicit ``line_rework_base_by_compound`` entry wins. Otherwise the base is
-    the parent's usable inventory plus its planned batches, which is the
-    denominator the plant text implies.
+    Resolution order, most explicit first:
+
+    1. ``scenario.line_rework_base_by_compound`` for that compound,
+    2. ``scenario.main_compound_planned_batches`` for that compound,
+    3. the parent's opening inventory plus the batches the day must still make.
+
+    ``main_compound_planned_batches`` was the only route to the planned-production
+    term before it was derived from demand, which left every parent without
+    opening stock with a base of zero.
     """
     explicit = scenario.get("line_rework_base_by_compound") or {}
     if isinstance(explicit, Mapping) and main_compound in explicit:
         return max(0, int(explicit[main_compound]))
-    return int(usable_inventory.get(main_compound, 0)) + int(
-        main_plan.get(main_compound, 0)
-    )
+    if main_compound in main_plan:
+        return max(0, int(usable_inventory.get(main_compound, 0)) + int(
+            main_plan[main_compound]
+        ))
+    to_make = _planned_batches_by_final(plant, scenario).get(main_compound)
+    if to_make is not None:
+        return int(usable_inventory.get(main_compound, 0)) + int(to_make)
+    return int(usable_inventory.get(main_compound, 0))
 
 
 def generate_jobs(
@@ -411,7 +451,7 @@ def generate_jobs(
             compound_lot_order.setdefault(compound, []).append(job.id)
 
     rework_map = plant.get("line_rework_to_main", {})
-    main_plan = scenario.get("main_compound_planned_batches", {})
+    main_plan = scenario.get("main_compound_planned_batches", {}) or {}
     for rework, raw_requested in scenario.get(
         "line_rework_requested", {}
     ).items():

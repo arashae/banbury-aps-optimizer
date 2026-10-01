@@ -55,6 +55,7 @@ N_A = "n/a"
 _REFUSAL_MARKERS = (
     "does not yet implement",
     "does not yet support",
+    "does not yet link",
     "is not implemented",
     "not yet implemented",
 )

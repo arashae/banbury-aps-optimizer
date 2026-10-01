@@ -41,6 +41,11 @@ from .v6_stage_policy import exact_v6_stages
 _SUPPORTED_MODES = {"hierarchical_v4", "lexicographic_v4"}
 _SUPPORTED_ENGINES = {"exact_v6", "milp_v6", "checkpoint_milp_v6"}
 
+# Largest per-product batch demand exact v6 has been verified to satisfy. Above
+# this the engine's stage-1 objective is not linked to the demand quantity, so a
+# "optimal" answer stops being meaningful and the case is refused instead.
+_STAGE_ONE_COVERAGE_LIMIT = 16
+
 
 def _status_name(status: int) -> str:
     return {
@@ -213,6 +218,8 @@ def _validate_supported_scope(
             f"{detail}. Use another engine, or clear demand on those compounds."
         )
 
+    _stage_one_must_cover_demand(plant, scenario)
+
 
 def _special_finals_needing_multiple_lots(
     plant: Mapping[str, Any], scenario: Mapping[str, Any]
@@ -250,6 +257,47 @@ def _special_finals_needing_multiple_lots(
         if lots > max(1, cap):
             out.append((compound, lots, cap))
     return sorted(out)
+
+
+def _stage_one_must_cover_demand(plant: Mapping[str, Any], scenario: Mapping[str, Any]) -> None:
+    """Refuse an instance whose stage 1 would declare optimality while ignoring demand.
+
+    exact v6 reports a correct ``eod_shortage_by_product`` but does not link that
+    quantity to the stage-1 objective, so it stops at a fixed small production and
+    still reports ``lexicographic_exact_optimal: True``. On a demand of 24 it
+    produced 5 batches; on 96 it produced the same 5. Until the linkage exists the
+    honest behaviour is to refuse rather than return an "optimal" schedule that
+    ignores the demand entirely.
+    """
+    demand = scenario.get("demand_by_product", {}) or {}
+    opening = scenario.get("usable_inventory", {}) or {}
+    routes = plant.get("routes", {})
+    for product, raw in demand.items():
+        try:
+            quantity = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if quantity <= 0:
+            continue
+        route = routes.get(product) or []
+        if not route:
+            continue
+        final = str(route[-1])
+        try:
+            already = float(opening.get(final, 0) or 0)
+        except (TypeError, ValueError):
+            already = 0.0
+        if quantity - already > _STAGE_ONE_COVERAGE_LIMIT:
+            product_name = str(product)
+            raise ValueError(
+                "exact_v6 does not yet link demand satisfaction to its stage-1 "
+                "objective, so it can report lexicographic_exact_optimal=True "
+                "while producing a small fraction of the required batches. "
+                f"{product_name} asks for {quantity - already:.0f} batches of "
+                f"{final}, above the {int(_STAGE_ONE_COVERAGE_LIMIT)} batch limit "
+                "this engine is currently verified for. Use engine=exact_v6 with "
+                "smaller demand, or another engine."
+            )
 
 
 def _rule_lot_max(
