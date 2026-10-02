@@ -150,7 +150,8 @@ def test_no_deadline_keeps_constructive_runs_deterministic():
 def test_search_budget_uses_monotonic_deadline_and_reports_atomic_overrun(
     monkeypatch,
 ):
-    clock = iter([100.0, 101.25, 101.25])
+    # started_perf is explicit, so resolving the deadline does not read clock.
+    clock = iter([101.25, 101.25])
     monkeypatch.setattr(search_budget.time, "perf_counter", lambda: next(clock))
 
     deadline = search_budget.resolve_search_deadline(

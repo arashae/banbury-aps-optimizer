@@ -3,11 +3,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
 from .lot_sizing import adaptive_split_qty
+from .model_parameters import nonnegative_seconds
+from .plant_rules import PlantRules, resolve_plant_rules, resolved_plant_rules
 
 
 @dataclass
@@ -62,16 +64,21 @@ def split_qty(total: int, max_lot: int) -> List[int]:
 
 
 def type_is_master(t: str) -> bool:
-    t = (t or "").lower()
+    t = str(t or "").lower()
     return "master" in t
 
 
 def type_is_final(t: str) -> bool:
-    return (t or "").lower() == "final"
+    return str(t or "").strip().lower() == "final"
+
+
+def is_route_final_job(job: Job) -> bool:
+    """Route ordinal is a lot identity; the compound type identifies Final."""
+    return job.source == "route" and type_is_final(job.compound_type)
 
 
 def type_is_rework(t: str) -> bool:
-    return "rework" in (t or "").lower()
+    return "rework" in str(t or "").lower()
 
 
 def interval_overlaps(
@@ -89,65 +96,69 @@ def eligible_machines(
     plant: Dict[str, Any],
     scenario: Dict[str, Any],
 ) -> List[str]:
-    if compound in set(scenario.get("blocked_compounds", [])):
-        return []
-    comp = plant["compounds"][compound]
     rules = plant["rules"]
-    t = comp["type"]
+    comp = plant["compounds"][compound]
+    resolved = resolved_plant_rules(plant, scenario)
+    policy = resolved.eligibility
+    t = str(comp["type"])
 
-    override = rules.get("eligibility_overrides", {}).get(compound)
+    if compound in policy.blocked:
+        return []
+
+    override = policy.overrides.get(compound)
     if override is not None:
         return list(override)
 
     machines: List[str] = []
     if comp["mix_sec"].get("A") is not None:
-        if not type_is_final(t) and t not in {"CQR", "900", "MSL", "White"}:
+        if t not in policy.types_excluded_from_a:
             machines.append("A")
 
     if comp["mix_sec"].get("B") is not None:
-        if type_is_final(t) or t in {"CQR", "900", "MSL", "White"}:
+        if t in policy.types_included_on_b:
             machines.append("B")
-        if compound in set(
-            rules.get("b_extra_masters", ["DJKUW", "DHSUW"])
-        ):
+        if compound in policy.b_extra_masters:
             if "B" not in machines:
                 machines.append("B")
-        if rules.get("b_permissive_master_mode", False) and type_is_master(t):
+        if policy.b_permissive_master_mode and type_is_master(t):
             if "B" not in machines:
                 machines.append("B")
 
-    c_normal = set(
-        rules.get(
-            "c_normal_compounds",
-            ["CHSUX", "CJKUX", "DHSUW", "DJKUW"],
-        )
-    )
-    c_line_rework = set(
-        rules.get(
-            "c_line_rework_compounds",
-            ["AHSUW", "AHTUW", "ZJKUW", "ZJKVW"],
-        )
-    )
-    if compound in c_normal or compound in c_line_rework:
+    if compound in policy.c_normal_compounds or compound in policy.c_line_rework_compounds:
         machines.append("C")
-    if compound == "BINVX" and scenario.get(
-        "allow_emergency_binvx_on_c", False
-    ):
+    if compound in policy.emergency_on_c and policy.allow_emergency_on_c:
         machines.append("C")
 
-    if compound in c_line_rework and scenario.get(
-        "allow_emergency_line_rework_on_b", False
-    ):
+    if compound in policy.emergency_on_b and policy.allow_emergency_on_b:
         if "B" not in machines:
             machines.append("B")
 
-    if t == "Process Rework":
-        machines = [m for m in machines if m == "A"]
-    if compound == "BHLVX":
-        machines = [m for m in machines if m == "A"]
-    if t in {"CQR", "900"}:
-        machines = [m for m in machines if m == "B"]
+    forced = policy.forced_by_type.get(t)
+    if forced is None:
+        forced = policy.forced_by_compound.get(compound)
+    if forced is not None:
+        machines = [machine for machine in machines if machine in forced]
     return list(dict.fromkeys(machines))
+
+
+def _priority_overhead_sec(
+    resolved: PlantRules,
+    plant: Dict[str, Any],
+    compound: str,
+    machine: str,
+) -> int:
+    """Fixed time a priority consumes on top of its batches, symbol phi_ri.
+
+    The 900/CQR pre-clean and the C post-clean are surcharge triggers today. They
+    are resolved from the same registry entries everywhere so the batch-cap fit
+    and the schedule duration can never disagree.
+    """
+    fixed = 0
+    if resolved.setup.requires_pre_clean(machine, compound):
+        fixed += resolved.setup.pre_clean_sec(plant, machine)
+    if resolved.setup.requires_c_cleaning(machine, compound):
+        fixed += resolved.setup.c_cleaning_trigger_sec
+    return fixed
 
 
 def lot_limit(
@@ -156,17 +167,8 @@ def lot_limit(
     scenario: Dict[str, Any],
 ) -> int:
     comp = plant["compounds"][compound]
-    rules = plant["rules"]
-    t = comp["type"]
-
-    if compound in rules.get("max_batches_per_priority", {}):
-        rule_lim = int(rules["max_batches_per_priority"][compound])
-    elif t == "Final":
-        rule_lim = int(rules.get("final_default_max_batches_per_priority", 60))
-    elif t == "Line Rework":
-        rule_lim = int(rules.get("line_rework_max_batches_per_priority", 30))
-    else:
-        rule_lim = int(rules.get("default_max_batches_per_priority", 999999))
+    resolved = resolved_plant_rules(plant, scenario)
+    rule_lim = resolved.caps.cap(compound, str(comp["type"]), "A")
 
     cap_candidates = []
     for machine in eligible_machines(compound, plant, scenario):
@@ -179,25 +181,13 @@ def lot_limit(
         )
         mix = comp["mix_sec"].get(machine)
         if mix is None:
-            mix = rules.get("duration_fallback_sec", {}).get(compound, {}).get(
+            mix = plant["rules"].get("duration_fallback_sec", {}).get(compound, {}).get(
                 machine
             )
         if mix is None or int(mix) <= 0:
             continue
-        fixed = 0
-        if machine == "B" and compound in {"CCQRW", "CKUW"}:
-            fixed += int(
-                plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240)
-            )
-        if machine == "C" and compound in {"AHSUW", "AHTUW"}:
-            fixed += int(rules.get("c_zflap_clean_sec", 180))
-        gap = int(
-            comp.get(
-                "inter_batch_gap_sec",
-                rules.get("default_inter_batch_gap_sec", 0),
-            )
-        )
-        usable = max(0, win - fixed)
+        usable = max(0, win - _priority_overhead_sec(resolved, plant, compound, machine))
+        gap = resolved.processing.inter_batch_gap_sec(compound)
         if gap > 0:
             cap = max(0, int((usable + gap) // (int(mix) + gap)))
         else:
@@ -218,6 +208,67 @@ def _route_stage_coeff(
         .get(product, {})
         .get(compound, 1.0)
     )
+
+
+def _planned_batches_by_final(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, int]:
+    """Batches the day must make of each final compound, from demand minus stock.
+
+    The plant rule caps rework at 30% of "the inventory and the planned production
+    of the main compound that day". Both terms are needed: without the planned
+    production term the cap would collapse to zero for any parent with no opening
+    stock, and all line rework would be dropped without a word.
+    """
+    routes = plant.get("routes", {})
+    demand = scenario.get("demand_by_product", {}) or {}
+    opening = scenario.get("usable_inventory", {}) or {}
+    total: Dict[str, int] = {}
+    for product, raw in demand.items():
+        route = routes.get(product) or []
+        if not route:
+            continue
+        final = str(route[-1])
+        try:
+            total[final] = total.get(final, 0) + max(0, int(raw))
+        except (TypeError, ValueError):
+            continue
+    return {
+        final: max(0, required - int(opening.get(final, 0) or 0))
+        for final, required in total.items()
+    }
+
+
+def _line_rework_base_quantity(
+    main_compound: str,
+    plant: Dict[str, Any],
+    scenario: Dict[str, Any],
+    usable_inventory: Mapping[str, int],
+    main_plan: Mapping[str, int],
+) -> int:
+    """Reference quantity Q_p^base for the line-rework coverage cap.
+
+    Resolution order, most explicit first:
+
+    1. ``scenario.line_rework_base_by_compound`` for that compound,
+    2. ``scenario.main_compound_planned_batches`` for that compound,
+    3. the parent's opening inventory plus the batches the day must still make.
+
+    ``main_compound_planned_batches`` was the only route to the planned-production
+    term before it was derived from demand, which left every parent without
+    opening stock with a base of zero.
+    """
+    explicit = scenario.get("line_rework_base_by_compound") or {}
+    if isinstance(explicit, Mapping) and main_compound in explicit:
+        return max(0, int(explicit[main_compound]))
+    if main_compound in main_plan:
+        return max(0, int(usable_inventory.get(main_compound, 0)) + int(
+            main_plan[main_compound]
+        ))
+    to_make = _planned_batches_by_final(plant, scenario).get(main_compound)
+    if to_make is not None:
+        return int(usable_inventory.get(main_compound, 0)) + int(to_make)
+    return int(usable_inventory.get(main_compound, 0))
 
 
 def generate_jobs(
@@ -261,6 +312,13 @@ def generate_jobs(
         route = plant["routes"][product]
         if not route:
             continue
+        final_compound = str(route[-1])
+        final_spec = plant["compounds"].get(final_compound, {})
+        if not type_is_final(final_spec.get("type", "")):
+            raise ValueError(
+                f"demand for {product!r} requires a Final compound; "
+                f"route ends with {final_compound!r} of type {final_spec.get('type')!r}"
+            )
 
         downstream_final_equiv = float(gross_final_demand)
         stage_required: Dict[str, int] = {}
@@ -308,7 +366,7 @@ def generate_jobs(
                     ),
                     due_sec=(
                         product_due.get(product, default_due)
-                        if stage_index == len(route) - 1
+                        if type_is_final(plant["compounds"][compound]["type"])
                         else None
                     ),
                     release_sec=int(
@@ -393,7 +451,7 @@ def generate_jobs(
             compound_lot_order.setdefault(compound, []).append(job.id)
 
     rework_map = plant.get("line_rework_to_main", {})
-    main_plan = scenario.get("main_compound_planned_batches", {})
+    main_plan = scenario.get("main_compound_planned_batches", {}) or {}
     for rework, raw_requested in scenario.get(
         "line_rework_requested", {}
     ).items():
@@ -403,12 +461,10 @@ def generate_jobs(
         main = rework_map.get(rework)
         capped = requested
         if main:
-            base = int(usable_inventory.get(main, 0)) + int(
-                main_plan.get(main, 0)
+            base = _line_rework_base_quantity(
+                main, plant, scenario, usable_inventory, main_plan
             )
-            fraction = float(
-                plant["rules"].get("line_rework_daily_fraction", 0.30)
-            )
+            fraction = resolved_plant_rules(plant, scenario).line_rework_fraction
             capped = min(
                 requested,
                 int(math.floor(fraction * base + 1e-9)),
@@ -448,13 +504,7 @@ def generate_jobs(
             jobs.append(job)
             compound_lot_order.setdefault(rework, []).append(job.id)
 
-    separation_compounds = set(
-        plant["rules"].get(
-            "special_final_120min_compounds",
-            ["GIKUW", "GILUW", "GJKVW"],
-        )
-    )
-    for compound in separation_compounds:
+    for compound in resolved_plant_rules(plant, scenario).special_final_compounds:
         # compound_lot_order is already in the generator's physical lot order.
         # String-sorting IDs would place L10 before L2 and corrupt precedence.
         ids = list(compound_lot_order.get(compound, []))
@@ -466,34 +516,27 @@ def generate_jobs(
 
 def machine_duration(job: Job, machine: str, plant: Dict[str, Any]) -> int:
     comp = plant["compounds"][job.compound]
+    resolved = resolved_plant_rules(plant)
     value = comp["mix_sec"].get(machine)
     if value is None:
-        fallback = (
+        value = (
             plant["rules"]
             .get("duration_fallback_sec", {})
             .get(job.compound, {})
             .get(machine)
         )
-        if fallback is None:
+        if value is None:
             raise ValueError(f"No duration for {job.compound} on {machine}")
-        value = fallback
-    inter_batch_gap = int(
-        comp.get(
-            "inter_batch_gap_sec",
-            plant["rules"].get("default_inter_batch_gap_sec", 0),
-        )
-    )
-    duration = int(
+    duration = (
         job.qty * int(value)
-        + max(0, job.qty - 1) * inter_batch_gap
-    )
-    if machine == "B" and job.compound in {"CCQRW", "CKUW"}:
-        duration += int(
-            plant["compounds"]["FCQRW"]["mix_sec"].get("B", 240)
+        + resolved.processing.gap_total_sec(job.compound, job.qty)
+        + resolved.processing.load_unload_total_sec(job.compound, machine, job.qty)
+        + resolved.processing.fixed_inside_priority_total_sec(
+            job.compound, machine, job.qty
         )
-    if machine == "C" and job.compound in {"AHSUW", "AHTUW"}:
-        duration += int(plant["rules"].get("c_zflap_clean_sec", 180))
-    return duration
+        + _priority_overhead_sec(resolved, plant, job.compound, machine)
+    )
+    return int(duration)
 
 
 def transition_setup(
@@ -502,19 +545,34 @@ def transition_setup(
     machine: str,
     plant: Dict[str, Any],
 ) -> int:
-    rules = plant["rules"]
-    base = int(rules.get("between_priority_sec", {}).get(machine, 0))
-    extra = 0
-    if (
-        machine == "B"
-        and type_is_master(second.compound_type)
-        and (
-            type_is_final(first.compound_type)
-            or type_is_rework(first.compound_type)
-        )
+    resolved = resolved_plant_rules(plant)
+    explicit = resolved.setup.pairwise_sec(
+        machine, first.compound, second.compound
+    )
+    if explicit is not None:
+        return int(explicit)
+
+    total = resolved.setup.base_sec(machine)
+    if resolved.setup.requires_b_cleaning(
+        machine, first.compound_type, second.compound_type
     ):
-        zflap = int(
-            plant["compounds"]["ZFLAP"]["mix_sec"].get("B", 180)
+        compounds = plant["compounds"]
+        cleaner = compounds.get(resolved.setup.cleaner_compound)
+        if not isinstance(cleaner, dict) or "mix_sec" not in cleaner:
+            raise ValueError(
+                "B Final/Rework -> Master setup requires compound "
+                f"{resolved.setup.cleaner_compound!r} with a mix_sec mapping"
+            )
+        mix = cleaner["mix_sec"]
+        if not isinstance(mix, Mapping):
+            raise ValueError(
+                f"plant.compounds[{resolved.setup.cleaner_compound!r}].mix_sec "
+                "must be a mapping"
+            )
+        total += resolved.setup.cleaning_batches() * int(
+            nonnegative_seconds(
+                mix.get(machine, 0),
+                f"compounds[{resolved.setup.cleaner_compound}].mix_sec[{machine}]",
+            )
         )
-        extra += 2 * zflap
-    return base + extra
+    return int(total)

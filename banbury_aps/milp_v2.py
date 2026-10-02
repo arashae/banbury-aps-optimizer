@@ -8,6 +8,7 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
 from .core import Job, SolveResult, generate_jobs, machine_duration, transition_setup
+from .plant_rules import resolved_plant_rules
 from .preprocess import feasible_machines
 
 
@@ -432,10 +433,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             builder.eq(incoming[job_index], 0)
             builder.eq(outgoing[job_index], 0)
 
-    special_spacing = set(
-        rules.get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"])
-    )
-    spacing_sec = int(rules.get("special_final_min_separation_sec", 7200))
+    resolved_rules = resolved_plant_rules(plant)
+    special_spacing = set(resolved_rules.special_final_compounds)
+    spacing_sec = resolved_rules.special_final_separation_sec
     seen_precedence = set()
     for up_id, down_id in precedence:
         if up_id not in job_id_to_index or down_id not in job_id_to_index:

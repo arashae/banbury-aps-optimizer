@@ -4,31 +4,188 @@ machines:
   C: {label: "Banbury C"}
 
 rules:
-  # General gap between two priorities (seconds)
-  between_priority_sec: {A: 120, B: 120, C: 300}
-  default_inter_batch_gap_sec: 0
+  # ==========================================================================
+  # Model parameter register.
+  # Every key below is declared in banbury_aps/model_parameters.py together with
+  # its mathematical symbol and its provenance:
+  #   confirmed  = taken from a plant-signed source document
+  #   provisional= a real number that reproduces current behaviour but has NOT
+  #                been signed off by the plant
+  #   unset      = no value and no safe placeholder; the matching constraint is
+  #                switched off, which is a modelling gap rather than a data gap
+  # Run `python -m banbury_aps.model_parameters` style reporting through
+  # validate_inputs()["parameter_provenance"] to see the current tally, or call
+  # banbury_aps.model_parameters.provisional_report(plant, scenario) for the
+  # full sign-off sheet. Replacing a provisional value is a data edit only.
+  # ==========================================================================
 
-  # Lot-size / priority limits
-  default_max_batches_per_priority: 999999
-  final_default_max_batches_per_priority: 60
-  line_rework_max_batches_per_priority: 30
+  # --- Time base (confirmed) ------------------------------------------------
+  day_seconds: 86400
+  hour_seconds: 3600
+
+  # --- Ageing and expiry (a_c) ---------------------------------------------
+  # a_c^min: minimum rest between the end of a priority and its consumer.
+  default_min_rest_sec: 28800
+  # a_c^max: UNSET. QA has not signed an expiry, so the constraint stays off
+  # rather than the code inventing a shelf life. Set a number to activate it.
+  default_max_rest_sec: null
+  # ageing is measured from the END of production, not from priority start.
+  ageing_reference: priority_end
+
+  # --- Changeover (g) -------------------------------------------------------
+  # g_m: base gap between two consecutive priorities on a machine.
+  between_priority_sec: {A: 120, B: 120, C: 300}
+  # g_uvm: pairwise changeover, u -> v on machine m. An explicit pair is the
+  # COMPLETE setup for that transition; a missing pair falls back to g_m and the
+  # legacy cleaning rule below. Currently empty, so g_m still governs.
+  setup_sec_by_transition: {}
+  #   B:
+  #     GJKUW: {DJKUW: 420}
+  # g_0vm: changeover from the machine's starting state. UNSET: the model needs
+  # a source arc on every machine path and no plant data exists yet.
+  initial_setup_sec: null
+  # g_im^0: separate preparation time for the first priority on a machine.
+  first_priority_setup_sec: null
+
+  # --- Cleaning (c) ---------------------------------------------------------
+  # m_clean: cleaner batches consumed by one cleaning event. The plant wording
+  # is "at least two"; 2 is a placeholder, not a signed value.
+  cleaning_batch_multiplier: 2
+  # c_i: when true the cleaner becomes its own priority in the machine
+  # sequence. false keeps the current duration-surcharge behaviour.
+  cleaning_as_real_operation: false
+  # b_mcarry: may an unpaid cleaning obligation carry into the next plan.
+  cleaning_debt_carry: null
+  cleaner_compound: ZFLAP
+  # Types on B that oblige cleaning before the next Master.
+  b_cleaning_predecessor_compounds: [Final, Rework]
+  # Compounds on C that oblige a ZFLAP cleaning afterwards. No C timing sheet was
+  # supplied, so both the trigger list and the duration are placeholders.
+  c_cleaning_trigger_compounds: [AHSUW, AHTUW]
+  c_zflap_clean_sec: 180
+  # Compounds on B that require an FCQRW cleaning immediately before them.
+  b_pre_clean_compounds_900: [CCQRW, CKUW]
+  pre_clean_compound_900: FCQRW
+
+  # --- Processing time (tau, lambda, phi) -----------------------------------
+  # gap between two consecutive batches of the same compound; a per-compound
+  # inter_batch_gap_sec overrides this.
+  default_inter_batch_gap_sec: 0
+  # lambda_ri: load/unload time per batch, per compound and machine. Empty means
+  # no load/unload time is modelled at all.
+  load_unload_sec: {}
+  #   CJKUX: {A: 30, B: 30, C: 30}
+  # Whether that time is charged on every batch or only between batches.
+  load_unload_counts_per_batch: between_batches
+  # phi_ri: fixed time consumed inside one priority regardless of batch count.
+  # The 900/CQR pre-clean and the C post-clean are still applied as surcharges
+  # because core resolves them from the same registry entries.
+  fixed_inside_priority_sec: {}
+
+  # --- Priority size (U) ----------------------------------------------------
+  # Per-compound hard batch caps. A machine-specific entry overrides these.
   max_batches_per_priority:
     BHLVX: 11
-    CIKUX: 20   # latest constraints PDF says 20; source workbook had a 30-batch note
-    DIKUX: 20
+    CIKUX: 20   # Confirmed 20 batches in Final Math Model doc §9.1; source workbook has 30-batch note (overridable in scenario)
+    DIKUX: 20   # Confirmed 20 batches in Final Math Model doc §9.1; source workbook has 30-batch note (overridable in scenario)
     GIKUW: 8
     GILUW: 8
     GJKVW: 8
+  max_batches_per_compound_machine: {}
+  #   CJKUX: {C: 40}
+  # Defaults for compounds with no specific cap.
+  default_max_batches_per_priority: 999999
+  final_default_max_batches_per_priority: 60
+  line_rework_max_batches_per_priority: 30
+  default_min_batches_per_priority: 1
+
+  # --- Eligibility (e) ------------------------------------------------------
+  # The type taxonomy decides which machines a compound type may run on.
+  # Types that never run on A: Final is mixed on B, and the CQR/900/MSL/White
+  # families are not Banbury operations.
+  a_excluded_types: [Final, CQR, "900", MSL, White]
+  # Types that reach B by default; every other type needs b_extra_masters or
+  # b_permissive_master_mode.
+  b_included_types: [Final, CQR, "900", MSL, White]
+  # Types restricted to one machine, overriding every other rule.
+  forced_machines_by_type:
+    Process Rework: [A]
+    CQR: [B]
+    "900": [B]
+  # Individual compounds restricted to one machine.
+  forced_machines_by_compound:
+    BHLVX: [A]
+  # A complete explicit type -> machine map, when the taxonomy above is not the
+  # right way to express the plant's rule.
+  eligible_machines_by_type: {}
+  # Explicit per-compound machine list, overriding every type-derived rule.
+  eligibility_overrides: {}
+
+  # --- Line rework (rho_LR, Q_p^base, L_p) ----------------------------------
+  # The plant text says 30% but the worked example is 20 of 60, so the
+  # denominator is not agreed. 0.30 is a placeholder.
+  line_rework_daily_fraction: 0.30
+  # Line-rework items grouped by parent final, so the cap applies per parent
+  # rather than per requested item. Derivable from line_rework_to_main below.
+  line_rework_items_by_parent: {}
+  #   GHRVW: [ZHRVW]
+
+  # --- Special finals -------------------------------------------------------
   special_final_120min_compounds: [GIKUW, GILUW, GJKVW]
   special_final_min_separation_sec: 7200
+  # The plant wording says the separation is independent of machine adjacency.
+  special_final_separation_ignores_machine: true
 
-  # Eligibility policy: strict interpretation of the latest constraints document.
-  # Set true if the factory confirms that B can routinely make all Masters.
+  # --- Weighing and heavy masters (H, R_prep) -------------------------------
+  # Heavy Masters should not follow one another without a Master-2 job in
+  # between; semi-heavy recipes do not count as that relief. The plant's
+  # constraints sheet and the PDF disagree on whether semi-heavy counts, so the
+  # lists below are placeholders pending a ruling.
+  weighing_heavy_masters: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX]
+  weighing_semi_heavy_masters: [BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
+  # Machines on which the spacing rule applies.
+  heavy_master_machines: [A]
+  # Backward-compatible alias used by the legacy scalar benchmark.
+  avoid_consecutive_on_A: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX, BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
+
+  # --- Calendar and capacity (t_o, kappa, pi) -------------------------------
+  # t_o: a fixed calendar is the only implemented shift-option selection.
+  # The shift tiers themselves live in scenario_template.yaml because they are
+  # priced per run.
+  # pi_mw: cost per second of producing inside a soft outage. UNSET: every
+  # machine_downtime interval is currently hard, and there is no penalty term.
+  soft_downtime_penalty: null
+
+  # --- Replanning -----------------------------------------------------------
+  # Machines participating in the two-hour freeze; null means all of them.
+  freeze_scope_machines: null
+
+  # --- Permissions ----------------------------------------------------------
+  # b_BRW: licence to run rework on B while C has been down. UNSET: QA has not
+  # decided, and the model needs a quantity, not just a flag.
+  rework_on_b_license: null
+  # How long C must be unavailable before that licence would activate.
+  rework_on_b_trigger_sec: 86400
+  # Set true only if the factory confirms that B can routinely make all Masters.
   b_permissive_master_mode: false
   b_extra_masters: [DJKUW, DHSUW]
   c_normal_compounds: [CHSUX, CJKUX, DHSUW, DJKUW]
   c_line_rework_compounds: [AHSUW, AHTUW, ZJKUW, ZJKVW]
-  eligibility_overrides: {}
+  # Compounds C may run only under an explicit emergency licence.
+  emergency_on_c_compounds: [BINVX]
+  # Line-rework compounds B may run only under an explicit emergency licence.
+  emergency_on_b_compounds: []
+
+  # --- Maintenance ----------------------------------------------------------
+  # 14-day bladder cycle confirmed in Final Math Model doc §9.15.
+  bladder_maintenance:
+    cycle_days: 14
+    last_service_day: null
+    single_batch_compounds: []
+
+  # Use on C is technically allowed only as an emergency for these compounds;
+  # it is a soft contamination penalty, never a hard infeasibility.
+  c_contamination_penalty_compounds: [BINVX]
 
   # Missing C times for line rework were not present in the supplied timing table.
   # This fallback is explicit and easy to replace once C-specific times are confirmed.
@@ -37,23 +194,6 @@ rules:
     AHTUW: {C: 180}
     ZJKUW: {C: 180}
     ZJKVW: {C: 180}
-
-  # Soft weighing policy. Heavy Masters should not follow one another without
-  # a Master-2 job in between; semi-heavy recipes do not count as that relief.
-  weighing_heavy_masters: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX]
-  weighing_semi_heavy_masters: [BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
-  # Backward-compatible alias used by the legacy scalar benchmark.
-  avoid_consecutive_on_A: [BHRUX, BHRVX, CHSUX, DIQUX, DIOVX, CJKUX, CIOVX, BHTUX, CIKUX, BINVX, BIRUX, CIQUX]
-
-  # Use on C is technically allowed only as an emergency for these compounds;
-  # it is a soft contamination penalty, never a hard infeasibility.
-  c_contamination_penalty_compounds: [BINVX]
-
-  # C cleanup after AHSUW/AHTUW. No C-specific ZFLAP time was supplied; 180s is explicit fallback.
-  c_zflap_clean_sec: 180
-
-  # Returned-line rework cap
-  line_rework_daily_fraction: 0.30
 
 objective_weights:
   # Lexicographic-like weighted objective: serve demand first, then lateness, then compact/clean schedule.

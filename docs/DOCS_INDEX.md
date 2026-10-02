@@ -1,173 +1,299 @@
-# Documentation Map — current v2.5.0-dev
+# Documentation Map — stable v3 + reviewed v4 + opt-in exact-v6 + target vNext
 
-این فایل entry point مستندات current repository است. وقتی سندها با هم تعارض دارند، از ترتیب authority پایین استفاده کنید.
+این فایل entry point مستندات repository است. قبل از هر ادعا مشخص کنید درباره کدام لایه صحبت می‌کنید:
 
-## Current semantic line
+1. **stable runtime / hierarchical_v3**؛
+2. **reviewed executable runtime / hierarchical_v4 heuristic/search**؛
+3. **opt-in exact-v6 checkpoint runtime**؛
+4. **target vNext formulation** و تصمیم‌های هنوز باز کارخانه.
 
-Current development line:
+## 1. Stable runtime semantic line
 
 ```text
 2.5.0-dev
 objective: hierarchical_v3
 exact operational solver: staged MILP v5
 large soft-due solver: policy-native heuristic/hybrid portfolio
-legacy comparator: MILP v4 / legacy_weighted
+legacy comparator: weighted MILP
 ```
 
-v2.5 علاوه بر hardeningهای قبلی شامل:
+برای رفتار stable، کد v3/v5 و اسناد stable authority دارند.
 
-- continuous merging of touching capacity windows when priced extension is off؛
-- bounded adaptive min/max lot partition before scheduling؛
-- native shared-Final/non-unit-final-equivalent parity؛
-- explicit hierarchical heuristic restart ranking by full v3 policy key؛
-- model-redesign draft and comprehensive issue backlog.
+## 2. Reviewed executable v4 line — 2026-09-25
 
-## مهم‌ترین سندها برای جلسه فعلی
+```text
+objective: hierarchical_v4
+runtime: constructive multi-candidate + local/pair search
+service horizon: separate from planning/look-ahead horizon
+late service ranking: exact continuous shortage area in batch-seconds
+setup: transition-specific inside construction/search + independent validation
+weighing release: pending Heavy Master1 only
+shift labels/modes: reporting metadata separated from effective capacity
+exact continuous proof: not claimed
+```
 
-| سؤال | سند |
-|---|---|
-| Sets / Indices / Parameters / Decision Variables پیشنهادی چیست؟ | `MODEL_FOUNDATION_DRAFT_FA.md` |
-| همه مشکلات مدل/solver/data/docs چیست؟ | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
-| وضعیت عملیاتی فعلی چیست؟ | `OPERATIONS.md` |
-| یک روز واقعی را چطور validate کنیم؟ | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
-| کدام rule از کجا آمده؟ | `SOURCE_TRACEABILITY.md` |
-| چه چیزهایی هنوز ambiguity داده/policy هستند؟ | `DATA_ISSUES.md` |
-| قبل از production چه gateهایی داریم؟ | `DEPLOYMENT_CHECKLIST.md` |
+مرجع اجرایی اصلی:
 
-## Authority order — current semantics
+- `V4_RUNTIME_FA.md`
+- `RECOVERY_OBJECTIVE_V4_FA.md`
+- `../optimizer_v4.py`
+- `../examples/scenario_v4_recovery.yaml`
 
-برای اختلاف semantics از این ترتیب استفاده کنید:
+## 3. Opt-in exact-v6 line
 
-1. `MODEL.md` و current code برای formulation پیاده‌شده؛
-2. `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md` برای v2.5 calendar/lot semantics؛
-3. `OBJECTIVE_POLICY_V22.md` برای objective current؛
-4. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` برای solver/proof semantics؛
-5. `CONFIGURATION.md` و `scenario_template.yaml` برای config contract؛
-6. `VALIDATION.md` برای independent release checks؛
-7. `SOURCE_TRACEABILITY.md` و `DATA_ISSUES.md` برای plant-source uncertainty؛
-8. `DEPLOYMENT_CHECKLIST.md` برای release gates.
+صورت‌بندی مرجع دامنهٔ اجرایی کنونی: [`MODEL_V6_FORMULATION_FA.md`](MODEL_V6_FORMULATION_FA.md). دو سند `MODEL_FOUNDATION_DRAFT_FA.md` و `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` پیش‌نویس‌های تاریخی بحث‌اند؛ گزینه‌های موقت objective در آن‌ها قرارداد اجرای v6 نیستند.
 
-### Draft model redesign
 
-`MODEL_FOUNDATION_DRAFT_FA.md` **proposal است، نه implementation current**. این سند برای جلسه Sets/Indices/Parameters/Decision Variables است و تا approval نباید جای `MODEL.md` را بگیرد.
+v6 دیگر فقط groundwork نیست. یک orchestration عمومی وجود دارد که بلوک‌های joint-Q را از `plant/scenario` می‌سازد و `SolveResult` استاندارد برمی‌گرداند.
+
+فعال‌سازی عمداً صریح است:
+
+```yaml
+objective_mode: hierarchical_v4
+engine: exact_v6
+```
+
+CLI:
+
+```bash
+python optimizer_v4.py \
+  --plant plant.yaml \
+  --scenario examples/scenario_v4_recovery.yaml \
+  --engine exact_v6 \
+  --out outputs/v6
+```
+
+بدون opt-in، exact API هنوز v4 را به MILP v5 هدایت نمی‌کند.
+
+### exact-v6 چه چیزی را یکجا مدل می‌کند؟
+
+- endogenous integer `Q[r,k,m]`؛
+- machine assignment و priority activation؛
+- start/end و availability window؛
+- duration وابسته به lot size؛
+- machine sequence + pairwise setup؛
+- pooled shared material conservation؛
+- lot-level provenance و جلوگیری از double consumption؛
+- material-link aging precedence؛
+- checkpoint service/recovery روی همان endogenous quantity؛
+- staged lexicographic HiGHS solve؛
+- schedule/KPI/`SolveResult` export.
+
+مرجع اصلی:
+
+- `MILP_V6_RUNTIME_FA.md`
+- `MILP_V6_JOINT_Q_SERVICE_BRIDGE_FA.md`
+- `MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md`
+
+### hierarchy اجرایی فعلی v6
+
+1. `total_service_shortage_batches`
+2. `max_shortage_ratio`
+3. `checkpoint_recovery_right_endpoint_batch_seconds`
+4. `heavy_adjacencies`
+5. `sequence_setup_sec`
+6. `makespan_sec`
+
+Machine-sequence block علاوه بر adjacency، `weighing_relief_expr` دقیق‌تری هم می‌سازد: Heavy state را set می‌کند، Master2 reset می‌کند و Heavy بعدی در صورت reset‌نشدن violation می‌گیرد. این artifact تست شده ولی هنوز باید در جای درست hierarchy نهایی v6 وارد شود.
+
+### naming / proof boundary
+
+```text
+checkpoint_exact = true
+continuous_recovery_exact = false
+full_v4_hierarchy_exact = false
+```
+
+`OPTIMAL_CHECKPOINT_LEXICOGRAPHIC_V6` فقط proof stageهای پیاده‌شده‌ی checkpoint formulation است؛ معادل optimality برای integral پیوسته‌ی recovery نیست.
+
+## 4. Target vNext formulation line
+
+```text
+identity: r=(product,stage)
+primary quantity: Q[r,k,m]
+route topology: explicit sparse A^R
+material provenance: actual source -> sink links
+shared inventory: endogenous physical pool
+setup: pairwise transition
+Big-M: bound-derived / pair-specific
+shift: reporting/calendar entity unless mode choice is explicitly delegated
+```
+
+بخش قابل‌توجهی از این target اکنون در exact-v6 executable شده است؛ با این حال resource/WIP کامل و چند policy stage هنوز باز هستند.
+
+## Authority order — stable v3
+
+1. current v3/v5 code؛
+2. `MODEL.md` / `MODEL_FA.md`؛
+3. `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`؛
+4. `OBJECTIVE_POLICY_V22.md`؛
+5. `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md`؛
+6. `CONFIGURATION.md` / `scenario_template.yaml`؛
+7. `VALIDATION.md`.
+
+## Authority order — reviewed v4 heuristic
+
+1. `v4_scenario.py`, `heuristic_v4.py`, `local_search_v4.py`, `swap_search_v4.py`, `v4_runtime.py`, `v4_policy_runtime.py`؛
+2. `V4_RUNTIME_FA.md`؛
+3. `RECOVERY_OBJECTIVE_V4_FA.md`؛
+4. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`.
+
+## Authority order — exact-v6
+
+1. `banbury_aps/milp_v6.py` — orchestration / solve boundary؛
+2. `banbury_aps/joint_quantity_milp.py`؛
+3. `banbury_aps/machine_sequence_milp.py`؛
+4. `banbury_aps/material_flow_milp.py`؛
+5. `banbury_aps/material_provenance_milp.py`؛
+6. `banbury_aps/joint_checkpoint_milp.py`؛
+7. `MILP_V6_RUNTIME_FA.md`؛
+8. `MILP_V6_JOINT_Q_SERVICE_BRIDGE_FA.md`؛
+9. `MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md`؛
+10. tests مربوط به v6.
+
+برای recovery semantic پیوسته، `RECOVERY_OBJECTIVE_V4_FA.md` هنوز reference مستقل است.
+
+## Authority order — target / decisions still open
+
+1. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`؛
+2. `MODEL_FOUNDATION_DRAFT_FA.md`؛
+3. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`؛
+4. `MEETING_FOLLOWUP_2026_09_25_FA.md`؛
+5. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`.
 
 ## Quick navigation
 
 | Topic | Current document |
 |---|---|
-| Implemented model | `MODEL.md`, `MODEL_FA.md` |
-| Proposed next model foundation | `MODEL_FOUNDATION_DRAFT_FA.md` |
+| Stable implemented v3 model | `MODEL.md`, `MODEL_FA.md` |
+| Reviewed continuous-recovery v4 runtime | `V4_RUNTIME_FA.md` |
+| v4 recovery semantics | `RECOVERY_OBJECTIVE_V4_FA.md` |
+| Public exact-v6 runtime | `MILP_V6_RUNTIME_FA.md` |
+| Joint-Q service bridge | `MILP_V6_JOINT_Q_SERVICE_BRIDGE_FA.md` |
+| Checkpoint design/proof naming | `MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md` |
+| Target next-model foundation | `MODEL_FOUNDATION_DRAFT_FA.md` |
+| Target constraints | `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md` |
+| Review/test report | `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md` |
+| Decision sheet | `MODEL_FOUNDATION_DECISION_SHEET_FA.md` |
+| Meeting traceability | `MEETING_FOLLOWUP_2026_09_25_FA.md` |
 | Comprehensive backlog | `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md` |
-| Continuous windows / lot sizing | `CONTINUOUS_WINDOWS_AND_LOT_SIZING.md`, `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md` |
-| Objective | `OBJECTIVE_POLICY_V22.md` |
-| Solver portfolio | `SOLVER_PORTFOLIO_AND_BENCHMARK_PROTOCOL.md` |
-| Architecture | `ARCHITECTURE.md` |
-| Config | `CONFIGURATION.md`, `scenario_template.yaml` |
-| Source traceability | `SOURCE_TRACEABILITY.md` |
-| Data issues | `DATA_ISSUES.md` |
-| Data requirements | `DATA_REQUIREMENTS_FA.md` |
-| Operations | `OPERATIONS.md` |
-| Validation | `VALIDATION.md` |
+| Runtime/capacity benchmark | `RUNTIME_CAPACITY_BENCHMARK_FA.md` |
+| Real-day validation protocol | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
 | Deployment gates | `DEPLOYMENT_CHECKLIST.md` |
-| Real-day protocol | `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md` |
-| Runtime/capacity | `RUNTIME_CAPACITY_BENCHMARK_FA.md` |
-| Benchmarks | `BENCHMARKS.md` |
-| Synthetic suite | `SYNTHETIC_BACKTESTING.md`, `SYNTHETIC_BACKTESTING_FA.md` |
-| Simulator/agent roadmap | `SIMULATOR_AGENT_ROADMAP_FA.md` |
-| Literature | `LITERATURE.md` |
-| Historical v2.2 doc | `OPTIMIZER_V2.md` — explicitly historical/superseded |
+| Data requirements | `DATA_REQUIREMENTS_FA.md` |
+| Data issues | `DATA_ISSUES.md` |
+| Source traceability | `SOURCE_TRACEABILITY.md` |
 | Changelog | `../CHANGELOG.md` |
-| Presentation | `presentations/banbury_aps_mathematical_model.pdf` |
 
-## Current critical caveats
+## Executable v4 code map
 
-- lot sizing هنوز joint scheduling decision نیست؛
-- shared inventory allocation joint optimization نیست؛
-- demand عمدتاً end-of-day است؛
-- running/partial WIP state کامل نیست؛
-- weighing/pallet/QC/operator/raw-material capacities explicit نیستند؛
-- continuous windows با priced extension هنوز nominal boundary caveat دارد؛
-- Heavy/Master-2 scope plant-confirmed نیست؛
-- several plant values remain provisional؛
-- hard due operationally exact-only است؛
-- hybrid time budget hard preemptive deadline نیست؛
-- trusted current full-suite pytest run هنوز ثبت نشده؛
-- current real-factory runtime/history evidence هنوز کامل نیست.
+- `banbury_aps/v4_scenario.py` — horizons, due defaults, weighing release, setup validation؛
+- `banbury_aps/heuristic_v4.py` — setup-aware gap insertion؛
+- `banbury_aps/local_search_v4.py` — relocation/cross-machine reconstruction؛
+- `banbury_aps/swap_search_v4.py` — policy-aware pair swaps؛
+- `banbury_aps/v4_policy_runtime.py` — setup audit + hard sequence validation؛
+- `banbury_aps/objective_policy_v4.py` — service + exact continuous recovery audit؛
+- `banbury_aps/service_accounting.py` — checkpoint-aware Final accounting؛
+- `banbury_aps/v4_reporting.py` — reporting shift mapping؛
+- `banbury_aps/v4_runtime.py` — portfolio/ranking/validation؛
+- `optimizer_v4.py` — heuristic or explicit exact-v6 CLI.
 
-## Resolved items that old docs must not resurrect
+## Exact-v6 code map
 
-این موارد current implementation limitation محسوب نمی‌شوند:
+- `banbury_aps/milp_v6.py` — compose + lexicographic solve + exporter؛
+- `banbury_aps/joint_quantity_milp.py` — Q/X/Y/S/E/window؛
+- `banbury_aps/machine_sequence_milp.py` — path/setup/non-overlap/heavy-state؛
+- `banbury_aps/material_flow_milp.py` — pooled aggregate conservation؛
+- `banbury_aps/material_provenance_milp.py` — physical source allocation + timing؛
+- `banbury_aps/joint_checkpoint_milp.py` — endogenous quantity -> checkpoint service؛
+- `banbury_aps/checkpoint_milp.py` — transitional generated-job checkpoint builder.
 
-- exact hierarchical MILP v5 وجود دارد؛
-- route-safe surplus generation وجود دارد؛
-- shared positive Final inventory native final-equivalent accounting دارد؛
-- non-unit Final-stage coefficient native parity دارد؛
-- explicit hierarchical heuristic restart winner با full v3 key انتخاب می‌شود.
+## Current exact-v6 scope and fail-fast boundary
+
+exact-v6 اکنون joint quantity/timing، fixed-slot replanning، baseline stability، production utility، endogenous shift-extension tier، emergency eligibility و product-specific Final due dates را پوشش می‌دهد.
+
+ورودی مثبت موارد زیر عمداً error می‌دهد، چون قرارداد کامل customer-service/checkpoint آن‌ها هنوز freeze نشده است:
+
+- direct service requirements؛
+- requested line rework service.
+
+همچنین partial consumption درون priority، running WIP کامل و continuous event-time recovery در claim exact-v6 نیستند. مرجع قطعی دامنه `MODEL_V6_FORMULATION_FA.md` و برنامه تکمیل `MODEL_FINALIZATION_WORKPLAN_FA.md` است.
+
+## Test map — review/v4/v6
+
+- `tests/test_model_vnext_contract.py`؛
+- `tests/test_objective_policy_v4.py`؛
+- `tests/test_service_accounting.py`؛
+- `tests/test_v4_runtime.py`؛
+- `tests/test_v4_transition_setup.py`؛
+- `tests/test_heuristic_v4_setup_insertion.py`؛
+- `tests/test_local_search_v4.py`؛
+- `tests/test_swap_search_v4.py`؛
+- `tests/test_v4_api_dispatch.py`؛
+- `tests/test_v4_exact_boundary.py`؛
+- `tests/test_checkpoint_milp.py`؛
+- `tests/test_checkpoint_milp_parity.py`؛
+- `tests/test_joint_quantity_milp.py`؛
+- `tests/test_machine_sequence_milp.py`؛
+- `tests/test_machine_sequence_weighing_state.py`؛
+- `tests/test_material_flow_milp.py`؛
+- `tests/test_material_provenance_milp.py`؛
+- `tests/test_joint_checkpoint_milp.py`؛
+- `tests/test_exact_v6_composed_blocks.py`؛
+- `tests/test_milp_v6_solver.py`.
 
 ## Recommended reading order — جلسه مدل
 
-1. `MODEL_FOUNDATION_DRAFT_FA.md`
-2. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
-3. `MODEL_FA.md`
-4. `CONTINUOUS_WINDOWS_AND_LOT_SIZING_FA.md`
-5. `SOURCE_TRACEABILITY.md`
-6. `DATA_ISSUES.md`
-
-هدف جلسه فعلی فقط freeze کردن زبان پایه مدل است:
-
-```text
-Sets -> Indices -> Parameters -> Decision Variables
-```
-
-بعد از آن:
-
-```text
-Material/flow constraints -> time/calendar constraints -> service constraints
--> objective hierarchy -> solver strategy
-```
+1. `V4_RUNTIME_FA.md`
+2. `MILP_V6_RUNTIME_FA.md`
+3. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`
+4. `RECOVERY_OBJECTIVE_V4_FA.md`
+5. `MODEL_CONSTRAINTS_DRAFT_2026_09_25_FA.md`
+6. `MODEL_FOUNDATION_DRAFT_FA.md`
+7. `MODEL_FOUNDATION_DECISION_SHEET_FA.md`
+8. `MEETING_FOLLOWUP_2026_09_25_FA.md`
+9. `SOURCE_TRACEABILITY.md`
+10. `MODEL_FINALIZATION_WORKPLAN_FA.md`
+11. `DATA_ISSUES.md`
 
 ## Recommended reading order — production reviewer
 
 1. `README.md`
-2. `OPERATIONS.md`
-3. `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md`
-4. `VALIDATION.md`
-5. `DEPLOYMENT_CHECKLIST.md`
-6. `RUNTIME_CAPACITY_BENCHMARK_FA.md`
-7. `DATA_ISSUES.md`
-8. `MODEL_AND_SOLVER_BACKLOG_2026_09_22_FA.md`
+2. `V4_RUNTIME_FA.md`
+3. `MILP_V6_RUNTIME_FA.md`
+4. `OPERATIONS.md`
+5. `REAL_DAY_VALIDATION_AND_SOLVER_PROTOCOL_FA.md`
+6. `VALIDATION.md`
+7. `DEPLOYMENT_CHECKLIST.md`
+8. `RUNTIME_CAPACITY_BENCHMARK_FA.md`
+9. `DATA_ISSUES.md`
+10. `MODEL_REVIEW_AND_TEST_REPORT_2026_09_25_FA.md`
 
-## Benchmark rule
+## Benchmark / proof rule
 
 - frozen legacy fixtures را بی‌صدا rewrite نکنید؛
-- objective scalar بین `legacy_weighted` و `hierarchical_v3` قابل مقایسه مستقیم نیست؛
-- current hierarchical plans با full policy key مقایسه شوند؛
-- exact v5 با per-stage proof ledger گزارش شود؛
-- benchmark باید commit + hardware + scenario + lot policy + continuous-window setting را ثبت کند.
+- v3، v4 heuristic و exact-v6 checkpoint را با یک scalar واحد یکی نکنید؛
+- exact proof باید per-stage ledger داشته باشد؛
+- v4 heuristic نباید `OPTIMAL` claim بدهد؛
+- checkpoint exactness را از continuous-recovery exactness جدا نام‌گذاری کنید؛
+- benchmark باید commit + hardware + scenario + lot policy + calendar را ثبت کند.
 
 ## CI/test reporting rule
 
-Run با:
+Runی که قبل از runner/workflow stepها متوقف می‌شود، pytest execution نیست. وضعیت مشاهده‌شده‌ی branch فعلی همچنان job با `steps=null` است؛ بنابراین نه pass محسوب می‌شود و نه failure کد.
 
-```text
-steps=[]
-runner_id=0
-```
-
-pytest execution نیست. نه pass محسوب می‌شود نه failure کد.
-
-هر test claim باید به trusted executed run و commit مشخص وصل باشد.
+هر test claim باید به executed command یا trusted CI run و commit مشخص وصل باشد.
 
 ## Versioning rule
 
-وقتی model semantics تغییر می‌کند، این‌ها با هم update شوند:
+وقتی model semantics تغییر می‌کند، این‌ها با هم sync شوند:
 
 - code؛
 - tests؛
 - validator/audit؛
-- `scenario_template.yaml` / config docs؛
+- config contract؛
 - model/objective docs؛
 - source traceability/data issues؛
 - changelog؛
-- benchmark matrix اگر workload shape/runtime تغییر می‌کند؛
-- presentation بعد از freeze شدن semantics.
+- benchmark matrix؛
+- presentation بعد از freeze semantics.

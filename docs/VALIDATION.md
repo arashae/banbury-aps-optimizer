@@ -1,4 +1,4 @@
-# Validation Strategy and Acceptance Gates — current v2.5 line
+# Validation Strategy and Acceptance Gates — stable v2.5 and reviewed v4/v6 lines
 
 Validation is separate from optimization. Solver success alone never releases a schedule.
 
@@ -119,7 +119,13 @@ end + age_after <= due
 - machine/start preserved؛
 - configured identity/quantity/end/duration fields consistent.
 
-## 4. Current validator gaps that matter for the redesign
+## 4. Exact-v6 validation boundary
+
+خروجی exact-v6 از job universe تولیدشدهٔ v3 استفاده نمی‌کند؛ زیرا lot و quantity آن endogenously از `Q[r,k,m]` می‌آیند. بنابراین `validate_result(...)` validator مستقل مسیر stable v2.5 است و نباید به‌عنوان audit کامل v6 گزارش شود.
+
+برای exact-v6، این موارد در مدل و regressionهای آن پوشش دارند: quantity/assignment/timing، availability، setup/sequence، material conservation/provenance، aging، Final inventory shared allocation، checkpoint service، extension، stability و fixed slots. پیش از release، یک validator مستقل schedule-level برای v6 باید علاوه بر builder constraints، همین موارد و KPIهای service/recovery را از خروجی بازسازی کند. این مورد `ENG-03` در `MODEL_FINALIZATION_WORKPLAN_FA.md` است.
+
+## 5. Current validator gaps that matter for the redesign
 
 Validator باید همراه مدل جدید توسعه یابد، نه بعد از آن.
 
@@ -133,7 +139,7 @@ Backlog current:
 
 در current model، regeneration identity بعضی lot-size mismatchها را غیرمستقیم می‌گیرد، ولی این جای explicit semantic check را نمی‌گیرد.
 
-## 5. Service/objective audit
+## 6. Service/objective audit
 
 Business service در final-equivalent units audit می‌شود، جدا از raw generated-job batch accounting.
 
@@ -151,7 +157,7 @@ Current canonical path پشتیبانی می‌کند:
 
 آنچه هنوز open است **joint shared inventory allocation** است؛ یعنی stock pool درست یک‌بار credit می‌شود، اما تخصیص آن هنوز optimizer decision مشترک نیست.
 
-## 6. Objective-policy validation
+## 7. Objective-policy validation
 
 برای `hierarchical_v3` باید regressionها این semantics را قفل کنند:
 
@@ -166,7 +172,7 @@ Current canonical path پشتیبانی می‌کند:
 
 ترتیب 13 stage current software contract است، نه لزوماً final plant policy. بعد از freeze sets/variables/constraints باید دوباره با planner review شود.
 
-## 7. Exact proof validation
+## 8. Exact proof validation
 
 MILP v5 برای هر stage proof row ثبت می‌کند.
 
@@ -176,7 +182,7 @@ MILP v5 برای هر stage proof row ثبت می‌کند.
 
 Lower stage نباید بعد از unclosed higher stage به‌عنوان globally optimized گزارش شود.
 
-## 8. Negative tests لازم
+## 9. Negative tests لازم
 
 حداقل caseهای failure/adversarial:
 
@@ -195,7 +201,7 @@ Lower stage نباید بعد از unclosed higher stage به‌عنوان globa
 - demand change across replanning؛
 - non-unit route coefficients.
 
-## 9. Historical/shadow validation
+## 10. Historical/shadow validation
 
 قبل از production use حداقل 4–8 هفته frozen historical snapshots replay شوند.
 
@@ -214,7 +220,7 @@ Lower stage نباید بعد از unclosed higher stage به‌عنوان globa
 
 Global service درصد بالا نباید failure یک محصول را پنهان کند.
 
-## 10. Replanning acceptance
+## 11. Replanning acceptance
 
 در disruption replay:
 
@@ -225,7 +231,7 @@ Global service درصد بالا نباید failure یک محصول را پنه�
 - change report موجود؛
 - running WIP manually reconciled تا وقتی explicit in-progress state پیاده نشده.
 
-## 11. Performance validation
+## 12. Performance validation
 
 روی target hardware ثبت شود:
 
@@ -240,7 +246,7 @@ Global service درصد بالا نباید failure یک محصول را پنه�
 
 Hybrid time limit فعلاً hard preemptive deadline نیست.
 
-## 12. Production release gates
+## 13. Production release gates
 
 Current release candidate فقط وقتی قابل بررسی production است که:
 

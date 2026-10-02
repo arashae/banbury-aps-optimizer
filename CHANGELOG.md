@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.6.0-dev — Reviewed hierarchical_v4 service/recovery runtime (experimental)
+
+- Added a separate executable `hierarchical_v4` runtime while preserving stable `hierarchical_v3` semantics for reproducibility.
+- Separated `service_horizon_sec` from `planning_horizon_sec`; v4 schedules may continue into look-ahead capacity while absent default customer due dates remain anchored at the service horizon.
+- Added checkpoint-aware Final service accounting based on `ready_after_age_sec` / `end + age`, so post-EOD Final output is no longer credited as on-time service in v4.
+- Replaced the initial checkpoint-only late-recovery score with the exact continuous area under the post-service Final-shortage curve in final-equivalent batch-seconds.
+- Added right-endpoint lower and left-endpoint upper checkpoint bounds around the continuous recovery audit to quantify discretization error for a future checkpoint MILP.
+- Tightened production utility: Final output receives v4 surplus credit only when it is actually usable by `H_plan`, not merely physically finished before the planning horizon while aging completes later.
+- Added `objective_policy_v4` ordering: EOD shortage -> EOD shortage fairness -> exact recovery area -> production utility -> tardiness -> operational/stability criteria.
+- Added centralized v4 scenario preparation with strict horizon, release, weighing and setup-matrix validation.
+- Added replanning weighing state (`weighing_pending_compounds`, optional remaining seconds) and apply the release delay only to heavy `Master 1` compounds whose weighing remains incomplete; Master2 is not charged the same lead again.
+- Added optional `rules.setup_sec_by_transition[machine][previous][next]` where an explicit pair is the complete required setup for that transition and missing pairs fall back to the full legacy transition contract, including special B Final/Rework -> Master cleaning.
+- Added native v4 gap insertion using the pairwise transition setup before/after an insertion candidate, plus an independent post-solve transition validator.
+- Added native v4 relocation/cross-machine local search. Every candidate is rebuilt under v4 setup, precedence/aging, release, calendar and frozen-job feasibility and accepted only by the full `hierarchical_v4` key.
+- Added v4 engine semantics: `heuristic` is constructive-only; `hybrid`/`local` add native v4 relocation; `auto` uses relocation when enabled; `matheuristic` and `milp` remain fail-fast until matching v4 repair/exact models exist.
+- Added one shared phase-admission wall budget across constructive candidates and optional v4 local search, with explicit overrun reporting for an admitted atomic phase.
+- Added user-facing shift reporting metadata (`shift_label`, `shift_mode`, reporting interval labels/modes) kept separate from solver-effective capacity windows so management labels survive downtime subtraction/window merging.
+- Added `solve_v4_heuristic` and standalone `optimizer_v4.py`, plus `examples/scenario_v4_recovery.yaml`.
+- Added explicit exact-solver fail-fast for v4 instead of silently routing reviewed v4 semantics through MILP v5, whose service balance is not checkpoint-aware.
+- Added `docs/MILP_V6_CHECKPOINT_RECOVERY_DESIGN_FA.md` describing exact checkpoint-service/recovery proof semantics and continuous-audit discretization bounds.
+- Added executable `banbury_aps/checkpoint_milp.py` Phase-A formulation infrastructure: `complete_by[i,h]`, checkpoint Final shortages, EOD fairness/service expression including direct/rework missing quantities, and right/left checkpoint recovery expressions.
+- Corrected the initial checkpoint-binary reverse implication so `present=1, complete_by=0` enforces `ready >= checkpoint + epsilon`; boundary regressions cover EOD, EOD+1s and aging across EOD.
+- Added checkpoint-MILP versus independent continuous-audit parity regressions.
+- Hardened vNext route construction: reject empty routes, repeated compounds under the current compound-keyed coefficient schema, coefficient keys outside the route, and invalid/nonpositive adjacent conversion ratios.
+- Hardened vNext reporting/recovery helpers: repeated shift labels accumulate overlap, recovery checkpoint shortage must be non-increasing, and invalid arc coefficients fail fast.
+- Added/expanded regressions for vNext contracts, checkpoint service/aging, continuous recovery, setup matrix, native setup insertion, v4 dispatch, v4 local search, exact-boundary fail-fast, scenario validation, shift reporting and an end-to-end late-recovery case.
+- GitHub Actions remains an infrastructure blocker: jobs terminate before runner allocation (`runner_id=0`, `steps=[]`), so no hosted full-suite pass or code-test failure is inferred from those runs.
+
 ## 2.5.0-dev — Continuous capacity windows + adaptive bounded lot sizing + model-foundation audit
 
 - Added a shared cooperative monotonic deadline for hierarchical constructive restarts, relocation, pair-swap and LNS repair. No new atomic candidate/evaluation begins after expiry; an admitted unit finishes and reports any atomic overrun.

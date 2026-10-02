@@ -1,0 +1,83 @@
+# One real production day, built from the plant's own source workbook.
+#
+# Mix times, types and routes come from `plant.yaml`, which
+# `scripts/check_against_plant_workbook.py` verifies against
+# `اطلاعات مورد نیاز مدل_سازی (1).xlsx` (sheet پارامترها) with zero mismatches.
+# The shift pattern follows the workbook's "زمان در دسترس در هر شیفت": 25200 s of
+# regular production per shift, with the one-hour gaps the plant works to.
+# Demand is one representative day of downstream pull at the end of the shift.
+
+# --- Calendar: three 7h shifts, 1h between ---------------------------------
+# 25200 s = 7 h, per the workbook's availability table.
+horizon_sec: 86400
+default_due_sec: 79200        # 22:00, the end of the third shift
+service_horizon_sec: 86400
+planning_horizon_sec: 86400
+
+shifts:
+  A:
+    - {start_sec: 0,      end_sec: 25200}
+    - {start_sec: 28800,  end_sec: 54000}
+    - {start_sec: 57600,  end_sec: 82800}
+  B:
+    - {start_sec: 0,      end_sec: 25200}
+    - {start_sec: 28800,  end_sec: 54000}
+    - {start_sec: 57600,  end_sec: 82800}
+  C:
+    - {start_sec: 0,      end_sec: 25200}
+    - {start_sec: 28800,  end_sec: 54000}
+    - {start_sec: 57600,  end_sec: 82800}
+
+# --- Demand for the day ----------------------------------------------------
+# One representative day of downstream pull at the end of the shift.
+#
+# Sizing is driven by the plant's own two hard limits, not by wishful thinking:
+#
+#   * age_after_sec is 28800 s for 41 of the 60 compounds, and a shift is only
+#     25200 s. So a three-stage route must put one stage in each of the three
+#     shifts: a product supplies at most one lot per stage per day, and the lot
+#     size is bounded by the shift length divided by the mix time.
+#   * GIKUW, GILUW and GJKVW are capped at 8 batches per priority, so those three
+#     cannot exceed 8 batches per day even though the shift would allow more.
+#
+# The total A+B work below is about 30% of the two mixers' combined regular
+# capacity, which leaves room for the shift-extension tiers if a longer day is
+# ever needed.
+demand_by_product:
+  HRU: 24      # tread
+  HSU: 20      # inner liner
+  IKU: 4       # GIKUW is a special final: 8 batches per priority
+  IQU: 15
+  JKU: 20
+
+due_by_product_sec: {}
+
+# Opening stock at the start of the shift, in batches.
+usable_inventory:
+  CHRUX: 2
+  CHSUX: 3
+  CIKUX: 1
+  CIQUX: 2
+  CJKUX: 4
+
+# --- Solver ----------------------------------------------------------------
+engine: auto
+objective_mode: hierarchical_v3
+allow_unmet: true
+solver_time_limit_sec: 120
+heuristic_seed: 1405
+local_search_enabled: true
+
+# Line rework actually returned from the line this day.
+line_rework_requested:
+  ZJKUW: 6
+
+# No shift-extension tiers: this day must fit inside the regular calendar.
+shift_extension_policy:
+  enabled: false
+  selection: fixed_calendar
+
+machine_downtime:
+  A: []
+  B: []
+  C: []

@@ -4,6 +4,13 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Tuple
 
+from .model_parameters import (
+    validate_parameter_contract as _validate_parameter_contract,
+)
+from .model_parameters import (
+    provisional_report as _provisional_report,
+)
+
 
 def _add(
     errors: List[Dict[str, Any]],
@@ -160,6 +167,11 @@ def validate_inputs(
     machines = set(map(str, machine_map))
     compounds = set(map(str, compound_map))
 
+    # The declared parameter contract is validated first so a malformed registry
+    # value is reported under its own key instead of surfacing later as a
+    # confusing failure inside a solver loop.
+    errors.extend(_validate_parameter_contract(plant, scenario))
+
     horizon_value = _finite(scenario.get("horizon_sec", 0))
     horizon = horizon_value if horizon_value is not None else 0.0
     if horizon_value is None or horizon <= 0:
@@ -169,6 +181,22 @@ def validate_inputs(
             "horizon_sec must be a positive finite number",
             value=scenario.get("horizon_sec"),
         )
+
+    # The legacy horizon remains the service/default-due reference for v4 inputs.
+    # Capacity, downtime and frozen work may extend through the look-ahead plan.
+    calendar_horizon = horizon
+    if scenario.get("objective_mode") in {"hierarchical_v4", "lexicographic_v4"}:
+        planning_raw = scenario.get("planning_horizon_sec", horizon)
+        planning = _finite(planning_raw)
+        if planning is None or planning <= 0:
+            _add(
+                errors,
+                "planning_horizon",
+                "planning_horizon_sec must be a positive finite number",
+                value=planning_raw,
+            )
+        else:
+            calendar_horizon = planning
 
     for field in ("default_due_sec", "direct_due_sec"):
         if field in scenario and scenario[field] is not None:
@@ -224,13 +252,15 @@ def validate_inputs(
             detail="freeze_until_sec cannot be negative",
             value=freeze,
         )
-        if freeze_value is not None and horizon > 0 and freeze_value > horizon:
+        if freeze_value is not None and calendar_horizon > 0 and freeze_value > calendar_horizon:
             _add(
                 errors,
                 "freeze_boundary",
-                "freeze_until_sec cannot exceed horizon_sec",
+                ("freeze_until_sec cannot exceed the planning horizon"
+                 if calendar_horizon != horizon else
+                 "freeze_until_sec cannot exceed horizon_sec"),
                 value=freeze,
-                horizon_sec=horizon,
+                horizon_sec=calendar_horizon,
             )
 
     if not machines:
@@ -645,7 +675,7 @@ def validate_inputs(
                     start_sec=start,
                     end_sec=end,
                 )
-            if start < 0 or (horizon > 0 and end > horizon):
+            if start < 0 or (calendar_horizon > 0 and end > calendar_horizon):
                 _add(
                     errors,
                     "shift_horizon",
@@ -654,7 +684,7 @@ def validate_inputs(
                     index=index,
                     start_sec=start,
                     end_sec=end,
-                    horizon_sec=horizon,
+                    horizon_sec=calendar_horizon,
                 )
         previous_end = None
         for start, end, index in sorted(parsed_windows):
@@ -699,7 +729,7 @@ def validate_inputs(
                     start_sec=start,
                     end_sec=end,
                 )
-            if start < 0 or (horizon > 0 and end > horizon):
+            if start < 0 or (calendar_horizon > 0 and end > calendar_horizon):
                 _add(
                     errors,
                     "downtime_horizon",
@@ -708,7 +738,7 @@ def validate_inputs(
                     index=index,
                     start_sec=start,
                     end_sec=end,
-                    horizon_sec=horizon,
+                    horizon_sec=calendar_horizon,
                 )
 
     demand_map = scenario.get("demand_by_product", {}) or {}
@@ -810,7 +840,7 @@ def validate_inputs(
                 value=value,
                 compound=compound,
             )
-            if release is not None and horizon > 0 and release > horizon:
+            if release is not None and calendar_horizon > 0 and release > calendar_horizon:
                 warnings.append(
                     {
                         "rule": "release_after_horizon",
@@ -1017,7 +1047,23 @@ def validate_inputs(
         "errors": errors,
         "warning_count": len(warnings),
         "warnings": warnings,
+        "parameter_provenance": parameter_provenance_summary(plant, scenario),
     }
+
+
+def parameter_provenance_summary(
+    plant: Dict[str, Any], scenario: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Count declared parameters by provenance so a run can report its own gaps."""
+    rows = _provisional_report(plant, scenario)
+    summary: Dict[str, Any] = {"unset": 0, "provisional": 0, "configured": 0}
+    for row in rows:
+        state = str(row.get("state", ""))
+        if state in summary:
+            summary[state] += 1
+        if row.get("configured"):
+            summary["configured"] += 1
+    return summary
 
 
 def assert_valid_inputs(plant: Dict[str, Any], scenario: Dict[str, Any]) -> None:

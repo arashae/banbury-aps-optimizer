@@ -70,6 +70,101 @@ lns_seed: 1405
 allow_emergency_binvx_on_c: false
 allow_emergency_line_rework_on_b: false
 
+# ==========================================================================
+# Per-run model parameters.
+# The companion register in plant.yaml explains the provenance levels. Anything
+# marked "provisional" there is still a placeholder; anything marked "unset" is
+# a real modelling gap. Everything below is a per-run decision and defaults to
+# the plant register.
+# ==========================================================================
+
+# --- Replanning (t_0, tau_freeze, x_base) ----------------------------------
+# Wall-clock offset of the replanning instant inside the horizon.
+replan_time_sec: 0
+# Work committed before this time is not rescheduled. The per-machine scope of
+# the freeze lives in plant.yaml (rules.freeze_scope_machines / scenario
+# freeze_scope) rather than here, because it is a plant policy.
+freeze_until_sec: null
+
+# --- Explicit time bounds (S_i^min, E_i^max) --------------------------------
+# Optional hard per-compound bounds in horizon seconds. A latest end beyond the
+# planning horizon is rejected.
+earliest_start_sec_by_compound: {}
+#   CJKUX: 7200
+latest_end_sec_by_compound: null
+
+# --- Opening inventory as discrete lots (Q_l, d_l) --------------------------
+# UNSET. The scalar usable_inventory map below cannot express a per-lot release
+# time or a per-lot expiry, so the model cannot yet distinguish an aged lot from
+# a fresh one. Populate this to switch the contract over.
+opening_inventory_lots: null
+#   - {compound: GJKUW, quantity: 20, release_sec: 0, expiry_sec: null}
+
+# --- Cleaning state (d_B0, f_A0) --------------------------------------------
+# UNSET. Both are needed to model the contamination state chain; until then the
+# cleaner is charged as a duration surcharge and B always starts clean.
+initial_b_contamination: null
+fcqrw_before_start: null
+
+# --- Emergency and weighing releases ----------------------------------------
+# Weighing lead applied to a heavy Master1 that has not been weighed yet. Only
+# honoured for hierarchical_v4 / lexicographic_v4 objective modes.
+weighing_lead_sec: 7200
+weighing_release_types: ["Master 1"]
+# Compounds still awaiting weighing, and how much of their lead remains.
+weighing_pending_compounds: []
+weighing_remaining_sec_by_compound: {}
+
+# --- Line rework reference quantity (Q_p^base) ------------------------------
+# UNSET. Absent means the cap denominator is the parent's usable inventory plus
+# its planned batches, which is an assumption rather than plant data.
+line_rework_base_by_compound: null
+#   GJKUW: 60
+
+# --- Shift options (t_o, kappa_mo, omega_o) ---------------------------------
+# t_o: a fixed calendar is the only implemented selection mode.
+shift_extension_policy:
+  enabled: false
+  selection: fixed_calendar
+  # Optional capacity-extension policy from the supplied plant note:
+  # 420 regular / 440 overlap / 460 cooperation / 480 overlap+cooperation.
+  # Costs below are RELATIVE PLACEHOLDERS only; keep disabled until operations
+  # confirms the actual economic/operational trade-off between tiers.
+  # Enabled tiers are validated centrally: regular must be {extra=0,cost=0}, extra
+  # sizes must be unique/increasing, and costs nonnegative/nondecreasing.
+  # In exact v5 these tier costs are part of stage 5 of the MILP itself.
+  tiers:
+    - {extra_sec: 0,    cost: 0.0, label: regular_420}
+    - {extra_sec: 1200, cost: 1.0, label: overlap_440}
+    - {extra_sec: 2400, cost: 2.0, label: cooperation_460}
+    - {extra_sec: 3600, cost: 3.0, label: overlap_plus_cooperation_480}
+
+# --- Objective (min_lex, L, nu) ---------------------------------------------
+# The model proposes five lexicographic levels. The engines still run their own
+# 13/14-term orders, so this list is documentation of the target, not yet the
+# order the solver uses. Collapsing the levels is a separate decision.
+objective_levels:
+  - unmet_demand
+  - horizon_shortage
+  - weighted_lateness
+  - shift_option_cost
+  - heavy_master_spacing
+# Explicit stage order per engine and objective policy version.
+objective_stage_order: {}
+# Weight of the weighted-lateness level.
+short_term_weight: 1.0
+# Weight of the heavy-master spacing violation. Zero makes the rule hard.
+spacing_violation_weight: 1.0
+
+# --- Demand and deadlines ---------------------------------------------------
+# The planning horizon may extend past the demand deadline so late demand is
+# still scheduled; a shortage at the end of the horizon is reported separately
+# and is not counted as on-time delivery.
+allow_horizon_beyond_due: true
+# Whether delivery deadlines are feasibility constraints instead of penalties.
+# Only the exact backends implement this natively.
+hard_due_dates: false
+
 # Continuous capacity ------------------------------------------------------------
 # Start times are continuous already. This switch additionally merges touching or
 # overlapping availability intervals after downtime subtraction, so a job may cross
@@ -112,6 +207,10 @@ shift_extension_policy:
 
 # Optional downtime is subtracted from the expanded/effective calendar before solving.
 # Examples: maintenance, breakdown, QC hold, operator unavailability.
+# Every interval is currently HARD. The model also defines a soft outage with a
+# per-second penalty (rules.soft_downtime_penalty), but that term is not built,
+# so a `kind: soft` interval is rejected at validation rather than silently
+# treated as hard.
 machine_downtime:
   A: []
   B: []
@@ -119,6 +218,8 @@ machine_downtime:
 # Example:
 #   B:
 #     - {start_sec: 12000, end_sec: 15000}
+#   C:
+#     - {start_sec: 0, end_sec: 600, kind: soft, penalty_per_sec: 0.5}
 
 # Current scope is DAILY demand, not per-shift demand. A future shift-level demand
 # model can be represented by additional due/checkpoint events without changing the

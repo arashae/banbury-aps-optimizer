@@ -11,6 +11,7 @@ from .core import (
     Job, SolveResult, generate_jobs, eligible_machines, machine_duration,
     transition_setup,
 )
+from .plant_rules import resolved_plant_rules
 
 # -----------------------------
 # Sparse MILP builder
@@ -202,8 +203,9 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
             b.eq(incoming[jidx], 0)
             b.eq(outgoing[jidx], 0)
 
-    sep_special = set(rules.get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"]))
-    sep_sec = int(rules.get("special_final_min_separation_sec", 7200))
+    resolved_rules = resolved_plant_rules(plant)
+    sep_special = set(resolved_rules.special_final_compounds)
+    sep_sec = resolved_rules.special_final_separation_sec
     prec_seen = set()
     for up_id, dn_id in precedence:
         if up_id not in jid or dn_id not in jid:

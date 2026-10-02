@@ -12,3 +12,8 @@ Thumbs.db
 outputs/
 out_*/
 *.log
+
+# Local scratch tooling and vendored binaries (not part of the model source)
+scratch/vendor/
+scratch/model_render/
+scratch/__pycache__/

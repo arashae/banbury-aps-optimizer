@@ -40,6 +40,32 @@ def _rules(report):
     return {item["rule"] for item in report["errors"]}
 
 
+def test_v4_calendar_bounds_use_planning_horizon_before_runtime_preparation():
+    plant, scenario = _base()
+    scenario.update(
+        objective_mode="hierarchical_v4",
+        service_horizon_sec=10000,
+        planning_horizon_sec=12000,
+        freeze_until_sec=11000,
+    )
+    scenario["shifts"]["A"][0]["end_sec"] = 12000
+    scenario["machine_downtime"]["A"] = [[11000, 11500]]
+    assert validate_inputs(plant, scenario)["valid"]
+
+    scenario["shifts"]["A"][0]["end_sec"] = 12001
+    scenario["machine_downtime"]["A"] = [[11000, 12001]]
+    scenario["freeze_until_sec"] = 12001
+    assert {"shift_horizon", "downtime_horizon", "freeze_boundary"} <= _rules(
+        validate_inputs(plant, scenario)
+    )
+
+
+def test_legacy_calendar_still_uses_legacy_horizon():
+    plant, scenario = _base()
+    scenario["shifts"]["A"][0]["end_sec"] = 11000
+    assert "shift_horizon" in _rules(validate_inputs(plant, scenario))
+
+
 def test_route_coefficient_must_reference_a_stage_in_that_route():
     plant, scenario = _base()
     plant = deepcopy(plant)

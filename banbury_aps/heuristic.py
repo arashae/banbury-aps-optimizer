@@ -4,7 +4,7 @@ import random
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .core import Job, SolveResult, generate_jobs, machine_duration, transition_setup
+from .core import Job, SolveResult, generate_jobs, is_route_final_job, machine_duration, transition_setup
 from .preprocess import (
     baseline_job_map,
     effective_shifts,
@@ -19,13 +19,9 @@ from .search_budget import budget_snapshot, deadline_reached, resolve_search_dea
 
 
 def _edge_lag_sec(up: Job, dn: Job, plant: Dict[str, Any]) -> int:
-    rules = plant["rules"]
-    special = set(
-        rules.get("special_final_120min_compounds", ["GIKUW", "GILUW", "GJKVW"])
-    )
-    if up.compound == dn.compound and up.compound in special:
-        return int(rules.get("special_final_min_separation_sec", 7200))
-    return int(up.age_after_sec)
+    from .time_bounds import precedence_lag
+
+    return precedence_lag(up, dn, plant)
 
 
 def _rows_in_shift(
@@ -182,10 +178,7 @@ def _service_critical_indices(
 
     finals_by_product: Dict[str, List[int]] = {}
     for i, job in enumerate(jobs):
-        if (
-            job.source == "route"
-            and int(job.stage_index) == int(job.stage_count) - 1
-        ):
+        if is_route_final_job(job):
             finals_by_product.setdefault(str(job.product), []).append(i)
 
     for product, demand in service_demand.items():

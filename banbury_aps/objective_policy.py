@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from .core import is_route_final_job
 from .service_accounting import (
     allocated_final_inventory_equivalents,
     scheduled_final_equivalents,
@@ -122,6 +123,15 @@ def service_shortage(
         if canonical:
             job = jobs_by_id.get(job_id)
             if job is None:
+                # A direct/rework unscheduled row may arrive from an external
+                # requirement stream without a generated route job. Keep its
+                # customer shortage visible in the audit.
+                product = str(row.get("product", ""))
+                qty = float(_row_qty(row))
+                if product.startswith("DIRECT:") or job_id.startswith("DIRECT__"):
+                    direct_short += qty
+                elif product.startswith("REWORK:") or job_id.startswith("REWORK__"):
+                    rework_short += qty
                 continue
             source = str(getattr(job, "source", ""))
             qty = float(getattr(job, "qty", 0))
@@ -203,9 +213,7 @@ def mark_service_jobs(
         if job is not None:
             source = str(getattr(job, "source", ""))
             if source == "route":
-                is_service = int(getattr(job, "stage_index", 0)) == int(
-                    getattr(job, "stage_count", 1)
-                ) - 1
+                is_service = is_route_final_job(job)
             elif source in {"direct", "line_rework"}:
                 is_service = True
         row["is_service_job"] = is_service
