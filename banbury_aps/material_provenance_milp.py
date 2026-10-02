@@ -24,6 +24,7 @@ class ProducedMaterialLot:
     end_var: int
     latest_end_sec: float
     age_after_sec: float = 0.0
+    max_age_after_sec: float | None = None
     pool_key: str | None = None
 
 
@@ -33,6 +34,7 @@ class InventoryMaterialLot:
     compound: str
     quantity: float | None = None
     ready_sec: float = 0.0
+    expiry_sec: float | None = None
     pool_key: str | None = None
     quantity_var: int | None = None
     quantity_ub: float | None = None
@@ -261,6 +263,21 @@ def add_material_provenance_model(
                 },
                 float(source.age_after_sec) - big_m,
             )
+            if source.max_age_after_sec is not None:
+                max_age = _finite_nonnegative(
+                    source.max_age_after_sec,
+                    f"produced_lots[{source_id!r}].max_age_after_sec",
+                )
+                if max_age > 0:
+                    big_m_max = max(1.0, float(source.latest_end_sec) + max_age)
+                    builder.le(
+                        {
+                            sink.start_var: 1.0,
+                            source.end_var: -1.0,
+                            link: big_m_max,
+                        },
+                        max_age + big_m_max,
+                    )
 
         for source_id, source in inventory_lots.items():
             source_pool = _normalized_pool(source.compound, source.pool_key)
@@ -296,6 +313,20 @@ def add_material_provenance_model(
                 {sink.start_var: 1.0, link: -big_m},
                 ready - big_m,
             )
+            if source.expiry_sec is not None:
+                expiry = _finite_nonnegative(
+                    source.expiry_sec,
+                    f"inventory_lots[{source_id!r}].expiry_sec",
+                )
+                if expiry > 0:
+                    big_m_exp = max(1.0, expiry)
+                    builder.le(
+                        {
+                            sink.start_var: 1.0,
+                            link: big_m_exp,
+                        },
+                        expiry + big_m_exp,
+                    )
 
         if eligible_positive_capacity == 0 and required_ub > 1e-12:
             raise ValueError(

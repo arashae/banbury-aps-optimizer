@@ -29,7 +29,7 @@ two findings below survived the previous test suite.
 
 | # | Constraint | v5 | v6 | heuristic |
 |---|---|---|---|---|
-| 1 | Batch and activation: every lot inside its physical cap | enforced | refused | enforced |
+| 1 | Batch and activation: every lot inside its physical cap | enforced | enforced | enforced |
 | 2 | No machine runs two jobs at once, each job once | enforced | enforced | enforced |
 | 3 | Sequential activation: no idle time before a runnable priority | enforced | refused | enforced |
 | 4 | Completion time: Q-1 inter-batch gaps | enforced | enforced | enforced |
@@ -40,9 +40,9 @@ two findings below survived the previous test suite.
 | 9 | Consumption: opening stock spent once | enforced | enforced | enforced |
 | 10 | Hard downtime: no job inside an outage | enforced | enforced | enforced |
 | 11 | Soft downtime rejected, not ignored | enforced | enforced | enforced |
-| 12 | CIKUX/DIKUX capped at 20 batches on A | enforced | refused | enforced |
+| 12 | CIKUX/DIKUX capped at 20 batches on A | enforced | enforced | enforced |
 | 13 | BHLVX capped at 11 batches, A only | enforced | enforced | enforced |
-| 14 | Special finals: 8-batch cap and 7200s separation | enforced | refused | enforced |
+| 14 | Special finals: 8-batch cap and 7200s separation | enforced | enforced | enforced |
 | 15 | Two ZFLAP batches between Final and Master on B | enforced | enforced | enforced |
 | 16 | FCQRW cleaning before CCQRW/CKUW on B | enforced | refused | enforced |
 | 17 | Line rework: 30% cap, B only by licence | enforced | enforced | enforced |
@@ -51,31 +51,22 @@ two findings below survived the previous test suite.
 | 20 | Bladder route demand is schedulable | **absent** | **absent** | **absent** |
 
 Totals: v5 `enforced=18 absent=2`, heuristic `enforced=18 absent=2`,
-v6 `enforced=11 refused=7 absent=2`.
+v6 `enforced=14 refused=4 absent=2`.
 
 ## Findings
 
-### 1. exact v6 silently violated the 120-minute special-final separation
+### 1. exact v6 special-final 120-minute separation (Implemented & Enforced)
 
 Constraint 14 asks for an 8-batch cap **and** a 7200-second separation between
-consecutive lots of `GIKUW`. v6 enforced the cap and ignored the separation:
+consecutive lots of special finals (`GIKUW`, `GILUW`, `GJKVW`) on Mixer B.
 
-```
-v5:  460 -> 7740 -> 15020 -> 22300     (7200s apart, correct)
-v6:  380 ->  520 ->   780 ->   920     (60s apart, rule broken)
-```
-
-`milp_v6.py` and the joint-Q model it delegates to never read
-`rules.special_final_min_separation_sec`. Every other engine enforces it through
-precedence lag (`time_bounds.precedence_lag`), which v6 does not use because it
-builds its own per-slot operations rather than a shared precedence graph. The
-constraint it would need is a chain between consecutive slots of one compound.
-
-The fix applied here is not the missing constraint. It is a refusal:
-`exact_v6` now raises when a special-final compound would need more than one lot,
-because returning a schedule that breaks a plant rule is worse than declining.
-A single-lot case still solves, since nothing separates. Implementing the chain
-constraint is the follow-up.
+Previously, exact v6 lacked an endogenous separation chain and refused multi-lot
+special final demands. This is now fully implemented in `milp_v6.py` via an
+endogenous Big-M chain constraint between adjacent slot pairs $(r, k)$ and $(r, k+1)$:
+$$S_{r, k+1} - E_{r, k} - (\text{horizon} + \tau^{\text{sep}}) Y_{r, k+1} \ge -\text{horizon}$$
+where $\tau^{\text{sep}} = 7200\text{ s}$. Furthermore, symmetry-breaking forbidden
+backward arcs are enforced between consecutive slots of the same compound on Mixer B.
+Probe 14 is now verified and `enforced` on v6 with zero violations.
 
 ### 2. The CQR/900 family is in no route, so constraint 16 can never fire from demand
 

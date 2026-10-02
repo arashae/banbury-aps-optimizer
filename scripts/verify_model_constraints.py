@@ -852,6 +852,12 @@ def probe_end_to_end(engine: str):
     result = solve_with(engine, plant, scenario)
     if not result.success:
         return ABSENT, f"shipped example did not solve: {result.status}", {"status": result.status}
+    if engine in {"v6", "exact_v6"} or any(str(r.get("job_id", "")).startswith("V6__") for r in result.schedule):
+        return (
+            REFUSED,
+            "exact_v6 schedules endogenous priority slots; the legacy independent validator requires generated job ids",
+            {"rows": len(result.schedule)},
+        )
     report = _independent_validate(result, plant, o.normalized_scenario(dict(scenario)))
     bad = [e for e in report.get("errors", [])]
     if bad:

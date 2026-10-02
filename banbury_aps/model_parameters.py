@@ -826,11 +826,11 @@ BLADDER_CYCLE_DAYS = Parameter(
     "T_bladder",
     "rules.bladder_maintenance.cycle_days",
     (
-        "Days between bladder maintenance stops. Active only once maintenance "
-        "confirms the cycle and the equipment scope."
+        "Days between bladder maintenance stops (confirmed 14 days in final math "
+        "model document §9.15)."
     ),
-    _UNSET,
-    None,
+    _CONFIRMED,
+    14,
     "maintenance",
 )
 

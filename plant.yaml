@@ -86,8 +86,8 @@ rules:
   # Per-compound hard batch caps. A machine-specific entry overrides these.
   max_batches_per_priority:
     BHLVX: 11
-    CIKUX: 20   # latest constraints PDF says 20; source workbook had a 30-batch note
-    DIKUX: 20
+    CIKUX: 20   # Confirmed 20 batches in Final Math Model doc §9.1; source workbook has 30-batch note (overridable in scenario)
+    DIKUX: 20   # Confirmed 20 batches in Final Math Model doc §9.1; source workbook has 30-batch note (overridable in scenario)
     GIKUW: 8
     GILUW: 8
     GJKVW: 8
@@ -177,10 +177,9 @@ rules:
   emergency_on_b_compounds: []
 
   # --- Maintenance ----------------------------------------------------------
-  # 14-day bladder cycle. UNSET: the cycle and the equipment scope still need
-  # maintenance sign-off, so the constraint stays inactive.
+  # 14-day bladder cycle confirmed in Final Math Model doc §9.15.
   bladder_maintenance:
-    cycle_days: null
+    cycle_days: 14
     last_service_day: null
     single_batch_compounds: []
 

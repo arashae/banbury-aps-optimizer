@@ -451,3 +451,52 @@ def test_exact_v6_preserves_eod_shortage_and_recovers_three_stage_route_after_eo
     assert final["start_sec"] >= m2["ready_after_age_sec"] - 1e-7
     assert final["ready_after_age_sec"] == pytest.approx(86988.0)
     assert final["tardiness_sec"] == pytest.approx(588.0)
+
+
+def test_v6_special_final_120m_separation():
+    """exact v6 enforces the 8-batch cap and the 7200s separation between consecutive lots."""
+    from scripts.verify_model_constraints import tiny_plant, tiny_scenario
+
+    plant = tiny_plant()
+    scenario = tiny_scenario(demand_by_product={"IKU": 12})
+    scenario["engine"] = "exact_v6"
+    scenario["objective_mode"] = "hierarchical_v4"
+
+    result = solve(plant, scenario)
+    assert result.success
+    gikuw = [r for r in result.schedule if r["compound"] == "GIKUW"]
+    assert len(gikuw) == 2
+    assert all(r["qty_batches"] <= 8 for r in gikuw)
+    gap = gikuw[1]["start_sec"] - gikuw[0]["end_sec"]
+    assert gap >= 7200 - 1e-6
+
+
+def test_v6_max_aging_constraint():
+    """exact v6 enforces upper bound on aging (material expiry delay)."""
+    from scripts.verify_model_constraints import tiny_plant, tiny_scenario
+
+    plant = tiny_plant()
+    plant["compounds"]["CIKUX"]["age_after_sec"] = 100
+    plant["compounds"]["CIKUX"]["max_age_after_sec"] = 500
+
+    scenario = tiny_scenario(demand_by_product={"IKU": 5})
+    scenario["engine"] = "exact_v6"
+    scenario["objective_mode"] = "hierarchical_v4"
+    scenario["fixed_jobs"] = {
+        "fixed_dikux": {
+            "compound": "DIKUX",
+            "operation_id": "IKU::S2::DIKUX",
+            "slot_index": 0,
+            "start_sec": 1000,
+        }
+    }
+
+    result = solve(plant, scenario)
+    assert result.success
+    cikux = next(r for r in result.schedule if r["compound"] == "CIKUX")
+    dikux = next(r for r in result.schedule if r["compound"] == "DIKUX")
+
+    wait_time = dikux["start_sec"] - cikux["end_sec"]
+    assert wait_time >= 100 - 1e-6
+    assert wait_time <= 500 + 1e-6
+    assert cikux["end_sec"] >= 500 - 1e-6

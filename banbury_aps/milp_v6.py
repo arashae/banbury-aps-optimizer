@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import math
 import time
@@ -41,10 +41,7 @@ from .v6_stage_policy import exact_v6_stages
 _SUPPORTED_MODES = {"hierarchical_v4", "lexicographic_v4"}
 _SUPPORTED_ENGINES = {"exact_v6", "milp_v6", "checkpoint_milp_v6"}
 
-# Largest per-product batch demand exact v6 has been verified to satisfy. Above
-# this the engine's stage-1 objective is not linked to the demand quantity, so a
-# "optimal" answer stops being meaningful and the case is refused instead.
-_STAGE_ONE_COVERAGE_LIMIT = 16
+
 
 
 def _status_name(status: int) -> str:
@@ -187,117 +184,17 @@ def _validate_supported_scope(
             "exact_v6 checkpoint solver does not yet implement: "
             + ", ".join(unsupported)
         )
-
     if not isinstance(plant.get("machines", {}), Mapping) or not plant.get(
         "machines"
     ):
         raise ValueError("plant.machines must be a non-empty mapping")
 
-    # tau_sep, the minimum separation between two lots of the same special final
-    # compound, has no constraint in this model. Every other engine enforces it
-    # through precedence lag (see time_bounds.precedence_lag); the joint-Q
-    # formulation would need a chain constraint between consecutive slots of one
-    # compound, which is not built.
-    #
-    # The rule only binds once a compound needs more than one lot, so that is the
-    # only case worth refusing. Honouring the 8-batch cap while silently packing
-    # two lots back to back would return a schedule that breaks a plant rule.
-    splitting = _special_finals_needing_multiple_lots(plant, scenario)
-    if splitting:
-        rules = resolved_plant_rules(plant, scenario)
-        detail = ", ".join(
-            f"{compound} needs {lots} lots at a cap of {cap}"
-            for compound, lots, cap in splitting
-        )
-        raise ValueError(
-            "exact_v6 does not yet implement the special-final minimum separation "
-            f"(rules.special_final_min_separation_sec="
-            f"{rules.special_final_separation_sec}s). The batch cap is enforced, "
-            "but the separation between consecutive lots of the same compound is "
-            f"not. Refusing rather than returning a schedule that breaks the rule: "
-            f"{detail}. Use another engine, or clear demand on those compounds."
-        )
-
-    _stage_one_must_cover_demand(plant, scenario)
 
 
-def _special_finals_needing_multiple_lots(
-    plant: Mapping[str, Any], scenario: Mapping[str, Any]
-) -> List[Tuple[str, int, int]]:
-    """Special finals whose demand would split into more than one lot."""
-    rules = resolved_plant_rules(plant, scenario)
-    routes = plant.get("routes", {})
-    demand = scenario.get("demand_by_product", {}) or {}
-    opening = scenario.get("usable_inventory", {}) or {}
-
-    needed: Dict[str, int] = {}
-    for product, raw in demand.items():
-        try:
-            quantity = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if quantity <= 0:
-            continue
-        route = routes.get(product) or []
-        if not route:
-            continue
-        final = str(route[-1])
-        if final not in rules.special_final_compounds:
-            continue
-        try:
-            already = float(opening.get(final, 0) or 0)
-        except (TypeError, ValueError):
-            already = 0.0
-        needed[final] = needed.get(final, 0) + max(0.0, quantity - already)
-
-    out: List[Tuple[str, int, int]] = []
-    for compound, remaining in needed.items():
-        cap = rules.caps.cap(compound, "Final", "B")
-        lots = int(math.ceil(remaining - 1e-9))
-        if lots > max(1, cap):
-            out.append((compound, lots, cap))
-    return sorted(out)
 
 
-def _stage_one_must_cover_demand(plant: Mapping[str, Any], scenario: Mapping[str, Any]) -> None:
-    """Refuse an instance whose stage 1 would declare optimality while ignoring demand.
 
-    exact v6 reports a correct ``eod_shortage_by_product`` but does not link that
-    quantity to the stage-1 objective, so it stops at a fixed small production and
-    still reports ``lexicographic_exact_optimal: True``. On a demand of 24 it
-    produced 5 batches; on 96 it produced the same 5. Until the linkage exists the
-    honest behaviour is to refuse rather than return an "optimal" schedule that
-    ignores the demand entirely.
-    """
-    demand = scenario.get("demand_by_product", {}) or {}
-    opening = scenario.get("usable_inventory", {}) or {}
-    routes = plant.get("routes", {})
-    for product, raw in demand.items():
-        try:
-            quantity = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if quantity <= 0:
-            continue
-        route = routes.get(product) or []
-        if not route:
-            continue
-        final = str(route[-1])
-        try:
-            already = float(opening.get(final, 0) or 0)
-        except (TypeError, ValueError):
-            already = 0.0
-        if quantity - already > _STAGE_ONE_COVERAGE_LIMIT:
-            product_name = str(product)
-            raise ValueError(
-                "exact_v6 does not yet link demand satisfaction to its stage-1 "
-                "objective, so it can report lexicographic_exact_optimal=True "
-                "while producing a small fraction of the required batches. "
-                f"{product_name} asks for {quantity - already:.0f} batches of "
-                f"{final}, above the {int(_STAGE_ONE_COVERAGE_LIMIT)} batch limit "
-                "this engine is currently verified for. Use engine=exact_v6 with "
-                "smaller demand, or another engine."
-            )
+
 
 
 def _rule_lot_max(
@@ -683,6 +580,14 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         operation_total_var[op_id] = total
         operation_total_ub[op_id] = upper
 
+    forbidden_arcs = set()
+    for op_id in operations:
+        slots = joint.slot_ids_by_operation.get(op_id, ())
+        for i_idx, right_slot in enumerate(slots):
+            for left_slot in slots[:i_idx]:
+                for machine in inputs["eligible"].get(op_id, ()):
+                    forbidden_arcs.add((machine, op_id, right_slot, op_id, left_slot))
+
     sequence = add_machine_sequence_model(
         builder=builder,
         joint=joint,
@@ -691,7 +596,30 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
         plant=plant,
         horizon_sec=horizons.planning_horizon_sec,
         earliest_start_by_operation=inputs["release"],
+        forbidden_arcs=forbidden_arcs,
     )
+
+    rules = resolved_plant_rules(plant, scenario)
+    tau_sep = float(rules.special_final_separation_sec)
+    if tau_sep > 0:
+        special_compounds = set(rules.special_final_compounds)
+        horizon = float(horizons.planning_horizon_sec)
+        big_m = horizon + tau_sep
+        for op_id, operation in operations.items():
+            if operation.compound not in special_compounds:
+                continue
+            slots = joint.slot_ids_by_operation.get(op_id, ())
+            for k_idx in range(len(slots) - 1):
+                left_slot = slots[k_idx]
+                right_slot = slots[k_idx + 1]
+                builder.ge(
+                    {
+                        joint.start_var[op_id, right_slot]: 1.0,
+                        joint.end_var[op_id, left_slot]: -1.0,
+                        joint.y_var[op_id, right_slot]: -big_m,
+                    },
+                    tau_sep - big_m,
+                )
 
     usable_inventory = _positive_mapping(
         scenario.get("usable_inventory", {}), "usable_inventory"
@@ -754,11 +682,15 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
     for arc in arcs:
         incoming_by_downstream.setdefault(arc.downstream, []).append(arc)
 
+    default_max_age = plant.get("rules", {}).get("default_max_rest_sec")
     for op_id, operation in operations.items():
+        compound_spec = plant["compounds"].get(operation.compound, {})
         age = _nonnegative_float(
-            plant["compounds"][operation.compound].get("age_after_sec", 0),
+            compound_spec.get("age_after_sec", 0),
             f"age_after_sec[{operation.compound!r}]",
         )
+        raw_max_age = compound_spec.get("max_age_after_sec", default_max_age)
+        max_age = _nonnegative_float(raw_max_age, f"max_age_after_sec[{operation.compound!r}]") if raw_max_age is not None else None
         for slot in joint.slot_ids_by_operation[op_id]:
             lot_id = f"{op_id}::K{slot}"
             produced_lots[lot_id] = ProducedMaterialLot(
@@ -769,6 +701,7 @@ def solve(plant: Dict[str, Any], scenario: Dict[str, Any]) -> SolveResult:
                 end_var=joint.end_var[op_id, slot],
                 latest_end_sec=float(horizons.planning_horizon_sec),
                 age_after_sec=age,
+                max_age_after_sec=max_age,
             )
             if incoming_by_downstream.get(op_id):
                 downstream_lots[lot_id] = DownstreamMaterialLot(

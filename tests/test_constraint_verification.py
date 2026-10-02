@@ -104,24 +104,22 @@ def test_complete_engines_enforce_or_reach_every_constraint(engine, number):
     )
 
 
-def test_special_final_separation_is_not_implemented_by_exact_v6():
-    """exact v6 must refuse a multi-lot special final rather than pack the lots.
-
-    Without this constraint v6 returned four GIKUW lots 140 seconds apart, which
-    breaks the plant's 120-minute separation rule while still honouring the
-    8-batch cap.
-    """
+def test_special_final_separation_is_enforced_by_exact_v6():
+    """exact v6 enforces the 8-batch cap and the 120-minute separation between lots."""
     from verify_model_constraints import solve_with, tiny_plant, tiny_scenario
 
     plant = tiny_plant()
-    scenario = tiny_scenario(demand_by_product={"IKU": 30})
+    scenario = tiny_scenario(demand_by_product={"IKU": 12})
     scenario["engine"] = "exact_v6"
     scenario["objective_mode"] = "hierarchical_v4"
-    with pytest.raises(ValueError) as excinfo:
-        solve_with("v6", plant, scenario)
-    message = str(excinfo.value)
-    assert "special-final minimum separation" in message
-    assert "7200" in message
+    result = solve_with("v6", plant, scenario)
+    assert result.success
+    lots = [r for r in result.schedule if r["compound"] == "GIKUW"]
+    assert len(lots) >= 2
+    assert all(r["qty_batches"] <= 8 for r in lots)
+    for left, right in zip(lots, lots[1:]):
+        gap = float(right["start_sec"]) - float(left["end_sec"])
+        assert gap >= 7200 - 1e-6
 
     # A single lot needs no separation, so the same engine must still accept it.
     single = tiny_scenario(demand_by_product={"IKU": 4})
