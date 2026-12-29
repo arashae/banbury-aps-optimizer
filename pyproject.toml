@@ -1,0 +1,14 @@
+[project]
+name = "banbury-aps-optimizer"
+version = "1.0.0"
+description = "Parametric advanced planning and scheduling engine for Banbury compound mixing"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.13",
+  "PyYAML>=6.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

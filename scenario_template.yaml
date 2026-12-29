@@ -1,0 +1,222 @@
+# Copy this file and edit only scenario values.
+horizon_sec: 86400
+default_due_sec: 86400
+allow_unmet: true
+engine: auto
+
+# Operational objective policy ---------------------------------------------------
+# hierarchical_v3 is a strict lexicographic comparison:
+# 1) service shortage, 2) worst normalized shortage, 3) production utility,
+# 4) tardiness, 5) shift-extension cost, 6) emergency assignment,
+# 7) C contamination, 8) weighing-relief violation, 9) heavy adjacency,
+# 10) baseline machine changes, 11) baseline start deviation,
+# 12) sequence setup, 13) makespan.
+# A later term can never buy a worse earlier term.
+objective_mode: hierarchical_v3
+hierarchical_candidate_runs: 10
+hierarchical_restarts_per_candidate: 8
+
+# Auto solver portfolio -----------------------------------------------------------
+# Small/medium hierarchical cases use staged exact HiGHS MILP v5. Legacy weighted
+# cases remain on frozen MILP v4. Larger cases use the hierarchical hybrid.
+exact_job_threshold: 40
+exact_arc_threshold: 1800
+solver_time_limit_sec: 120
+
+# Legacy v4 MIP gap only.
+mip_rel_gap: 0.02
+
+# Exact-v5 proof contract. Strict mode is the default: with
+# allow_approximate_lexicographic_proof=false, lexicographic_mip_rel_gap must be 0
+# and a loose proof gap is rejected rather than silently weakening an exact claim.
+# To deliberately permit approximate stage closure, set the opt-in to true and set
+# the requested/proof gaps explicitly (or omit proof_gap to reuse requested gap).
+lexicographic_mip_rel_gap: 0.0
+lexicographic_proof_gap: 1.0e-9
+lexicographic_fix_tolerance: 1.0e-7
+allow_approximate_lexicographic_proof: false
+
+# Deprecated compatibility switch from pre-v5 releases; retained so old scenario
+# files remain readable. Auto mode no longer needs objective mismatch permission.
+allow_legacy_exact_for_hierarchical: false
+
+heuristic_restarts: 100
+heuristic_lookahead_sec: 3600
+heuristic_seed: 1405
+
+# Large-instance post-optimization. In hierarchical mode, relocation, cross-machine
+# moves and pair swaps are selected directly by the v3 lexicographic key. Every
+# candidate is reconstructed against precedence, aging, setup, downtime, release
+# times and frozen jobs before it can be accepted.
+local_search_enabled: true
+local_search_radius: 10
+local_search_passes: 12
+local_search_cross_machine: true
+pair_swap_enabled: true
+pair_swap_passes: 3
+# 0 = consider all distances on the same machine; positive value limits distance.
+pair_swap_max_distance: 0
+
+# Large-neighborhood search (LNS): remove a related small set of movable jobs,
+# keep every other row fixed, then repair it with the same downtime-normalized,
+# calendar/aging-aware gap-insertion state. It never accepts a worse hierarchical
+# policy key. Keep false for immediate replanning; enable explicitly for a larger
+# improvement budget and benchmark it against hierarchical_base.
+lns_enabled: false
+lns_iterations: 12
+lns_destroy_fraction: 0.20
+lns_seed: 1405
+
+allow_emergency_ms06_on_c: false
+allow_emergency_line_rework_on_b: false
+
+# Continuous capacity ------------------------------------------------------------
+# Start times are continuous already. This switch additionally merges touching or
+# overlapping availability intervals after downtime subtraction, so a job may cross
+# a bookkeeping boundary when there is physically no capacity gap. Positive gaps
+# and downtime remain hard unavailable intervals. When priced shift-extension tiers
+# are enabled, nominal boundaries are preserved for exact tier accounting.
+continuous_capacity_windows: true
+
+# Three regular 420-minute production windows/day; intervals are seconds from
+# horizon start. The one-hour gap to the next 8h shift is where optional
+# 440/460/480-minute extension tiers can fit.
+shifts:
+  A:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+  B:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+  C:
+    - {start_sec: 0, end_sec: 25200}
+    - {start_sec: 28800, end_sec: 54000}
+    - {start_sec: 57600, end_sec: 82800}
+
+# Optional capacity-extension policy from the supplied plant note:
+# 420 regular / 440 overlap / 460 cooperation / 480 overlap+cooperation.
+# Costs below are RELATIVE PLACEHOLDERS only; keep disabled until operations
+# confirms the actual economic/operational trade-off between tiers.
+# Enabled tiers are validated centrally: regular must be {extra=0,cost=0}, extra
+# sizes must be unique/increasing, and costs nonnegative/nondecreasing.
+# In exact v5 these tier costs are part of stage 5 of the MILP itself.
+shift_extension_policy:
+  enabled: false
+  tiers:
+    - {extra_sec: 0,    cost: 0.0, label: regular_420}
+    - {extra_sec: 1200, cost: 1.0, label: overlap_440}
+    - {extra_sec: 2400, cost: 2.0, label: cooperation_460}
+    - {extra_sec: 3600, cost: 3.0, label: overlap_plus_cooperation_480}
+
+# Optional downtime is subtracted from the expanded/effective calendar before solving.
+# Examples: maintenance, breakdown, QC hold, operator unavailability.
+machine_downtime:
+  A: []
+  B: []
+  C: []
+# Example:
+#   B:
+#     - {start_sec: 12000, end_sec: 15000}
+
+# Current scope is DAILY demand, not per-shift demand. A future shift-level demand
+# model can be represented by additional due/checkpoint events without changing the
+# route/aging structure.
+demand_by_product:
+  RT01: 0
+  RT02: 0
+  RT03: 0
+  RT04: 0
+  RT05: 0
+  RT06: 0
+  RT07: 0
+  RT08: 0
+  RT09: 0
+  RT10: 0
+  RT11: 0
+  RT12: 0
+  RT13: 0
+
+# Optional dispatch/business priority used when multiple product routes compete for
+# the same usable intermediate inventory (for example MS01 shared by RT04/RT06/RT11).
+# Larger number = higher priority. Ties use earlier due date, then original order.
+product_priority: {}
+# Example: {RT04: 100, RT06: 50, RT11: 10}
+
+# Only aged/usable inventory, not isolated, unapproved or expired stock.
+usable_inventory: {}
+# Example: {FIN12: 20, M208: 30, M108: 40}
+
+due_by_product_sec: {}
+# Example: {RT12: 50000}
+
+# Production utility / route-safe surplus ----------------------------------------
+# Optional capacity-filling production. When enabled, the production target expands
+# into complete Master->Final routes; it never creates Final-only surplus.
+# IMPORTANT CONTRACT:
+# - allow_unmet must remain true so surplus lots stay optional;
+# - max_production_multiplier>=1 defines the default hard cap ceil(demand*multiplier);
+# - max_production_by_product overrides that cap per product and may not be < demand;
+# - target_surplus_by_product is a utility-band target INSIDE the cap; it does not
+#   enlarge the cap and must be <= max_production-demand;
+# - positive zero-demand stock building is intentionally unsupported for now;
+# - surplus_to_target_value >= surplus_beyond_target_value >= 0.
+# Exact v5 maximizes utility only after shortage and fairness are fixed.
+production_utility_policy:
+  enabled: false
+  max_production_multiplier: 1.50
+  max_production_by_product: {}
+  target_surplus_by_product: {}
+  surplus_to_target_value: 0.25
+  surplus_beyond_target_value: 0.05
+
+# Material/weighing readiness abstraction.
+release_by_compound_sec: {}
+# Example: {M108: 7200}
+blocked_compounds: []
+
+# Adaptive job / priority sizing -------------------------------------------------
+# Existing plant maximums remain hard upper bounds. The model chooses an exact
+# integer partition inside [min,max], first minimizing the number of jobs and then
+# front-loading larger jobs while reserving the minimum for every remaining job.
+# Defaults below are backward-compatible because min=1 and max=null means "use the
+# existing compound/calendar maximum". Configure real plant minima only after they
+# are confirmed by operations.
+lot_sizing_policy:
+  enabled: true
+  default_min_batches_per_job: 1
+  default_max_batches_per_job: null
+  by_compound: {}
+# Example:
+# lot_sizing_policy:
+#   enabled: true
+#   default_min_batches_per_job: 3
+#   default_max_batches_per_job: 15
+#   by_compound:
+#     FIN03: {min_batches_per_job: 4, max_batches_per_job: 10}
+#     FIN04: {min_batches_per_job: 3, max_batches_per_job: 15}
+
+direct_requirements: {}
+direct_due_sec: 86400
+line_rework_requested: {}
+main_compound_planned_batches: {}
+
+# Explicit hard fixes. For heuristic replanning, provide both machine and start_sec.
+fixed_jobs: {}
+# Example:
+# fixed_jobs:
+#   "RT12__S1__M108__L1": {machine: C, start_sec: 0}
+
+# Replanning / schedule stability -------------------------------------------------
+# baseline_schedule may be either:
+# 1) a mapping job_id -> {machine, start_sec}, or
+# 2) a list of schedule rows containing job_id/machine/start_sec.
+# Jobs whose baseline start is before freeze_until_sec are automatically frozen.
+baseline_schedule: {}
+freeze_until_sec: null
+# Example:
+# freeze_until_sec: 7200
+# baseline_schedule:
+#   "RT12__S1__M108__L1": {machine: C, start_sec: 0}
+#   "RT03__S1__M103__L1": {machine: C, start_sec: 7440}

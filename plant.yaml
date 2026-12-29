@@ -1,0 +1,174 @@
+# Synthetic, anonymized reference plant configuration for demonstration and benchmarking.
+# All compound identifiers, processing times, and limits are synthetic.
+
+machines:
+  A: {label: "Banbury A"}
+  B: {label: "Banbury B"}
+  C: {label: "Banbury C"}
+
+rules:
+  # General gap between two priorities (seconds)
+  between_priority_sec: {A: 120, B: 120, C: 300}
+  default_inter_batch_gap_sec: 0
+
+  # Lot-size / priority limits
+  default_max_batches_per_priority: 999999
+  final_default_max_batches_per_priority: 60
+  line_rework_max_batches_per_priority: 30
+  max_batches_per_priority:
+    MS01: 11
+    M104: 20   # synthetic example batch cap
+    M204: 20
+    FIN05: 8
+    FIN06: 8
+    FIN13: 8
+  special_final_120min_compounds: [FIN05, FIN06, FIN13]
+  special_final_min_separation_sec: 7200
+
+# Eligibility policy (synthetic reference configuration).
+# Set true to allow Banbury B to process all Master stages.
+  b_permissive_master_mode: false
+  b_extra_masters: [M208, M203]
+  c_normal_compounds: [M103, M108, M203, M208]
+  c_line_rework_compounds: [RW02, RW03, RW05, RW06]
+  eligibility_overrides: {}
+
+# Fallback duration for C-line rework in synthetic configuration.
+# Adjust as needed for specific benchmark scenarios.
+  duration_fallback_sec:
+    RW02: {C: 180}
+    RW03: {C: 180}
+    RW05: {C: 180}
+    RW06: {C: 180}
+
+  # Soft weighing policy. Heavy Masters should not follow one another without
+  # a Master-2 job in between; semi-heavy recipes do not count as that relief.
+  weighing_heavy_masters: [MS02, MS03, M103, M206, M205, M108, M105]
+  weighing_semi_heavy_masters: [MS04, M104, MS06, MS07, M106]
+  # Backward-compatible alias used by the legacy scalar benchmark.
+  avoid_consecutive_on_A: [MS02, MS03, M103, M206, M205, M108, M105, MS04, M104, MS06, MS07, M106]
+
+  # Use on C is technically allowed only as an emergency for these compounds;
+  # it is a soft contamination penalty, never a hard infeasibility.
+  c_contamination_penalty_compounds: [MS06]
+
+# Cleanup duration on C after rework jobs (synthetic default).
+  c_cln01_clean_sec: 180
+
+  # Returned-line rework cap
+  line_rework_daily_fraction: 0.30
+
+objective_weights:
+  # Lexicographic-like weighted objective: serve demand first, then lateness, then compact/clean schedule.
+  unmet_batch: 10000000
+  tardiness_sec: 20
+  makespan_sec: 1
+  setup_sec: 0.05
+  heavy_adjacency: 50000
+  emergency_assignment: 200000
+
+# Compound processing data. mix_sec=null means not normally timed/eligible on that machine.
+# Default aging duration for routine Master/Final stages (synthetic).
+compounds:
+  FIN01: {type: Final, mix_sec: {A: 205, B: 205, C: null}, age_after_sec: 28800}
+  FIN02: {type: Final, mix_sec: {A: 235, B: 235, C: null}, age_after_sec: 28800}
+  FIN03: {type: Final, mix_sec: {A: 155, B: 155, C: null}, age_after_sec: 28800}
+  FIN04: {type: Final, mix_sec: {A: 150, B: 150, C: null}, age_after_sec: 28800}
+  FIN05: {type: Final, mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 28800}
+  FIN06: {type: Final, mix_sec: {A: 120, B: 120, C: null}, age_after_sec: 28800}
+  FIN07: {type: Final, mix_sec: {A: 145, B: 145, C: null}, age_after_sec: 28800}
+  FIN08: {type: Final, mix_sec: {A: 150, B: 150, C: null}, age_after_sec: 28800}
+  FIN09: {type: Final, mix_sec: {A: 125, B: 125, C: null}, age_after_sec: 28800}
+  FIN10: {type: Final, mix_sec: {A: 160, B: 160, C: null}, age_after_sec: 28800}
+  FIN11: {type: Final, mix_sec: {A: 160, B: 160, C: null}, age_after_sec: 28800}
+  FIN12: {type: Final, mix_sec: {A: 110, B: 110, C: null}, age_after_sec: 28800}
+  FIN13: {type: Final, mix_sec: {A: 155, B: 155, C: null}, age_after_sec: 28800}
+
+  MS01: {type: "Master Single", mix_sec: {A: 155, B: 155, C: null}, age_after_sec: 28800}
+  MS02: {type: "Master Single", mix_sec: {A: 260, B: 260, C: null}, age_after_sec: 28800}
+  MS03: {type: "Master Single", mix_sec: {A: 275, B: 275, C: null}, age_after_sec: 28800}
+  MS04: {type: "Master Single", mix_sec: {A: 250, B: 250, C: 265}, age_after_sec: 28800}
+  MS05: {type: "Master Single", mix_sec: {A: 160, B: 160, C: null}, age_after_sec: 28800}
+  MS06: {type: "Master Single", mix_sec: {A: 215, B: 215, C: 235}, age_after_sec: 28800}
+  MS07: {type: "Master Single", mix_sec: {A: 200, B: 200, C: 225}, age_after_sec: 28800}
+
+  PR01: {type: "Process Rework", mix_sec: {A: 230, B: 230, C: null}, age_after_sec: 28800}
+  PR02: {type: "Process Rework", mix_sec: {A: 95, B: 95, C: null}, age_after_sec: 28800}
+
+  RW01: {type: "Line Rework", mix_sec: {A: 150, B: 150, C: null}, age_after_sec: 0}
+  RW02: {type: "Line Rework", mix_sec: {A: 190, B: 190, C: null}, age_after_sec: 0}
+  RW03: {type: "Line Rework", mix_sec: {A: 175, B: 175, C: null}, age_after_sec: 0}
+  RW04: {type: "Line Rework", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 0}
+  RW05: {type: "Line Rework", mix_sec: {A: 185, B: 185, C: null}, age_after_sec: 0}
+  RW06: {type: "Line Rework", mix_sec: {A: 150, B: 150, C: null}, age_after_sec: 0}
+
+  M201: {type: "Master 2", mix_sec: {A: 145, B: 145, C: null}, age_after_sec: 28800}
+  M202: {type: "Master 2", mix_sec: {A: 180, B: 180, C: null}, age_after_sec: 28800}
+  M203: {type: "Master 2", mix_sec: {A: 130, B: 130, C: 140}, age_after_sec: 28800}
+  M204: {type: "Master 2", mix_sec: {A: 125, B: 125, C: null}, age_after_sec: 28800}
+  M205: {type: "Master 2", mix_sec: {A: 170, B: 170, C: null}, age_after_sec: 28800}
+  M206: {type: "Master 2", mix_sec: {A: 160, B: 160, C: null}, age_after_sec: 28800}
+  M207: {type: "Master 2", mix_sec: {A: 170, B: 170, C: null}, age_after_sec: 28800}
+  M208: {type: "Master 2", mix_sec: {A: 135, B: 135, C: 135}, age_after_sec: 28800}
+  M209: {type: "Master 2", mix_sec: {A: 235, B: 235, C: null}, age_after_sec: 28800}
+
+  M101: {type: "Master 1", mix_sec: {A: 275, B: 275, C: null}, age_after_sec: 28800}
+  M102: {type: "Master 1", mix_sec: {A: 265, B: 265, C: null}, age_after_sec: 28800}
+  M103: {type: "Master 1", mix_sec: {A: 200, B: 200, C: 220}, age_after_sec: 28800}
+  M104: {type: "Master 1", mix_sec: {A: 195, B: 195, C: null}, age_after_sec: 28800}
+  M105: {type: "Master 1", mix_sec: {A: 185, B: 185, C: null}, age_after_sec: 28800}
+  M106: {type: "Master 1", mix_sec: {A: 165, B: 165, C: null}, age_after_sec: 28800}
+  M107: {type: "Master 1", mix_sec: {A: 165, B: 165, C: null}, age_after_sec: 28800}
+  M108: {type: "Master 1", mix_sec: {A: 255, B: 255, C: 200}, age_after_sec: 28800}
+  M109: {type: "Master 1", mix_sec: {A: 370, B: 370, C: null}, age_after_sec: 28800}
+
+  CLN01: {type: Cleaner, mix_sec: {A: 200, B: 200, C: null}, age_after_sec: 0}
+  SL01: {type: MSL, mix_sec: {A: 200, B: 200, C: null}, age_after_sec: 0}
+  SL02: {type: MSL, mix_sec: {A: 220, B: 220, C: null}, age_after_sec: 28800}
+
+  CQ01: {type: CQR, mix_sec: {A: 215, B: 215, C: null}, age_after_sec: 0}
+  CQ02: {type: CQR, mix_sec: {A: 400, B: 400, C: null}, age_after_sec: 0}
+  CQ03: {type: CQR, mix_sec: {A: 310, B: 310, C: null}, age_after_sec: 0}
+  CQ04: {type: CQR, mix_sec: {A: 255, B: 255, C: null}, age_after_sec: 0}
+  CQ05: {type: CQR, mix_sec: {A: 135, B: 135, C: null}, age_after_sec: 0}
+
+  SP01: {type: 900, mix_sec: {A: 355, B: 355, C: null}, age_after_sec: 0}
+  SP02: {type: 900, mix_sec: {A: 395, B: 395, C: null}, age_after_sec: 0}
+  SP03: {type: 900, mix_sec: {A: 205, B: 205, C: null}, age_after_sec: 0}
+  SP04: {type: 900, mix_sec: {A: 285, B: 285, C: null}, age_after_sec: 0}
+  SP05: {type: 900, mix_sec: {A: 105, B: 105, C: null}, age_after_sec: 0}
+
+  WHT01: {type: White, mix_sec: {A: 255, B: 255, C: null}, age_after_sec: 0}
+
+# Synthetic multi-stage process routes for demonstration and benchmarking.
+routes:
+  RT01: [M101, M201, FIN01]
+  RT02: [M102, M202, FIN02]
+  RT03: [M103, M203, FIN03]
+  RT04: [MS01, MS04, FIN04]
+  RT05: [M104, M204, FIN05]
+  RT06: [MS01, MS05, FIN06]
+  RT07: [MS06, FIN07]
+  RT08: [M105, M205, FIN08]
+  RT09: [M106, M206, PR02, FIN09]
+  RT10: [M107, M207, FIN10]
+  RT11: [MS01, MS07, FIN11]
+  RT12: [M108, M208, FIN12]
+  RT13: [M109, M209, PR01, FIN13]
+  RT14: [SL02, SL01]
+  RT15: [WHT01]
+
+# Shared-intermediate consumption ratios (batches per final-equivalent batch).
+# Coefficients are batches of this stage per one final-equivalent batch.
+route_stage_coefficients:
+  RT04: {MS01: 0.3333333333}
+  RT11: {MS01: 0.6666666667}
+  RT06: {MS01: 0.5}
+
+line_rework_to_main:
+  RW01: FIN02
+  RW02: FIN03
+  RW03: FIN04
+  RW05: FIN12
+  RW06: FIN13
+  # RW04 intentionally unmapped in this synthetic benchmark.

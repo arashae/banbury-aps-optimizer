@@ -1,0 +1,7 @@
+file,regime,status,valid,frozen_jobs,frozen_preserved,outage_machine,unscheduled_batches,tardiness_sec,wall_sec
+day_007_normal.yaml,normal,HEURISTIC_FEASIBLE,True,6,4,A,0,0.0,0.072
+day_014_peak.yaml,peak,HEURISTIC_FEASIBLE,True,4,0,A,0,83604.0,0.0864
+day_021_downtime.yaml,downtime,HEURISTIC_FEASIBLE,True,8,6,A,0,0.0,0.067
+day_028_tight_due.yaml,tight_due,HEURISTIC_FEASIBLE,True,9,8,A,0,332189.0,0.0718
+day_035_shared_inventory.yaml,shared_inventory,HEURISTIC_FEASIBLE,True,6,4,A,0,0.0,0.0734
+day_042_material_delay.yaml,material_delay,HEURISTIC_FEASIBLE,True,7,7,A,0,4335.0,0.0767

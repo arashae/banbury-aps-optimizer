@@ -1,0 +1,336 @@
+\documentclass[a4paper,10pt]{article}
+
+% Scientia Iranica / CIETA-inspired two-column technical note.
+\usepackage{fontspec}
+\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{Latin Modern Roman}}
+\usepackage{geometry}
+\geometry{top=2.35cm,left=1.65cm,right=1.65cm,bottom=2.25cm}
+\usepackage{multicol,booktabs,tabularx,array,ragged2e,float}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{caption,titlesec,xcolor,hyperref}
+\hypersetup{hidelinks}
+\setlength{\columnsep}{0.72cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{2em}
+\captionsetup{font=small,labelfont=bf}
+\titleformat{\section}{\fontsize{10}{12}\selectfont\bfseries\centering}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\fontsize{9.5}{11.5}\selectfont\itshape}{\thesubsection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{6pt plus 2pt minus 1pt}{3pt}
+\titlespacing*{\subsection}{0pt}{5pt plus 2pt minus 1pt}{2pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\indicator}{\mathbb{I}}
+
+\title{\vspace{-1.2cm}\fontsize{16}{19}\selectfont\bfseries
+Banbury Advanced Planning and Scheduling:\\[2pt]
+\fontsize{14}{17}\selectfont A Mathematical Model and Solution Portfolio}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-0.5cm}
+
+\begin{abstract}
+\fontsize{9.5}{11.5}\selectfont
+This technical note specifies the implemented Advanced Planning and Scheduling (APS) system for Banbury compound mixing on mixers $A$, $B$, and $C$. The system transforms product demand, usable inventory, route data, release conditions, calendars, and re-planning commitments into an executable finite-horizon schedule. It represents route precedence and aging, machine eligibility, sequence-dependent setup, effective availability windows after downtime, lot-size limits, shared intermediate-inventory allocation, and frozen work. The operational path uses a strict hierarchical service policy and a validated hybrid search. A separate HiGHS mixed-integer linear program (MILP) is retained as an exact benchmark for the legacy weighted formulation. Accordingly, an \texttt{OPTIMAL} status applies only to that legacy scalar MILP; operational hierarchical schedules are feasible, independently validated solutions rather than certified optima.
+\end{abstract}
+
+\vspace{0.12cm}
+\begin{center}\fontsize{8}{9.5}\selectfont
+\textbf{KEYWORDS:} Advanced Planning and Scheduling; Banbury Mixing; MILP; Hybrid Heuristic; Lexicographic Service Policy; Rolling-Horizon Replanning.
+\end{center}
+
+\begin{multicols}{2}
+\fontsize{9.6}{11.5}\selectfont
+
+\section{Planning scope}
+The planning horizon is discretized in continuous time (seconds). A generated job is a priority/lot, not necessarily an entire product demand. The scheduler chooses whether the job is produced inside the horizon, its eligible mixer, its effective availability window, its start time, and its position in the mixer sequence. Product demand is expanded backward through its route and then netted against only accepted, usable inventory before jobs are generated.
+
+The specification has two deliberately distinct semantics. \emph{Operational policy} is a lexicographic hierarchy in which demand-facing shortages dominate all lower-level preferences. \emph{Legacy exact benchmark} is a weighted scalar formulation solved as a MILP by HiGHS. They must not be interpreted interchangeably.
+
+\section{Sets, parameters, and preprocessing}
+Table~\ref{tab:notation} summarizes the main notation.
+\begin{table}[H]
+\centering\fontsize{8.1}{9.4}\selectfont
+\caption{Core notation.}\label{tab:notation}
+\begin{tabularx}{\columnwidth}{@{}p{1.2cm}Y@{}}
+\toprule
+Symbol & Meaning\\\midrule
+$J$ & Generated priorities/jobs; $F\subseteq J$ are demand-facing final jobs.\\
+$M$ & Mixers $\{A,B,C\}$; $E_j\subseteq M$ is the eligible set for job $j$.\\
+$W_m$ & Effective availability windows on mixer $m$ after downtime subtraction.\\
+$P$ & Technology precedence arcs $(i,j)$ created from product routes.\\
+$q_j$ & Batch quantity of job $j$; $p_{jm}$ is its processing duration on $m$.\\
+$r_j,d_j$ & Release time and due time of job $j$; $a_{ij}$ is its required aging/separation lag.\\
+$\delta_{ijm}$ & Sequence-dependent setup/cleaning time when $j$ follows $i$ on mixer $m$.\\
+$\mathcal{B}$ & Baseline schedule used for freeze and stability accounting.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+For a product route $c_1\rightarrow\cdots\rightarrow c_K$, demand is propagated backward with configured stage coefficients. At each stage, usable inventory is subtracted and the remaining requirement is split by the smaller of the technical lot limit and the capacity-fitting limit of at least one eligible effective window. Shared intermediate stock is allocated before lot generation by decreasing product priority, then earlier due date, then original input order. This is an explicit operational rule, not a proof of globally optimal stock allocation.
+
+The processing duration for a job with $q_j$ batches is
+\begin{equation}
+p_{jm}=q_j t_{c(j)m}+(q_j-1)g_{c(j)}+e_{jm},
+\end{equation}
+where $t_{c(j)m}$ is the per-batch mixing time, $g_{c(j)}$ is an optional within-priority gap, and $e_{jm}$ represents embedded mandatory cleaning. Calendar preprocessing subtracts downtime from nominal shifts, possibly splitting a shift into several windows in $W_m$.
+
+\section{Decision variables}
+For the exact formulation, representative variables are
+\begin{align*}
+x_{jm}&\in\{0,1\} &&\text{job $j$ assigned to mixer $m$},\\
+y_j&\in\{0,1\} &&\text{job $j$ is produced in the horizon},\\
+z_{jmw}&\in\{0,1\} &&\text{job $j$ uses window $w\in W_m$},\\
+s_j&\ge0 &&\text{start time of job $j$},\\
+u_{ijm}&\in\{0,1\} &&\text{$i$ precedes $j$ on mixer $m$},\\
+T_j&\ge0 &&\text{tardiness of job $j$}.
+\end{align*}
+The heuristic produces the same schedule objects (mixer, window, start, end, and fixed flag), which are then evaluated by the same policy and validator.
+
+\section{Feasibility model}
+\subsection{Assignment and calendar feasibility}
+Every scheduled job is assigned to exactly one eligible mixer and one feasible availability window:
+\begin{align}
+&\sum_{m\in E_j}x_{jm}=y_j &&\forall j\in J,\label{eq:assign}\\
+&\sum_{w\in W_m}z_{jmw}=x_{jm} &&\forall j\in J,\ m\in E_j,\label{eq:window}\\
+&s_j\ge L_{mw}-K(1-z_{jmw}), &&\forall j,m,w,\label{eq:windowlower}\\
+&s_j+p_{jm}\le U_{mw}+K(1-z_{jmw}), &&\forall j,m,w,\label{eq:windowupper}
+\end{align}
+where $[L_{mw},U_{mw}]$ is an effective window and $K$ is a valid large constant. Machine restrictions (for example, A-only or no-Final policies) are encoded in $E_j$ before optimization; explicitly enabled emergency assignments are retained but receive a soft-policy penalty.
+
+\subsection{Routing, aging, and sequencing}
+For every route arc $(i,j)\in P$,
+\begin{equation}
+s_j\ge s_i+\sum_{m\in E_i}p_{im}x_{im}+a_{ij}-K(2-y_i-y_j). \label{eq:precedence}
+\end{equation}
+When route coefficients differ from one, precedence links are created from overlapping final-equivalent quantity intervals rather than naïve lot numbers.
+
+Jobs assigned to a common mixer cannot overlap and must reserve transition setup:
+\begin{align}
+&u_{ijm}+u_{jim}\ge x_{im}+x_{jm}-1,\label{eq:order}\\
+&s_j\ge s_i+p_{im}+\delta_{ijm}-K(1-u_{ijm}).\label{eq:nonoverlap}
+\end{align}
+The actual implementation additionally checks special same-compound spacing rules, explicit fixed jobs, and frozen baseline commitments. A frozen job preserves its recorded machine and start time.
+
+\subsection{Due dates and service accounting}
+Tardiness is modeled as
+\begin{equation}\begin{split}
+T_j&\ge s_j+\sum_{m\in E_j}p_{jm}x_{jm}\\
+&\quad+\operatorname{age}_j-d_j-K(1-y_j),\qquad T_j\ge0.\label{eq:tardiness}
+\end{split}\end{equation}
+Demand service is measured only for routed Final jobs, thereby avoiding double-counting unmet upstream stages. For product $p$, the final shortage is
+\begin{equation}
+S_p=\max\left\{0,D_p-I_p-\sum_{j\in F_p}q_jy_j\right\},\label{eq:shortage}
+\end{equation}
+with demand $D_p$ and accepted usable final inventory $I_p$.
+
+\section{Objective semantics}
+\subsection{Operational hierarchical policy}
+The current operational objective compares valid candidates lexicographically:
+\begin{equation}\begin{split}
+\min_{\mathrm{lex}}\big(&\sum_p S_p,\ \max_{p:D_p>0}S_p/D_p,\ \sum_jT_j,\\
+&C_{\mathrm{tier}},C_{\mathrm{soft}},C_{\mathrm{stab}},C_{\mathrm{setup}},C_{\max}\big).\label{eq:lex}
+\end{split}\end{equation}
+The first component is total demand-facing shortage and the second protects against concentrating shortage in one product. The following components are, in order, tardiness, shift-extension tier cost, emergency/soft-policy usage, re-planning instability, setup/cleaning, and makespan. No lower-priority improvement can compensate for a worse service or fairness result.
+
+Shift extension is a capacity choice with nominal tiers of 420, 440, 460, and 480 minutes. Downtime is still subtracted; tier charging is mapped to nominal shift time. The scope is daily/end-of-day demand rather than per-shift demand.
+
+\subsection{Legacy weighted exact benchmark}
+For reproducibility, the exact path uses the historical scalar criterion
+\begin{equation}\begin{split}
+\min\quad &w_U U+w_T\sum_jT_j+w_C C_{\max}+w_S C_{\mathrm{setup}}\\
+&+w_H C_{\mathrm{heavy}}+w_R C_{\mathrm{stab}}+w_E C_{\mathrm{emergency}}.\label{eq:legacy}
+\end{split}\end{equation}
+where $U$ is unscheduled work and the remaining terms are parameterized penalties. HiGHS may certify this objective as optimal after all MILP constraints are satisfied. It does \emph{not} certify the operational lexicographic policy in \eqref{eq:lex}.
+
+\section{Solution portfolio}
+\subsection{Exact HiGHS MILP v4}
+The exact benchmark employs a compact time-index-free MILP. Precedence-propagated earliest/latest start bounds reduce variables and disjunctive ordering constraints before solution. It is appropriate for small, controlled cases and for regression checks of the frozen legacy criterion. Its status is reported transparently with time limit and MIP gap.
+
+\subsection{Operational hybrid search}
+Large operational cases use a constraint-guided hybrid. First, preprocessing produces the common state: netted demand, allocated shared stock, effective calendars, release conditions, baseline/freeze data, and preflight checks. Next, a multi-start gap-insertion constructor prioritizes critical routes, due-date slack, mandatory work, and permitted gaps around frozen jobs. It places a ready job only where release, predecessor aging, window capacity, eligibility, and setup feasibility hold.
+
+Candidate schedules are then improved by insertion/relocation local search and pair-swap post-optimization. Every constructive restart and every accepted move is ranked by the operational lexicographic key in \eqref{eq:lex}; a move that worsens that key is rejected. This is a practical policy-preserving search, not a proof of global optimality.
+
+\subsection{Automatic routing and replanning}
+The \texttt{auto} engine routes simple/small legacy instances to the exact benchmark when appropriate and routes operational/large/replanning instances to the hierarchical hybrid path. In rolling-horizon replanning, work started before the freeze threshold becomes fixed; the remaining decisions are reopened under updated downtime or material-release information. Stability terms discourage needless movement while never outranking service.
+
+\section{Independent validation and boundaries}
+Every returned schedule is passed to an independently implemented validator. It checks assignment/eligibility, calendar windows, overlaps and setup, precedence and aging, fixed/frozen commitments, quantities, and requested service accounting. The solver result is accepted operationally only when this validation passes.
+
+The model intentionally does not claim: globally optimal shared-inventory allocation; a complete recipe-to-recipe setup matrix without plant confirmation; per-shift demand fulfillment; physically correct surplus/coverage production without full upstream/storage logic; or global optimality of the hierarchical heuristic. Production deployment additionally requires authoritative plant data and replay against real operating history.
+
+\section{Reproducibility}
+The model is parameter-driven. Plant policy is stored in \texttt{plant.yaml}; fast-changing demand, inventory, calendar, baseline, and solver state are supplied in scenario YAML files. The solver exports an executable schedule, unscheduled work, objective and service summary, and a separate validation report. This separation makes operational assumptions inspectable and supports repeatable scenario comparison.
+
+\end{multicols}
+
+\clearpage
+\begin{center}
+{\fontsize{14}{17}\selectfont\bfseries Detailed Walk-Through of the Model}\\[-2pt]
+{\fontsize{9.5}{11.5}\selectfont A reader-oriented explanation of every main decision, objective component, and constraint}
+\end{center}
+\vspace{0.18cm}
+\begin{multicols}{2}
+\fontsize{9.6}{11.5}\selectfont
+
+\section{How to read this formulation}
+This section explains the same APS model without assuming prior MILP experience. A feasible schedule answers five practical questions for every generated production priority $j$: \emph{is it produced}, \emph{on which mixer}, \emph{in which available time window}, \emph{when does it start}, and \emph{what work is immediately before it on that mixer}. The model does not invent a product route; routes, mixer permissions, processing times, inventory status, shift calendars, downtime, and material readiness are input data. It selects a schedule that obeys this data.
+
+Consider a small example. A Final product needs a 10-batch intermediate made on A, then two hours of aging, then a 10-batch Final run on B. If the intermediate starts at 08:00 and takes one hour, the Final cannot start before 11:00. If B is unavailable from 11:00--12:00, its earliest legal start becomes 12:00. Every formula below is a general way of enforcing such common-sense statements across many products and many priorities.
+
+\section{Objects created before optimization}
+\subsection{Demand netting and lot generation}
+For each product $p$, the input demand is $D_p$ and accepted usable final inventory is $I_p$. The immediate final requirement is therefore
+\begin{equation}
+R_p=\max\{0,D_p-I_p\}.
+\label{eq:detail-netting}
+\end{equation}
+Only inventory that is usable, accepted, and available is included in $I_p$. Rejected, reserved, expired, isolated, or not-yet-aged material is deliberately excluded. Otherwise the schedule could claim to cover demand using material the factory cannot actually consume.
+
+The requirement is propagated backward through the configured route coefficients. Residual stage requirements are split into priorities. If $\overline q_c$ is the permitted priority-size limit for compound $c$, then each generated job obeys
+\begin{equation}
+0<q_j\leq \overline q_{c(j)}.
+\label{eq:detail-lotsize}
+\end{equation}
+This is not a cosmetic restriction. A 100-batch order may need several executable lots because one lot may not fit in an effective shift window or may violate an operational priority rule. In the supplied configuration, the default Final cap is 60 batches, line rework is capped at 30 batches, and some compounds have stricter limits.
+
+When several products request the same intermediate stock, the stock is allocated before jobs are generated: higher product priority first, then earlier due date, then the original demand order. This makes the policy deterministic. It is a transparent operating rule rather than a claim that the allocation is globally optimal.
+
+\subsection{Calendars, release times, and permissions}
+Nominal shifts are converted to effective windows $W_m$ after all downtime intervals are subtracted. Thus a nominal 08:00--15:00 shift with an 11:00--12:00 failure becomes two legal windows, not one. A job also has a release time $r_j$, capturing material/weighing availability or an explicit block. Finally, $E_j$ contains only the mixers that are allowed to perform job $j$ under the current plant policy; an emergency routing switch can expand this set only when explicitly enabled.
+
+\section{Variables in plain language}
+\begin{table}[H]
+\centering\fontsize{8.0}{9.3}\selectfont
+\caption{Decision variables and their operational interpretation.}\label{tab:detail-vars}
+\begin{tabularx}{\columnwidth}{@{}p{1.6cm}Y@{}}
+\toprule
+Variable & Meaning\\\midrule
+$y_j\in\{0,1\}$ & ``Do we produce job $j$ in this horizon?'' One means yes. Zero is possible only when capacity or constraints prevent it.\\
+$x_{jm}\in\{0,1\}$ & ``Is job $j$ assigned to mixer $m$?'' It also enforces the eligibility list.\\
+$z_{jmw}\in\{0,1\}$ & ``Does job $j$ occupy effective window $w$ of mixer $m$?''\\
+$s_j\geq0$ & Start time of job $j$. Its end is computed from the selected mixer duration.\\
+$u_{ijm}\in\{0,1\}$ & ``On mixer $m$, does $i$ come before $j$?'' Used to rule out overlap and reserve setup.\\
+$T_j\geq0$ & Tardiness: how late job $j$ becomes ready compared with its due time.\\
+$S_p\geq0$ & Uncovered Final demand for product $p$, after usable inventory and scheduled Final output are counted.\\
+$C_{\max}\geq0$ & Makespan: end time of the last scheduled job.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The binary variables are yes/no switches. Continuous variables such as $s_j$ and $T_j$ are times. This distinction matters: the solver searches over the yes/no choices and then calculates compatible times.
+
+\section{Operational objective, one priority at a time}
+The model is not asked to minimize a single vague number called ``badness.'' In the operational policy it compares complete schedules lexicographically:
+\begin{equation}\begin{split}
+\min_{\mathrm{lex}}\big(&\sum_pS_p,\ \max_{p:D_p>0}S_p/D_p,\ \sum_jT_j,\\
+&C_{\mathrm{tier}},C_{\mathrm{soft}},C_{\mathrm{stab}},\\
+&C_{\mathrm{setup}},C_{\max}\big).
+\label{eq:detail-objective}
+\end{split}\end{equation}
+
+This means the comparison is made in stages:
+\begin{enumerate}
+\item A schedule that leaves 0 Final batches short always beats one that leaves 1 batch short, regardless of setup or makespan.
+\item If total shortage ties, the schedule with a smaller worst percentage shortage wins. This prevents one product from receiving all the pain.
+\item Only after service and fairness tie does less tardiness matter.
+\item Only after those tie do overtime/extension, emergency choices, disruption to the previous plan, setup, and makespan decide the winner.
+\end{enumerate}
+For example, zero shortage with 30 minutes of tardiness beats one missing a Final batch with zero tardiness. This is intentional: an unsupplied order is not traded for a small convenience improvement.
+
+\subsection{Legacy exact objective}
+The frozen exact benchmark instead uses a weighted scalar objective:
+\begin{equation}\begin{split}
+\min\quad &w_UU+w_T\sum_jT_j+w_CC_{\max}+w_SC_{\mathrm{setup}}\\
+&+w_HC_{\mathrm{heavy}}+w_RC_{\mathrm{stab}}+w_EC_{\mathrm{emergency}}.
+\label{eq:detail-legacy}
+\end{split}\end{equation}
+Here the weights translate all penalties into one numerical score. This is useful for a reproducible MILP benchmark, but it is not the same semantics as \eqref{eq:detail-objective}; a certified optimum is therefore a certified optimum only for \eqref{eq:detail-legacy}.
+
+\section{Constraints, with purpose and example}
+\subsection{C1: exactly one eligible mixer when a job is produced}
+\begin{equation}
+\sum_{m\in E_j}x_{jm}=y_j\qquad\forall j\in J.
+\label{eq:detail-assignment}
+\end{equation}
+If $y_j=1$, the left-hand side must be one, so exactly one permitted mixer is selected. If $y_j=0$, every assignment variable is zero. Since the sum runs only over $E_j$, an ineligible mixer never even appears as a legal choice. For a MS01 job with $E_j=\{A\}$, producing it forces $x_{jA}=1$; the model cannot quietly put it on B or C just because they are idle.
+
+\subsection{C2: select one real availability window}
+\begin{equation}
+\sum_{w\in W_m}z_{jmw}=x_{jm}\qquad\forall j\in J,\;m\in E_j.
+\label{eq:detail-windowselect}
+\end{equation}
+If job $j$ is placed on B, exactly one effective window of B must be selected. If it is not on B, no B window is selected. This links a machine choice to a specific stretch of time and makes downtime unavoidable rather than a later manual check.
+
+\subsection{C3: fit the job completely inside that window}
+For selected window $w$ with start $L_{mw}$ and end $U_{mw}$,
+\begin{align}
+s_j&\geq L_{mw}-K(1-z_{jmw}),\label{eq:detail-windowlower}\\
+s_j+p_{jm}&\leq U_{mw}+K(1-z_{jmw}).\label{eq:detail-windowupper}
+\end{align}
+$K$ is a sufficiently large number. When $z_{jmw}=1$, the $K$ terms vanish: the job must start after the window opens and finish before it closes. When $z_{jmw}=0$, the constraint is relaxed because this is not the selected window. If the open interval is 12:00--15:00 and a job lasts two hours, it may start at 12:00 or 13:00 but not at 13:30, because it would finish after 15:00.
+
+\subsection{C4: materials must be ready}
+\begin{equation}
+s_j\geq r_j\qquad\forall j\in J.
+\label{eq:detail-release}
+\end{equation}
+The machine being free is not enough. If weighing or material release occurs at 10:00, then $r_j=10{:}00$ and the job cannot start at 09:00. This simple constraint prevents physically impossible schedules that consume unavailable material.
+
+\subsection{C5: route precedence and aging}
+For every technology link $(i,j)\in P$,
+\begin{equation}
+s_j\geq s_i+\sum_{m\in E_i}p_{im}x_{im}+a_{ij}-K(2-y_i-y_j).
+\label{eq:detail-precedence}
+\end{equation}
+The first two terms on the right are the start and selected processing duration of upstream job $i$. The term $a_{ij}$ is the required aging or special separation. If both jobs are scheduled, $y_i=y_j=1$ and the $K$ term disappears. If either job is not scheduled, the relation is irrelevant and is switched off. Example: an intermediate starts at 08:00, runs for 60 minutes, and needs 120 minutes of aging. The downstream job must satisfy $s_j\geq11{:}00$. If B is down at 11:00, C2--C3 move it to the next legal window.
+
+When a route coefficient is not one-to-one, the implementation connects lots by overlapping final-equivalent quantities. This avoids the false rule ``lot 3 must always wait for lot 3'' when one upstream lot supplies portions of several downstream lots.
+
+\subsection{C6: no two jobs occupy one mixer at once}
+For two jobs sharing a possible mixer,
+\begin{align}
+u_{ijm}+u_{jim}&\geq x_{im}+x_{jm}-1,\label{eq:detail-orderchoice}\\
+s_j&\geq s_i+p_{im}+\delta_{ijm}-K(1-u_{ijm}).\label{eq:detail-nonoverlap}
+\end{align}
+If both jobs are assigned to $m$, the first inequality forces at least one order choice: either $i$ precedes $j$ or $j$ precedes $i$. If $u_{ijm}=1$, the second inequality says that $j$ starts only after $i$ ends and after the required transition setup $\delta_{ijm}$. For example, an 08:00--09:00 job followed by 15 minutes of cleaning forces the next job to start no earlier than 09:15. This is the core rule that prevents double-booking a Banbury mixer.
+
+\subsection{C7: calculate tardiness from readiness, not only mixing end}
+\begin{align}
+T_j&\geq s_j+\sum_{m\in E_j}p_{jm}x_{jm}+\operatorname{age}_j-d_j,\label{eq:detail-tardy}\\
+T_j&\geq0.
+\end{align}
+The model counts the job as ready only after required post-mix aging. If it begins at 12:00, mixes for two hours, needs one further hour of aging, and is due at 14:00, then $T_j\geq1$ hour. Without the aging term, the model would incorrectly announce an on-time delivery at 14:00.
+
+\subsection{C8: calculate final-demand shortage once}
+\begin{align}
+S_p&\geq D_p-I_p-\sum_{j\in F_p}q_jy_j,\label{eq:detail-shortage}\\
+S_p&\geq0.
+\end{align}
+For a product with demand 20, usable inventory 6, and scheduled Final output 12, the constraint yields $S_p\geq2$. The objective then drives $S_p$ down to exactly 2. The sum includes Final jobs only. If an upstream intermediate is also missing, counting that as a second product shortage would punish the same missed customer delivery twice.
+
+\subsection{C9: preserve frozen commitments in replanning}
+For a frozen baseline job $j$ with recorded mixer $\bar m_j$ and start time $\bar s_j$,
+\begin{equation}
+x_{j\bar m_j}=1,\qquad s_j=\bar s_j.
+\label{eq:detail-freeze}
+\end{equation}
+This is used after a disruption such as downtime. Work already started, or work inside the configured freeze horizon, is not casually moved by the new schedule. The optimizer is free to repair the future, but it must respect commitments already communicated to operators.
+
+\section{From equations to a usable schedule}
+\subsection{Exact route: HiGHS MILP v4}
+For small legacy benchmark instances, the binary variables, times, and constraints are sent to the SciPy/HiGHS MILP solver. Earliest and latest feasible time bounds are propagated before solving, reducing variables and impossible ordering relationships. If HiGHS reports \texttt{OPTIMAL}, it has proved that no schedule satisfying the modeled constraints has a better value of the legacy weighted objective \eqref{eq:detail-legacy}. It has not proved optimality for the separate operational hierarchy.
+
+\subsection{Operational route: validated hybrid search}
+For large or re-planning instances, exact enumeration is too slow. The hybrid procedure: (1) preprocesses demand, inventory, calendars, release data, and freeze state; (2) creates several precedence-aware gap-insertion schedules; (3) improves them with relocation local search and pair swaps; and (4) accepts a candidate or move only if the complete lexicographic policy key does not worsen. Optional LNS releases a related movable neighborhood while freezing the rest, then repairs it with the same feasibility checks.
+
+This route is designed to find a good feasible plan quickly. It does not claim a global optimum. Every result, exact or heuristic, is passed to the independent validator, which checks eligibility, windows, overlaps/setup, precedence/aging, quantities, and frozen commitments before the schedule is accepted.
+
+\section{What the model intentionally does not claim}
+The current model does not claim globally optimal shared-inventory allocation, a fully calibrated recipe-to-recipe setup matrix without plant confirmation, per-shift demand service, or physically correct surplus production without complete upstream/storage/expiry logic. These are not hidden omissions: they are explicit boundaries. Parameters such as lot caps, route coefficients, emergency eligibility, and soft costs remain configurable so the mathematical structure can be retained while plant facts are refined.
+
+\end{multicols}
+\end{document}

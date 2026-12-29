@@ -1,0 +1,91 @@
+# Standard runtime/capacity benchmark matrix.
+#
+# The purpose is to compare resource use across solver regimes and input stressors
+# on the SAME commit and hardware. These cases are synthetic/regression evidence,
+# not factory SLAs. For production sizing, add representative real-day and replan
+# scenarios after the deployment data contract is available.
+plant: plant.yaml
+repetitions: 3
+
+cases:
+  # Frozen small reference, exact legacy scalar MILP.
+  - name: small_legacy_exact
+    scenario: examples/scenario_small.yaml
+    profile: legacy_exact
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+      mip_rel_gap: 0.0
+
+  # Same small workload under the operational 13-stage exact-v5 hierarchy.
+  - name: small_hierarchical_exact_v5
+    scenario: examples/scenario_small.yaml
+    profile: hierarchical_exact
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+
+  # Auto-routing overhead/behavior on a tractable workload.
+  - name: small_hierarchical_auto
+    scenario: examples/scenario_small.yaml
+    profile: hierarchical_auto
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+
+  # Same small workload with due dates promoted from soft KPI to hard feasibility.
+  - name: small_hard_due_exact
+    scenario: examples/scenario_small.yaml
+    profile: hierarchical_auto
+    repetitions: 3
+    overrides:
+      hard_due_dates: true
+      solver_time_limit_sec: 120
+
+  # Calendar fragmentation / downtime sensitivity. Auto should still select the
+  # appropriate supported operational path; the output records the actual engine.
+  - name: small_downtime_auto
+    scenario: examples/scenario_small.yaml
+    profile: hierarchical_auto
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+      machine_downtime:
+        A: []
+        B:
+          - {start_sec: 12000, end_sec: 15000}
+        C:
+          - {start_sec: 40000, end_sec: 43000}
+
+  # Large operational stress case with policy-native hybrid search but no LNS.
+  - name: stress_hierarchical_base
+    scenario: examples/scenario_stress.yaml
+    profile: hierarchical_base
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+      hierarchical_candidate_runs: 10
+      hierarchical_restarts_per_candidate: 8
+
+  # Same stress input plus LNS; this isolates the compute cost/benefit of deeper
+  # search while keeping the broad solver family fixed.
+  - name: stress_hierarchical_lns
+    scenario: examples/scenario_stress.yaml
+    profile: hierarchical_lns
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+      hierarchical_candidate_runs: 10
+      hierarchical_restarts_per_candidate: 8
+      lns_iterations: 12
+      lns_destroy_fraction: 0.20
+
+  # Production-style auto routing on the stress workload.
+  - name: stress_hierarchical_auto
+    scenario: examples/scenario_stress.yaml
+    profile: hierarchical_auto
+    repetitions: 3
+    overrides:
+      solver_time_limit_sec: 120
+      hierarchical_candidate_runs: 10
+      hierarchical_restarts_per_candidate: 8
